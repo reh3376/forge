@@ -236,3 +236,15 @@ def test_the_image_job_watches_everything_the_image_is_built_from() -> None:
     assert sources, "no COPY found in the Dockerfile"
     unwatched = [s for s in sources if not any(s.lstrip("./").startswith(w) for w in watched)]
     assert unwatched == [], f"hub-image does not watch {unwatched}"
+
+
+def test_the_real_stack_job_asks_the_hub_about_every_dependency() -> None:
+    """After the hub is up, hub-image runs `forge health` in it (FB-362).
+
+    The stack's own health check asks /healthz, which touches no dependency.
+    """
+    job = WORKFLOW[WORKFLOW.index("\n  hub-image:") : WORKFLOW.index("\n  hub-go:")]
+    hub_up = job.index("up -d --wait --no-build --no-deps forge-hub")
+    asked = job.index("$compose exec -T forge-hub forge health")
+    assert hub_up < asked, "the hub is asked before it is up"
+    assert "exit 1" in job[asked:], "a hub that is not healthy does not fail the job"

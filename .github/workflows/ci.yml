@@ -127,6 +127,16 @@ jobs:
           # The store Forge ships does everything Forge needs of an object store, on this
           # architecture, from this image (FB-314): every capability met, nothing left behind.
           $compose exec -T forge-hub python -m forge_hub.storage.object_store_check
+          # The hub against every dependency it has (FB-362). The stack's own health check asks
+          # /healthz, which touches none of them, so three major versions once went green here
+          # without the hub ever asking Redis or Kafka. `forge health` has the hub probe all
+          # seven and exits non-zero unless each is ok. A component may need a moment after
+          # the hub is up, so it is asked for up to half a minute; the last answer is shown.
+          for attempt in 1 2 3 4 5 6; do
+            if $compose exec -T forge-hub forge health; then break; fi
+            if [ "$attempt" = 6 ]; then echo "the hub does not report every component ok"; exit 1; fi
+            sleep 5
+          done
       - name: export it with its provenance and write the build record
         if: steps.changes.outputs.run == 'true'
         run: |
