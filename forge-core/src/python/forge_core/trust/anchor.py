@@ -8,10 +8,17 @@ everything a later step needs, so no step has to start a new genesis to add one:
   release keys for approval acts, the two roles kept apart (D-20 SG-1, SG-2);
 * the certificate roots, X.509 keys on their own devices, each with its device's attestation;
 * the hub intermediates that count: a certificate root alone can mint nothing that counts;
-* the distribution-signing and freshness keys (D-21 SF-21, §14);
+* the distribution-signing key and the freshness keys (D-21 SF-21, §14): two freshness keys,
+  each on its own device, either counting, so forge-core can fail over (FR-2 as amended by
+  D-24 Q-7); a development or test anchor on one machine may hold one;
 * the policy: the profile's hash, each role's lifetime cap, the security-key type, how many
   intermediates a hub keeps, and whether separation of duties is met;
 * the stage, and any test attestation roots (never in production).
+
+Every key the anchor names (its certificate roots', its hub intermediates', the distribution
+key, the freshness keys) is read when the anchor is decoded: an admitted key in its one
+encoding (``keys``), named once, in one role (FB-317). The authorities' FIDO credentials and
+the attestation chains are held to a shape here and read by step 1b.
 
 Which version counts (law 3, D-23 §7 as amended 2026-11-25): from step 1a only the pinned
 genesis, matched by its canonical hash; every other version is refused by name until step 1b
@@ -37,6 +44,7 @@ from pydantic import (
 
 from forge_core.fxts.shared.runner import sha256_hex_obj
 from forge_core.trust.ids import NAME_PATTERN
+from forge_core.trust.keys import KeyRefusedError, certificate_key_der, public_key_der
 from forge_core.trust.stages import Stage, release_refusal
 
 FORM = "forge-anchor/1"
@@ -45,6 +53,10 @@ _Name = Annotated[str, Field(pattern=rf"^{NAME_PATTERN}$")]
 _Pem = Annotated[
     str, Field(pattern=r"^-----BEGIN [A-Z ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z ]+-----\n?$")
 ]
+
+
+#: What the refusal of a key named twice says, the same words in Go.
+KEY_TWICE = "one key is listed twice"
 
 
 class _Strict(BaseModel):
@@ -99,7 +111,7 @@ class Anchor(_Strict):
     certificate_roots: tuple[CertificateRoot, ...] = Field(min_length=1)
     hub_intermediates: tuple[HubIntermediate, ...]
     distribution_key: _Pem
-    freshness_key: _Pem
+    freshness_keys: tuple[_Pem, ...] = Field(min_length=1, max_length=2)
     test_attestation_roots: tuple[_Pem, ...] = ()
     policy: Policy
 
@@ -123,7 +135,41 @@ class Anchor(_Strict):
         if self.stage is Stage.PRODUCTION and self.test_attestation_roots:
             msg = "a production anchor holds no test attestation root (D-21 SF-2)"
             raise ValueError(msg)
+        if self.stage is Stage.PRODUCTION and len(self.freshness_keys) != 2:
+            msg = "a production anchor holds two freshness keys, one per device (D-24 Q-7)"
+            raise ValueError(msg)
+        self._keys_once()
         return self
+
+    def _keys_once(self) -> None:
+        """Every key the anchor names is an admitted key in its one encoding, and no key is
+        named twice, in one role or in two (FB-317): one device's key cannot stand for two
+        certificate roots, two hubs' intermediates, or a freshness key and anything else
+        (D-21 FR-2: the freshness key signs nothing else)."""
+        slots = [
+            *(
+                (f"certificate root {r.id}", certificate_key_der, r.certificate)
+                for r in self.certificate_roots
+            ),
+            *(
+                (f"hub intermediate {n} ({h.hub})", certificate_key_der, h.certificate)
+                for n, h in enumerate(self.hub_intermediates, 1)
+            ),
+            ("the distribution key", public_key_der, self.distribution_key),
+            *(
+                (f"freshness key {n}", public_key_der, k)
+                for n, k in enumerate(self.freshness_keys, 1)
+            ),
+        ]
+        named: dict[bytes, str] = {}
+        for name, read, text in slots:
+            try:
+                key = read(text)
+            except KeyRefusedError as exc:
+                raise ValueError(f"{name} {exc}") from exc
+            if key in named:
+                raise ValueError(f"{KEY_TWICE}: {named[key]} and {name}")
+            named[key] = name
 
     def root_certificates(self) -> list[x509.Certificate]:
         return [

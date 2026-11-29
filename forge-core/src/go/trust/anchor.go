@@ -223,7 +223,7 @@ type Anchor struct {
 	CertificateRoots     []CertificateRoot `json:"certificate_roots"`
 	HubIntermediates     []HubIntermediate `json:"hub_intermediates"`
 	DistributionKey      string            `json:"distribution_key"`
-	FreshnessKey         string            `json:"freshness_key"`
+	FreshnessKeys        []string          `json:"freshness_keys"`
 	TestAttestationRoots []string          `json:"test_attestation_roots"`
 	Policy               Policy            `json:"policy"`
 }
@@ -232,7 +232,7 @@ var anchorKeys = map[string]keyRule{
 	"form": required, "deployment": required, "version": required, "stage": required,
 	"root_keys": required, "root_threshold": required, "release_keys": required,
 	"certificate_roots": required, "hub_intermediates": required, "distribution_key": required,
-	"freshness_key": required, "test_attestation_roots": 0, "policy": required,
+	"freshness_keys": required, "test_attestation_roots": 0, "policy": required,
 }
 
 func (a *Anchor) UnmarshalJSON(data []byte) error {
@@ -271,8 +271,17 @@ func (a *Anchor) check() error {
 	if err := checkPEM("anchor: the distribution key", a.DistributionKey); err != nil {
 		return err
 	}
-	if err := checkPEM("anchor: the freshness key", a.FreshnessKey); err != nil {
-		return err
+	// One or two freshness keys, each its own device's (D-21 §14 FR-2 as amended by D-24 Q-7).
+	if len(a.FreshnessKeys) < 1 || len(a.FreshnessKeys) > 2 {
+		return fmt.Errorf("anchor: %d freshness keys; one or two", len(a.FreshnessKeys))
+	}
+	for _, key := range a.FreshnessKeys {
+		if err := checkPEM("anchor: a freshness key", key); err != nil {
+			return err
+		}
+	}
+	if a.Stage == StageProduction && len(a.FreshnessKeys) != 2 {
+		return errors.New("anchor: a production anchor holds two freshness keys, one per device (D-24 Q-7)")
 	}
 	for _, root := range a.TestAttestationRoots {
 		if err := checkPEM("anchor: a test attestation root", root); err != nil {
@@ -319,7 +328,7 @@ func (a *Anchor) check() error {
 	if a.Stage == StageProduction && len(a.TestAttestationRoots) > 0 {
 		return errors.New("anchor: a production anchor holds no test attestation root (D-21 SF-2)")
 	}
-	return nil
+	return a.keysOnce()
 }
 
 // DecodeAnchor reads an anchor document strictly: no field the form does not have, every
@@ -362,7 +371,7 @@ func (a *Anchor) RootCertificates() ([]*x509.Certificate, error) {
 }
 
 // IntermediateKeys maps each listed hub intermediate's key (its DER SubjectPublicKeyInfo,
-// as a string) to its hub. A key listed twice keeps the later hub, as the Python dict does.
+// as a string) to its hub. No key is listed twice: such an anchor cannot be decoded (keysOnce).
 func (a *Anchor) IntermediateKeys() (map[string]string, error) {
 	out := make(map[string]string, len(a.HubIntermediates))
 	for _, h := range a.HubIntermediates {

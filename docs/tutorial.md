@@ -8,7 +8,7 @@ title: Forge Platform Tutorial
 
 Onboarding tutorial · two tracks from one landing fork · software-dev / contributor onboarding and an end-user overview of the framework.
 
-`Last verified: 2026-11-26` against the repository `reh3376/forge` at the merge of PR 194 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
+`Last verified: 2026-11-28` against the repository `reh3376/forge` at the merge of PR 205 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
 
 **Companions**: [`README.md`](https://github.com/reh3376/forge/blob/main/README.md) · [`docs/VISION.md`](https://github.com/reh3376/forge/blob/main/docs/VISION.md) · [`docs/WHERE-WE-ARE-GOING.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE-GOING.md) · [`docs/WHERE-WE-ARE.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE.md) · [`docs/ROADMAP.md`](https://github.com/reh3376/forge/blob/main/docs/ROADMAP.md) · [`docs/PRINCIPLES.md`](https://github.com/reh3376/forge/blob/main/docs/PRINCIPLES.md) · [`BACKLOG.md`](https://github.com/reh3376/forge/blob/main/BACKLOG.md)
 
@@ -249,7 +249,7 @@ note:
 
 ## Where Forge Is Today · Honest
 
-From `docs/WHERE-WE-ARE.md`, the snapshot on 2026-11-26 at PR 194:
+From `docs/WHERE-WE-ARE.md`, the snapshot on 2026-11-27 at PR 201:
 
 **Working**
 
@@ -286,7 +286,7 @@ From `docs/WHERE-WE-ARE.md`, the snapshot on 2026-11-26 at PR 194:
 | Python: forge-core (`forge-core/src/python/forge_core`) | 116 files, ~26,600 lines |
 | Python: forge-hub (`forge-hub/src/python/forge_hub`) | 90 files, ~17,300 lines |
 | Python: the modules (nine packages under `forge-modules`) | 144 files, ~31,400 lines |
-| Python tests | 295 files, 6,369 collected, full suite green on the locked dependency set |
+| Python tests | 308 files, 6,901 collected, full suite green on the locked dependency set |
 | Go (`forge-core/src/go/`) | 32 files, ~10,500 lines; `gofmt`, `go vet`, `go test` gate CI |
 | Interim MES bridge (`forge-modules/forge-mes/bridge`) | ~249,000 lines of TypeScript in the backend and ~87,000 in the frontend |
 | `AdapterService` RPCs | 12 |
@@ -319,7 +319,7 @@ flowchart LR
 
 - **`CLAUDE.md`** (repository root) is what every coding agent reads first: what Forge is, why, the goal, the architecture rules and the workflow.
 - **`WHERE-WE-ARE.md`** is the current state. Its "Pick-up point" paragraph says what was done last and what comes next. It changes **before every push**.
-- **`ROADMAP.md`** §1 holds the decisions in force (A-1 to A-20). §5 lists the signed records (D-1 to D-15).
+- **`ROADMAP.md`** §1 holds the decisions in force (A-1 to A-22). §5 holds the decision queue and the records signed from it (D-1 to D-19); the later records, to D-24, are listed in `WHERE-WE-ARE.md`.
 - **`docs/decisions/`** holds the signed design records. Each was decided by the owner one question at a time; a signed record is changed only by the owner.
 - **`forge-core/docs/fxts/README.md`** is the summary of the specification frameworks: which exist, what each governs, its real state and its spec count, with a page per framework (`FACTS.md`, `FATS.md`, `FMTS.md`, `FTTS.md`, `FVTS.md`, `FHTS.md`, and the planned ones). A test keeps it true to the code.
 - **`BACKLOG.md`** is the unit of work: one item per pull request; a finding is fixed or recorded, never skipped. It holds open work only: a finished entry moves to `BACKLOG-DONE.md` with the date, the commit and the pull request that fixed it, so an id cited anywhere is always in one of the two.
@@ -356,7 +356,7 @@ note:
 | `forge-hub/src/python/forge_hub/gateway` · `api` · `observer` · `cli` | auth and RBAC middleware, the hub FastAPI app, health, the `forge` CLI |
 | `forge-modules/forge-ot/src/python/forge_ot` | forge-ot: OPC-UA client, tag engine, alarming, control, MQTT, bridge, i3X, changeover |
 | `forge-core/src/python/forge_core/sdk` | the module builder and the scripting SDK (`forge.*` namespace) |
-| `forge-core/src/python/forge_core` | **forge-core**, the shared foundation, its own package `forge_core` since 2026-11-22 (D-17): the models and the clock, `fxts` (the frameworks), `sdk`, `adapter` (the base class and the generic adapters), `link` (a module's end of the link to a hub), `trust` (the trust root's certificates since 2026-11-25: the certificate profile read from a governed list, an issuer that refuses any request outside it, the verifier, the anchor's form and the stages, signing through PKCS#11 with a key that stays on its device; D-23), `proto_gen`. Its language-neutral part is `forge-core/contract`: the proto files, every framework's schema with its released versions, and the governed lists (`forge_core.contract` says where it is; a built package and the image carry it). It imports nothing of the hub or of a module, and a test holds that (`tests/test_layer_imports.py`). The hub is its own package too, `forge_hub` in `forge-hub/src/python`; the modules are still in `src/forge` |
+| `forge-core/src/python/forge_core` | **forge-core**, the shared foundation, its own package `forge_core` since 2026-11-22 (D-17): the models and the clock, `fxts` (the frameworks), `sdk`, `adapter` (the base class and the generic adapters), `link` (a module's end of the link to a hub), `trust` (the trust root's certificates since 2026-11-25: the certificate profile read from a governed list, an issuer that refuses any request outside it, the verifier, the anchor's form (two freshness keys, one per device, in production since 2026-11-26, so forge-core can fail over; every key it names read as a key and named once) and the stages, signing through PKCS#11 with a key that stays on its device; D-23), `proto_gen`. Its language-neutral part is `forge-core/contract`: the proto files, every framework's schema with its released versions, and the governed lists (`forge_core.contract` says where it is; a built package and the image carry it). It imports nothing of the hub or of a module, and a test holds that (`tests/test_layer_imports.py`). The hub is its own package too, `forge_hub` in `forge-hub/src/python`; the modules are still in `src/forge` |
 | `forge-modules/forge-<name>` | one folder per module: its Python package in `src/python/forge_<name>` (with its manifest and config) and its specs in `fxts/<framework>`. Eight adapters (`forge-wms`, `forge-mes`, `forge-cmms`, `forge-nms`, `forge-ims`, `forge-historian`, `forge-scanner`, `forge-integ-erp-netsuite`) and forge-ot; `forge-display` holds the widget specs; `forge-mes/bridge` is the interim MES bridge |
 | `forge-core/src/go/` | Go models mirroring the core models, the scaffold, generated bindings, daemon and CLI stubs |
 | `forge-modules/forge-mes/bridge` | the interim MES bridge (NestJS + Next.js), with its own `CLAUDE.md` |
@@ -589,7 +589,7 @@ note:
 | Neo4j 5 | lineage and topology | in force |
 | Redis | cache and sessions | in force |
 | RabbitMQ · MQTT | module events on a unified namespace of exchanges per site and area; the embedded MQTT 3.1.1 broker | in force |
-| MinIO · Kafka | object store; the enterprise bus when volume requires it | in the compose stack; Kafka planned |
+| an S3 object store (RustFS as shipped) · Kafka | documents, archives and audit exports; the enterprise bus when volume requires it | in the compose stack, nothing stores an object yet; Kafka planned |
 
 - Modules hold only Forge-issued credentials and never connect on their own. It is module requirement M-8, checked from each module's FMTS spec (F4).
 - **Time in a database follows the time contract.** A time a module writes comes from its own governed clock or the hub's, never from the database's `now()`; the hub is to check the clocks of the databases it owns (FB-138, not built).
@@ -598,7 +598,7 @@ note:
 - Serving is API-first: consumers go through versioned APIs defined by FATS specs, never to a database directly.
 
 note:
-- The hub's health orchestrator probes all seven compose-stack components (`/v1/health`, `/readyz`, FB-006).
+- The hub's health orchestrator probes all seven compose-stack components (`/v1/health`, `/readyz`, FB-006). Each probe is cut off after 3 s, and a component has at most one probe in flight however many health calls arrive. A probe whose client blocks (Kafka's, the object store's) runs on a daemon thread of the health module's own, never on the event loop's shared pool, so a store that accepts a connection and never answers is reported unreachable and holds one thread, not the hub's (FB-326; proved over every sequence in a bound, `.claude/skills/verify-hub-health-probes`).
 
 ---
 
@@ -2011,13 +2011,13 @@ note:
 ```bash
 git clone https://github.com/reh3376/forge.git && cd forge
 uv sync --locked --extra dev --extra ot        # the same command CI and the hub image run
-uv run pytest -q -rsx                          # 6,567 tests in tests/, forge-core/tests and forge-hub/tests, ~1 minute; lists each skip with its reason
+uv run pytest -q -rsx                          # 6,863 tests in tests/, forge-core/tests and forge-hub/tests, ~1 minute; lists each skip with its reason
 uv run ruff check . && uv run ruff format --check .   # both block CI; ruff is pinned exactly
 (cd forge-core/src/go && go build ./... && go vet ./... && go test ./...)
-docker compose -f deploy/docker/docker-compose.yml up -d   # postgres, timescaledb, neo4j, redis, kafka, rabbitmq; MinIO only with --profile object-store (FB-314)
+docker compose -f deploy/docker/docker-compose.yml up -d   # postgres, timescaledb, neo4j, redis, kafka, rabbitmq, object-store
 ```
 
-- Every image in the stack and the hub image's bases are named by digest and every CI Action by commit SHA; Dependabot moves them and a test refuses a floating reference (FB-312). The hub image installs nothing with apt and runs as an unprivileged user. Until FB-315 the stack's `forge-init` fails on migration 004 against plain Postgres, so the hub does not start through Compose; MinIO publishes no image any more and is opt-in until FB-314.
+- Every image in the stack and the hub image's bases are named by digest and every CI Action by commit SHA; Dependabot moves them and a test refuses a floating reference (FB-312). The hub image installs nothing with apt and runs as an unprivileged user. The stack starts with one command: the init container runs the one migration chain against both databases (a migration enables TimescaleDB and makes hypertables only where the extension is, FB-315), then the hub comes up; CI starts the same stack with the image it builds. The object store is named by its role and reached over S3 (A-22): the stack runs RustFS, pinned by digest, and `python -m forge_hub.storage.object_store_check` does each thing Forge needs on whatever store is configured (`OBJECT_STORE_*`) and says which it met. The command takes no arguments: `--help` describes it without contacting a store, and exit code 2 says the check was not run, apart from 1, the store not meeting what Forge needs. CI runs it against the pinned image on both architectures.
 - Python 3.12+, uv, ruff, Docker for the services; Go 1.26 for `forge-core/src/go/`; SoftHSM for the trust root's tests that sign on a device (`softhsm2` on Ubuntu, `brew install softhsm` on a Mac; without it those tests skip and say why, and CI requires it); Node 20 for the interim MES bridge's CI job and Node 22 for the tutorial build.
 - Every Python dependency is locked in `uv.lock`; `--locked` fails on a stale lock, so a dependency moves only through a committed re-lock (FB-096):
 
@@ -2156,7 +2156,7 @@ note:
 
 ## Testing Conventions
 
-- `tests/`, `forge-core/tests` and `forge-hub/tests`: 295 files, 6,369 collected; the full suite runs in about a minute on the locked dependency set. A skipped test states its reason, in every language; a test enforces that and CI lists the reasons on every run (owner, 2026-11-18).
+- `tests/`, `forge-core/tests` and `forge-hub/tests`: 308 files, 6,901 collected; the full suite runs in about a minute on the locked dependency set. A skipped test states its reason, in every language; a test enforces that and CI lists the reasons on every run (owner, 2026-11-18).
 - Migration tests read the migration source and hold it to the models and writers; they do not need a database. Behavioural verification of a migration runs on a throwaway container and is recorded in the backlog row.
 - Governance tests assert schema–runner parity and run every spec through its runner; FVTS has golden messages.
 - The Go suite holds the Go models equal to the Python models through one shared fixture.
@@ -2494,7 +2494,7 @@ What is running on a site hub, how to tell it is healthy, and the command line.
 | **Neo4j** | lineage and topology |
 | **Redis** | cache and sessions |
 | **RabbitMQ** and the embedded **MQTT** broker | module events and plant-floor messaging |
-| **MinIO**, **Kafka** | object store; the enterprise bus for later |
+| an **S3 object store** (RustFS as shipped), **Kafka** | documents, archives and audit exports; the enterprise bus for later |
 
 Today this runs from **Docker Compose for development**; production is a Kubernetes deployment per hub, which is not built yet (U11).
 
@@ -2507,7 +2507,7 @@ note:
 
 ```bash
 forge health                 # the platform's own view
-curl http://<hub>/v1/health  # every component: postgres, timescaledb, neo4j, redis, kafka, rabbitmq, minio
+curl http://<hub>/v1/health  # every component: postgres, timescaledb, neo4j, redis, kafka, rabbitmq, object-store
 curl http://<hub>/readyz     # ready to serve?
 forge adapter list            # which modules are registered
 forge adapter status <module> # one module's state, including its clock offset
@@ -2515,6 +2515,7 @@ forge adapter status <module> # one module's state, including its clock offset
 
 - A module's health report includes how far its clock is from the hub's, and every refusal with its cause; the hub's ingest statistics show offsets per link.
 - Nothing fails quietly: a module that has been refused shows as degraded with the reason, on the status, the health and the command line.
+- A component that stops answering is reported unreachable within three seconds. It does not slow the answer about the others, and it cannot take the hub down with it.
 - The observer (health, liveness, service-level objectives, backup status) exists as a package; its objectives and alerts are a planned framework (FOTS).
 
 note:
@@ -2889,7 +2890,7 @@ Who may do what, where, and how systems get their credentials.
 - In a multi-site enterprise, roles are assigned at the managing hub and inherited by sites; a site keeps verifying sign-ins while the link to headquarters is down.
 - **Each hub is independent in who may do what on it.** The approver on one area hub may not be the approver on the next. One **super admin** has full access to every hub in the enterprise.
 
-Where it stands: the role model is decided and signed (2026-11-03), and the security framework that builds it is signed (D-21, 2026-11-24) but not built. The design of its first step is signed as D-23 (2026-11-25): the trust anchor changes only with two of the owner's three security keys, every key is generated on its device and attested, and a person's security key is enrolled only on a request that approvers sign, checked against an allow-list of security-key models. How a site installs and reaches those devices is signed as D-24 (2026-11-25): everything a site runs comes from a numbered release that names every image by digest, the installer stands up forge-core and the top hub, every site is installed through forge-core one layer at a time, and each service that signs asks a signer container beside it, the only holder of its device, for a typed act it is permitted. The hub's authentication is off by default in development, and it says so on `/v1/info` and `/readyz`; its flag is read by the one boolean rule, so `1`, `yes` and `on` mean on and an unclear value stops the hub at start; tokens must name their expiry, issuer and audience; and no wildcard grant reaches a hard-limited permission such as an interlock bypass or an approval (FB-291). Scoped roles on every route are not yet enforced (FB-075; D-21's step 2).
+Where it stands: the role model is decided and signed (2026-11-03), and the security framework that builds it is signed (D-21, 2026-11-24); of it only the offline half of the first step is built (`forge_core.trust`: the certificate profile, the issuer, the verifier in Python and in Go, and the anchor's form). The design of that first step is signed as D-23 (2026-11-25): the trust anchor changes only with two of the owner's three security keys, every key is generated on its device and attested, and a person's security key is enrolled only on a request that approvers sign, checked against an allow-list of security-key models. How a site installs and reaches those devices is signed as D-24 (2026-11-25): everything a site runs comes from a numbered release that names every image by digest, the installer stands up forge-core and the top hub, every site is installed through forge-core one layer at a time, and each service that signs asks a signer container beside it, the only holder of its device, for a typed act it is permitted. The hub's authentication is off by default in development, and it says so on `/v1/info` and `/readyz`; its flag is read by the one boolean rule, so `1`, `yes` and `on` mean on and an unclear value stops the hub at start; tokens must name their expiry, issuer and audience; and no wildcard grant reaches a hard-limited permission such as an interlock bypass or an approval (FB-291). Scoped roles on every route are not yet enforced (FB-075; D-21's step 2). How machine and process state is governed is signed as D-25 (2026-11-28): one framework, FSMTS, in which a state model is released data, a binding says which models a kind of equipment or process carries and who owns each state, and a coupling holds the rules between two; a PLC owns the states it must keep correct alone, Forge observes them, and another level only requests a change. None of it is built yet (FB-337 to FB-350).
 
 note:
 - `docs/decisions/roles.md` (R-1 … R-19, signed 2026-11-03); `docs/WHERE-WE-ARE.md` §3.10.
