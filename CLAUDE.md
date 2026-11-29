@@ -49,15 +49,15 @@ These documents are the authority (A-12). Where Jiminy or MDEMG guidance injecte
 ## How work is done here (A-8)
 
 1. Develop on `reh3376_dev01`. One backlog item per pull request. **Gate 1, before building** (the owner, 2026-11-23): before starting an item or any change that is not purely mechanical, stop and say what is about to be built, its size (mechanical, small, a decision) and the checks recommended, print the gate's keywords, and wait for the owner's answer (`go`, `+standard`, or keywords such as `+design+arena`). If a design question appears while building that the record did not settle, stop and open gate 1 again.
-2. Before every push:
+2. Before every push, on the commit to be pushed and with a clean tree (`make prepush` runs the checks below that a command can run, refuses when the tree, the remote or an open pull request stands in the way, and records the commit):
    - the documents match the code: `docs/WHERE-WE-ARE.md` (status date, last merged PR, pick-up point, numbers), `BACKLOG.md`, the roadmap, and the two READMEs (the root one and `forge-core/README.md` are orientation: they link down and carry no counts);
    - both tracks of the tutorial are reviewed against the change and updated, then `make sync-tutorial-embed`, `make verify-tutorial-embed` and `make check-tutorial-build`. The tutorial's opening `Last verified` line carries the date and the last merged PR of the development branch at every push (a test checks it against `docs/WHERE-WE-ARE.md` and the history; a pull request of the dependency bot is never the one named). The tutorial must describe the code as it is
    - the full test suite passes (`uv run pytest -q`, `uv run ruff check .` and `uv run ruff format --check .`, over the whole repository as CI runs them, and the Go and bridge checks when those areas changed);
    - `gitleaks` is clean on the commits.
 3. **Gate 2, before pushing** (the owner, 2026-11-23). When everything is ready and nothing is pushed, stop and say what is ready and which checks are recommended and why, print the gate's keywords, and wait (`go`, `+blast`, `+verify`, `+attack`, `+prove`, `+ship`). The gate message always says what was run on the real thing and what it showed. Recommend `+blast` when the change touches the transport, the proto, a governed schema or a signed contract, or moves files, or changes how something is found, packaged or imported; say plainly when a change does not qualify. Every confirmed risk is fixed or written to `BACKLOG.md` before the push, and the commit message says which checks ran. **The keywords are defined in one place, `.claude/skills/gates/SKILL.md` (`/gates` prints them); every gate message prints its table, so the owner never has to remember one.**
-4. Push to `reh3376_dev01`. The `auto-pr.yml` workflow opens the pull request. Never open a pull request as the owner.
+4. Push to `reh3376_dev01` with `make push`: it refuses unless `make prepush` passed on that very commit, the remote branch and `main` hold nothing the local branch lacks, and no pull request is open from the branch. The `auto-pr.yml` workflow opens the pull request. Never open a pull request as the owner.
 5. The owner approves and merges, then says "pr N merged". Sync with `main`, confirm no pull request is open, and start the next item.
-6. Never push to the branch while its pull request is open. A push to an approved pull request dismisses the approval. The one exception, on the owner's word each time: a correcting push to a pull request that is not approved and whose required check fails (the owner, 2026-11-29, PR 208). Whoever pushes reads the pull request's review state at that moment and does not push when it is approved.
+6. Never push to the branch while its pull request is open. A push to an approved pull request dismisses the approval. The one exception, on the owner's word each time: a correcting push to a pull request that is not approved and whose required check fails (the owner, 2026-11-29, PR 208). It is made with `FORGE_PUSH_TO_OPEN_PR=<number> make push`, which reads the pull request's state at that moment and still refuses an approved one.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `build:`).
 
@@ -123,6 +123,7 @@ uv run forge governance check                # the gate CI runs: every framework
 uv run forge archive list                    # retired documents: an index into the history, never the old text
 cd forge-core/src/go && gofmt -l . && go vet ./... && go test ./...
 make sync-tutorial-embed verify-tutorial-embed check-tutorial-build
+make prepush && make push                    # the checks on the commit itself, then the push (after gate 2)
 ```
 
 The interim MES bridge has its own file: `forge-modules/forge-mes/bridge/CLAUDE.md`.
