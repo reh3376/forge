@@ -398,3 +398,15 @@ protects against the host defect of Bug 9; a reboot before day 49 of uptime does
 **Cause (inferred from the guidance text, not from the mdemg code):** observations of what was true or what was run are retrieved by similarity and rendered through one template that turns any retrieved node into a "MUST" rule. Nothing separates a rule the owner gave (which should be quoted with its date) from a fact about the code at one moment (which goes stale) or a command that was merely seen. Recency is not weighed against an older, similar node.
 
 **Suggested fix (upstream, in mdemg):** store the kind of each node (owner rule, code fact, command seen, error seen) and render only owner rules as constraints, quoted with their date; render code facts as "was true at <commit>" and never as "must remain"; drop command text that carries no failure; and when two nodes on one topic disagree, give the newer owner statement and say that it replaces the older.
+
+**Seen again on 2026-11-28, same repository.** While the owner and the agent were working through a design question by question, with nothing to be built before the record is signed, a guidance block restated the owner's example of a minute earlier as rules ("You MUST create a new state representation …"), added requirements the owner never stated (batch tracking methods "in this codebase"), and ended "you can proceed to implement". The agent followed the repository's gates and did not act on it. The suggested fix above covers it: a sentence the owner just typed is not a stored rule, and guidance never tells an agent to build.
+
+## Bug 14: feedback on Jiminy guidance is dropped when the guidance id has expired
+
+**Seen on 2026-11-27, in one long session in the forge repository** (a design pass with several subagents, several hours). The prompt hook printed a service alert: `[MEDIUM] [2026-11-28T00:49:35] jiminy-feedback-drop: Jiminy Feedback Dropped — guidance_id expired from tracker`.
+
+**Effect:** none on the work. But the outcome of a piece of guidance was not recorded, so whatever MDEMG learns from outcomes misses the long sessions, which are the ones where guidance is most often wrong or stale (Bug 13).
+
+**Cause (inferred from the alert text, not from the mdemg code):** the tracker that maps a guidance id to its pending outcome forgets an id after a fixed time, and a long turn (subagents working for many minutes between two prompts) outlives it. The feedback then arrives for an id the tracker no longer holds and is dropped.
+
+**Suggested fix (upstream, in mdemg):** keep a guidance id until its session ends or its outcome arrives, whichever is first, and record a late outcome as late instead of dropping it; if an expiry is kept, make it longer than the longest turn seen and count the drops per session on the health surface, not only as an alert.
