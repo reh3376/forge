@@ -22,6 +22,11 @@ from __future__ import annotations
 
 import asyncio
 
+# ---------------------------------------------------------------------------
+# Fixtures -- function-scoped for pytest-asyncio event loop compatibility
+# ---------------------------------------------------------------------------
+from unittest.mock import MagicMock
+
 import pytest
 import pytest_asyncio
 from asyncua import Server as UaServer
@@ -38,10 +43,9 @@ from forge_ot.opcua_client.exceptions import (
     EndpointUnreachableError,
     WriteError,
 )
-
-# ---------------------------------------------------------------------------
-# Fixtures -- function-scoped for pytest-asyncio event loop compatibility
-# ---------------------------------------------------------------------------
+from forge_ot.tag_engine.models import StandardTag
+from forge_ot.tag_engine.providers.opcua_provider import OpcUaProvider
+from forge_ot.tag_engine.registry import TagRegistry
 
 _TEST_PORT = 48_484
 _TEST_ENDPOINT = f"opc.tcp://127.0.0.1:{_TEST_PORT}/freeopcua/server/"
@@ -602,3 +606,109 @@ class TestEdgeCases:
         await c.disconnect()
         assert c.state == ConnectionState.DISCONNECTED
         assert c.health.active_subscriptions == 0
+
+
+# ---------------------------------------------------------------------------
+# Delivery of subscribed values (FB-329)
+# ---------------------------------------------------------------------------
+
+
+async def _until(holds, patience: float = 5.0) -> None:
+    """Wait until ``holds()`` is true; fail with what was seen when it never is."""
+    waited = 0.0
+    while not holds():
+        if waited >= patience:
+            pytest.fail(f"still not true after {patience} s")
+        await asyncio.sleep(0.05)
+        waited += 0.05
+
+
+class TestSubscriptionDelivery:
+    """A value the server publishes reaches whoever subscribed, whatever kind of callback."""
+
+    @pytest.mark.asyncio
+    async def test_an_async_callback_receives_the_change(self, client, opcua_server):
+        nid = opcua_server["temperature"].nodeid.to_string()
+        received: list[float] = []
+
+        async def on_change(node_id_str: str, data_value) -> None:
+            await asyncio.sleep(0)
+            received.append(data_value.value)
+
+        sub_id = await client.subscribe(node_ids=[nid], callback=on_change, interval_ms=100)
+        await opcua_server["temperature"].write_value(
+            ua.DataValue(ua.Variant(99.9, ua.VariantType.Float))
+        )
+        await _until(lambda: any(abs(v - 99.9) < 0.1 for v in received))
+        await client.unsubscribe(sub_id)
+
+    @pytest.mark.asyncio
+    async def test_a_failing_callback_is_shown_on_health_and_delivery_goes_on(
+        self, client, opcua_server
+    ):
+        nid = opcua_server["temperature"].nodeid.to_string()
+        received: list[float] = []
+
+        async def on_change(node_id_str: str, data_value) -> None:
+            if not received:
+                received.append(data_value.value)
+                raise RuntimeError("the first value is refused")
+            received.append(data_value.value)
+
+        sub_id = await client.subscribe(node_ids=[nid], callback=on_change, interval_ms=100)
+        await _until(lambda: len(received) >= 1)  # the value the subscription starts with
+        await opcua_server["temperature"].write_value(
+            ua.DataValue(ua.Variant(12.5, ua.VariantType.Float))
+        )
+        await _until(lambda: any(abs(v - 12.5) < 0.1 for v in received[1:]))
+        health = client.health
+        assert health.callback_failures == 1
+        assert "RuntimeError: the first value is refused" in health.last_delivery_failure
+        assert health.values_delivered >= 1
+        accounted = health.values_delivered + health.callback_failures
+        accounted += health.values_dropped + health.values_waiting
+        assert health.values_handed == accounted
+        await client.unsubscribe(sub_id)
+
+    @pytest.mark.asyncio
+    async def test_a_subscribed_value_reaches_the_tag_registry(self, opcua_server):
+        """The real provider on the real client: a change on the server is in the registry."""
+        nid = opcua_server["temperature"].nodeid.to_string()
+        path = "Site/PLC1/Unit1/Temperature"
+        registry = TagRegistry()
+        await registry.register(
+            StandardTag(
+                path=path,
+                description="a unit's temperature",
+                data_type=DataType.FLOAT,
+                opcua_node_id=nid,
+                connection_name="PLC1",
+            )
+        )
+        provider = OpcUaProvider(
+            name="PLC1",
+            registry=registry,
+            client=OpcUaClient(endpoint=_TEST_ENDPOINT, name="PLC1"),
+            path_normalizer=MagicMock(),
+        )
+        await provider.start()
+        try:
+            await opcua_server["temperature"].write_value(
+                ua.DataValue(ua.Variant(42.5, ua.VariantType.Float))
+            )
+            seen: list[float] = []
+
+            async def value() -> None:
+                tv = await registry.get_value(path)
+                seen.append(tv.value if tv is not None and tv.value is not None else float("nan"))
+
+            for _ in range(100):
+                await value()
+                if abs(seen[-1] - 42.5) < 0.1:
+                    break
+                await asyncio.sleep(0.05)
+            assert abs(seen[-1] - 42.5) < 0.1, f"the registry never held 42.5; it held {seen[-1]}"
+            health = await provider.health()
+            assert health["values_received"] >= 1
+        finally:
+            await provider.stop()
