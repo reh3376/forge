@@ -121,7 +121,7 @@ The OT tier's vocabulary gap in FACTS v0.1.0 is decision D-8 (FB-079).
 | User interfaces | forge-display renders every surface from FVTS specs (A-3) | In force; the FVTS runner and reference renderer exist, forge-display does not yet |
 | Hub ↔ spoke transport | gRPC with compiled protobuf; mTLS both directions (FTTS) | In force |
 | Module events | RabbitMQ topic exchange (the `wh.whk01.distillery01.*` proto-UNS); Kafka is in the compose stack as the enterprise bus when volume requires it | In force (RabbitMQ), planned (Kafka) |
-| Relational / time series / graph | PostgreSQL 16 · TimescaleDB · Neo4j 5 | In force; hub-owned (A-6), module schemas `mod_<name>` |
+| Relational / time series / graph | PostgreSQL 19 · TimescaleDB · Neo4j 5 | In force; hub-owned (A-6), module schemas `mod_<name>` |
 | Object store · cache | any S3 store that meets the capability check, RustFS as shipped (A-22) · Redis | In the compose stack; probed by the hub's health orchestrator (FB-006, 2026-10-22); the object store's capabilities checked in CI (FB-314) |
 | Observability | OpenTelemetry + Grafana | Planned (FOTS) |
 | Deployment | Docker Compose for development only; Kubernetes for production (P-12) | Compose in force; Kubernetes not started |
