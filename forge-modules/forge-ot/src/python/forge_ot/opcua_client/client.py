@@ -21,7 +21,6 @@ import builtins
 import contextlib
 import logging
 import time
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +29,12 @@ from asyncua import Node as UaNode
 from asyncua import ua
 
 from forge_ot.opcua_client.clock_tap import ResponseHeaderTap, install_response_header_tap
+from forge_ot.opcua_client.delivery import (
+    DELIVERY_LIMIT,
+    Delivery,
+    DeliveryStats,
+    SubscriptionCallback,
+)
 from forge_ot.opcua_client.exceptions import (
     BrowseError,
     ConfigurationError,
@@ -68,15 +73,6 @@ if TYPE_CHECKING:
     from forge_core.clock import ClockSample, ClockSink
 
 logger = logging.getLogger(__name__)
-
-# Type alias for subscription callbacks
-SubscriptionCallback = Callable[[str, DataValue], Any]
-"""Callback signature: (node_id_string, data_value) → None.
-
-Callbacks are invoked from the subscription dispatch loop.
-They should be fast and non-blocking; heavy work should be
-offloaded to a queue or thread pool.
-"""
 
 
 # ---------------------------------------------------------------------------
@@ -252,8 +248,8 @@ class _ForgeSubHandler:
     We translate that into ``callback(node_id_str, DataValue)`` for Forge.
     """
 
-    def __init__(self, callback: SubscriptionCallback, client_ref: OpcUaClient) -> None:
-        self._callback = callback
+    def __init__(self, delivery: Delivery, client_ref: OpcUaClient) -> None:
+        self._delivery = delivery
         self._client_ref = client_ref
 
     def datachange_notification(self, node: UaNode, val: Any, data: Any) -> None:
@@ -270,10 +266,16 @@ class _ForgeSubHandler:
                 forge_dv = DataValue(value=val, quality=QualityCode.GOOD)
 
             self._client_ref._last_data_received = datetime.now(UTC)
-            self._callback(node_id_str, forge_dv)
-
-        except Exception:
-            logger.exception("Error in subscription callback for node %s", node.nodeid)
+        except Exception as exc:
+            # What the library handed over could not be read. Counted and shown on health.
+            stats = self._delivery.stats
+            stats.unreadable += 1
+            stats.note_failure(f"unreadable value: {type(exc).__name__}: {exc}")
+            logger.exception("A subscribed value could not be read")
+            return
+        # The callback is not called here: asyncua runs this method in a task per change,
+        # and the delivery gives the values to the callback in order (FB-329).
+        self._delivery.hand(node_id_str, forge_dv)
 
 
 # ---------------------------------------------------------------------------
@@ -377,6 +379,11 @@ class OpcUaClient:
         self._reconnect_task: asyncio.Task | None = None
         self._subscription_tasks: dict[int, asyncio.Task] = {}
 
+        # Each subscription's values on their way to its callback (FB-329), and what
+        # happened to them over this client's life.
+        self._deliveries: dict[int, Delivery] = {}
+        self._delivery_stats = DeliveryStats()
+
         # asyncua client — the actual transport
         self._ua_client: UaClient | None = None
 
@@ -429,6 +436,15 @@ class OpcUaClient:
             consecutive_failures=self._consecutive_failures,
             active_subscriptions=len(self._subscriptions),
             monitored_items_count=sum(s.node_count for s in self._subscriptions.values()),
+            values_handed=self._delivery_stats.handed,
+            values_delivered=self._delivery_stats.delivered,
+            values_waiting=sum(d.waiting for d in self._deliveries.values()),
+            callback_failures=self._delivery_stats.failed,
+            values_dropped=self._delivery_stats.dropped,
+            values_unreadable=self._delivery_stats.unreadable,
+            server_overflows=self._delivery_stats.server_overflows,
+            last_delivery_failure=self._delivery_stats.last_failure,
+            last_delivery_failure_at=self._delivery_stats.last_failure_at,
             latency_ms=self._latency_ms,
             server_clock_offset_seconds=(
                 self._last_clock_sample.offset_seconds if self._last_clock_sample else None
@@ -579,6 +595,11 @@ class OpcUaClient:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._reconnect_task
             self._reconnect_task = None
+
+        # The subscriptions are over: what still waits for a callback is counted as dropped
+        for delivery in self._deliveries.values():
+            delivery.end()
+        self._deliveries.clear()
 
         # Cancel subscription tasks
         for task in self._subscription_tasks.values():
@@ -897,6 +918,7 @@ class OpcUaClient:
         *,
         interval_ms: float = 500.0,
         queue_size: int = 10,
+        delivery_limit: int = DELIVERY_LIMIT,
     ) -> int:
         """Create a subscription for value-change notifications.
 
@@ -906,9 +928,13 @@ class OpcUaClient:
 
         Args:
             node_ids: Nodes to monitor for changes.
-            callback: Function called with (node_id_str, DataValue) on change.
+            callback: Called with (node_id_str, DataValue) for each change, one at a
+                time and in the order the changes arrived. A plain function or a
+                coroutine function.
             interval_ms: Publishing interval in milliseconds.
             queue_size: Server-side buffer size per monitored item.
+            delivery_limit: How many values may wait for the callback before the oldest
+                is dropped and counted (``health.values_dropped``).
 
         Returns:
             Subscription ID (used to unsubscribe later).
@@ -930,7 +956,8 @@ class OpcUaClient:
 
         try:
             # Create asyncua subscription with bridge handler
-            handler = _ForgeSubHandler(callback, self)
+            delivery = Delivery(callback, self._delivery_stats, limit=delivery_limit)
+            handler = _ForgeSubHandler(delivery, self)
             ua_sub = await self._ua_client.create_subscription(interval_ms, handler)
 
             # Subscribe to data changes on all nodes
@@ -958,6 +985,10 @@ class OpcUaClient:
             self._subscriptions[sub_id] = subscription
             self._callbacks[sub_id] = callback
             self._ua_subscriptions[sub_id] = ua_sub
+            self._deliveries[sub_id] = delivery
+            self._subscription_tasks[sub_id] = asyncio.create_task(
+                delivery.run(), name=f"forge-ot-delivery-{sub_id}"
+            )
 
             logger.info(
                 "Subscription %d created: %d items, interval=%dms",
@@ -998,6 +1029,11 @@ class OpcUaClient:
             ua_sub = self._ua_subscriptions.pop(subscription_id)
             with contextlib.suppress(Exception):  # best-effort cleanup
                 await ua_sub.delete()
+
+        # No value is delivered after this point; what still waits is counted as dropped
+        ended = self._deliveries.pop(subscription_id, None)
+        if ended is not None:
+            ended.end()
 
         # Cancel background task if running
         if subscription_id in self._subscription_tasks:

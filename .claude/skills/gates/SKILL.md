@@ -60,7 +60,7 @@ When this skill is invoked with no keyword, print the two tables and the chainin
 | `+a go` | run it, then proceed without asking again if it found nothing |
 | anything else | the agent says it does not know the keyword and prints the tables; it never guesses |
 
-**Order.** Keywords run in the order of the tables, whatever order they were typed in. `+design` stops for the owner after `+problem` and again at the record's questions, which are asked one at a time.
+**Order.** Keywords run in the order of the tables, whatever order they were typed in. `+design` stops for the owner after `+problem` and again at the record's questions, which are asked one at a time. A question goes to the owner only when it is theirs: a change to something they decided or signed, the scope, the order of work, a name. The agent settles design mechanics, writes them in the record as choices made, and the owner reads them before signing. Each question is one decision, in plant terms with an example, asked as a dialog with a recommended option and room for the owner's own words (the owner, 2026-11-23 and 2026-11-28; `CLAUDE.md`, standing rules).
 
 **What ran is written down.** The commit message carries one line, for example `Checks: blast (no risk confirmed), verify (in sync)`, or `Checks: none (documents only; the owner said go)`.
 
