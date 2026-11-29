@@ -89,18 +89,27 @@ def test_nothing_is_mounted_from_the_host_into_a_forge_container() -> None:
     assert mounts == [], f"build these into the image instead: {mounts}"
 
 
-def test_the_object_store_forge_init_writes_is_the_stacks() -> None:
-    """``forge init`` writes its own copy of the stack (FB-320). Its object store is the same
-    image by the same digest as the development stack's, so a pin moved in one place and not
-    the other fails here (FB-314)."""
-    from forge_hub.cli.main import OBJECT_STORE_IMAGE, _compose_template
+def test_the_stack_is_written_in_one_place() -> None:
+    """No source file holds a second copy of the stack, or names an image of its own.
 
+    ``forge init`` once wrote a copy kept as text in the hub's command line. Nothing checked it,
+    and it fell three major versions behind the stack and named an image its publisher had
+    withdrawn (FB-320). The stack is ``deploy/docker``; an image named anywhere under a ``src``
+    folder is a copy that no pin test and no dependency update would ever see.
+    """
     stack = COMPOSE.read_text(encoding="utf-8")
-    assert "  object-store:\n" in stack
-    assert f"    image: {OBJECT_STORE_IMAGE}\n" in stack
-    assert DIGEST.search(OBJECT_STORE_IMAGE)
-    assert f"    image: {OBJECT_STORE_IMAGE}\n" in _compose_template()
-    assert "minio" not in stack.lower() and "minio" not in _compose_template().lower()
+    assert "  object-store:\n" in stack and "minio" not in stack.lower()
+    image = re.compile(r"^\s+image:\s*\S+", re.M)
+    copies, read = [], 0
+    for root in sorted(REPO.glob("forge-*/src/python")) + sorted(
+        REPO.glob("forge-modules/*/src/python")
+    ):
+        for source in sorted(root.rglob("*.py")):
+            read += 1
+            if image.search(source.read_text(encoding="utf-8")):
+                copies.append(str(source.relative_to(REPO)))
+    assert read > 100, f"only {read} source files were read: the source folders were not found"
+    assert copies == [], f"an image is named outside deploy/docker: {copies}"
 
 
 def test_the_checks_see_what_they_refuse() -> None:
