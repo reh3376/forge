@@ -26,7 +26,7 @@ description: "Check a change to how forge-ot delivers subscribed OPC UA values t
 | `forge-modules/forge-ot/src/python/forge_ot/tag_engine/providers/opcua_provider.py` | `_on_data_change` (an async callback) and the delivery keys of `_health` |
 | `uv.lock` (`asyncua`) | the library calls the handler in a task per change; a version that changes how it calls a handler is seen by the real-server tests below |
 
-**Sync commit:** this change (2026-11-28, FB-329; the commit is named here after its pull request merges). See what changed since:
+**Sync commit:** `1b325bb8` (2026-11-28, FB-329, PR 207). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-modules/forge-ot/src/python/forge_ot/opcua_client/ forge-modules/forge-ot/src/python/forge_ot/tag_engine/providers/opcua_provider.py
