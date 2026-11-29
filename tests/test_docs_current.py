@@ -8,13 +8,12 @@ checked against each other and against the repository's history here.
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from datetime import date, timedelta
 from pathlib import Path
 
-import pytest
+from tests.branches import DEVELOPMENT_BRANCH, foreign_branch, skip_on_a_foreign_branch
 
 REPO = Path(__file__).resolve().parents[1]
 TUTORIAL = (REPO / "docs" / "tutorial.md").read_text(encoding="utf-8")
@@ -78,38 +77,9 @@ def allowed_numbers(merged: list[tuple[int, str]], work_after_latest: int) -> se
     return {highest} | {number for number, _ in merged[:3]}
 
 
-# The branch the state documents are kept on (CLAUDE.md, "How work is done here").
-DEVELOPMENT_BRANCH = "reh3376_dev01"
-CHECKED_BRANCHES = {"main", DEVELOPMENT_BRANCH}
-
-
-def foreign_branch(environment: dict[str, str]) -> str | None:
-    """The branch under test in CI, when it is neither ``main`` nor the development branch.
-
-    A branch made by someone else (the dependency bot) carries the documents of the
-    ``main`` it was cut from or last merged, and nobody maintains them there, so it cannot
-    name the newest pull request and is not asked to (BACKLOG FB-214: PR 140 failed on
-    exactly this once the job had the full history). GitHub names the branch in
-    ``GITHUB_HEAD_REF`` on a pull request run and in ``GITHUB_REF_NAME`` on a push run;
-    outside CI neither is set and the check always runs.
-    """
-    head = environment.get("GITHUB_HEAD_REF", "").strip()
-    branch = head or environment.get("GITHUB_REF_NAME", "").strip()
-    return branch if branch and branch not in CHECKED_BRANCHES else None
-
-
-def _skip_on_a_foreign_branch() -> None:
-    other = foreign_branch(dict(os.environ))
-    if other is not None:
-        pytest.skip(
-            f"branch '{other}' is neither main nor '{DEVELOPMENT_BRANCH}': the state documents "
-            "are not maintained on that branch; the check runs on main after the merge"
-        )
-
-
 def test_the_last_merged_pull_request_is_the_one_in_history() -> None:
     """The number in both documents is the newest pull request merged into this history."""
-    _skip_on_a_foreign_branch()
+    skip_on_a_foreign_branch("the state documents are")
     merged = _merged()
     if not merged:
         return
@@ -153,7 +123,7 @@ def test_what_the_documents_may_name() -> None:
 
 
 def test_the_status_date_is_not_older_than_the_newest_commit() -> None:
-    _skip_on_a_foreign_branch()
+    skip_on_a_foreign_branch("the state documents are")
     newest = _git("log", "-n", "1", "--format=%cs").strip()
     if not newest:
         return
