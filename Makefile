@@ -8,7 +8,20 @@
 # (Node 22+; downloads Chromium for the Mermaid render, ~150 MB). The
 # framework's own tests: cd scripts/tutorial-forge && npm test.
 
-.PHONY: sync-tutorial-embed verify-tutorial-embed check-tutorial-build serve-tutorial tutorial-zip
+.PHONY: sync-tutorial-embed verify-tutorial-embed check-tutorial-build serve-tutorial tutorial-zip prepush push
+
+# The checks before a push, run on the commit itself (FB-359; scripts/prepush.py). It refuses
+# a tree that is not committed, a remote that holds what this branch lacks, and an open pull
+# request; then it runs what CI runs, the tutorial's checks and the secrets scan, and records
+# the commit.
+prepush:
+	@uv run python scripts/prepush.py check
+
+# Push the commit the checks passed on. It reads the refusals again at this moment, and it
+# never pushes to an approved pull request. The owner's exception for a pull request that is
+# not approved and failing: FORGE_PUSH_TO_OPEN_PR=<number> make push.
+push:
+	@uv run python scripts/prepush.py push
 
 # Render the deck: every Mermaid block to SVG, acronyms expanded on first use, the
 # TOC sidebar, one self-contained static site under build/tutorial-static/.
