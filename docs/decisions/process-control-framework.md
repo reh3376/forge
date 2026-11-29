@@ -73,7 +73,7 @@ There is no H-7. The rule that every change carries a fast rollback was listed h
 | # | Decision | Tag |
 |---|---|---|
 | L1-1 | PC-L1 control is standard PID and stays in the PLC. | [OWNER] (F-1) |
-| L1-2 | **Loop registry.** Every PID loop is registered with its PV/SP/MV/DV roles, baseline gains, limits and mode, as the source of truth the upper layers work from. | [OWNER] (Q-17) |
+| L1-2 | **Loop registry.** Every PID loop is registered with its PV/SP/MV/DV roles, baseline gains, limits and mode, as the source of truth the upper layers work from. *Noted 2026-11-28 (D-25): the loop's mode is a state of a loop-control-mode model; the registry names that model and keeps no second list.* | [OWNER] (Q-17) |
 | L1-3 | **Loop performance monitoring.** Each PID loop is assessed continuously, and loops that would benefit from PC-L2 are flagged. | [OWNER] (Q-17) |
 | L1-4 | **Baseline PID tuning.** The framework identifies a loop and proposes baseline PID gains even where no MPC is deployed. | [OWNER] (Q-17) |
 | L1-5 | **PLC code recommendations** are included. No PLC code that can go directly to the PLC is generated (H-2). | [OWNER] (Q-17) |
@@ -195,7 +195,7 @@ The read-only review the record asked for, done by Claude on `main` at `a3a01710
 
 **Answered by the owner on 2026-11-13:** work continues on `reh3376_dev01` (`forge-dev03` deleted after its merge); the pick-up is Claude's call (FB-090 first, the FSDs once the questions below are answered).
 
-**Open for the owner**, one at a time, recorded as round 4: the FSDs' home and format; whether the O-2, O-3 and O-4 answers are recorded as round 4 of the record; O-2 itself (Go throughout, Python throughout, or a Go management part with a Python deployment runtime); whether a `CONTROLLER` write origin with its own review policy may become an FSD item (it changes the FB-074 model); whether the PLC contract is a section of the module's FACTS spec or its own framework; whether "batch phase" becomes a registered context field for L2-4's process state; whether a one-clock refusal of a connection counts as a shed event for AU-15; whether the signed record on public `main` is acceptable before the S-3 prior-art search, and how much FSD detail may go public; whether the agent context's provenance line (`claude-fable-5-2`) is corrected.
+**Open for the owner**, one at a time, recorded as round 4: the FSDs' home and format; whether the O-2, O-3 and O-4 answers are recorded as round 4 of the record; O-2 itself (Go throughout, Python throughout, or a Go management part with a Python deployment runtime); whether a `CONTROLLER` write origin with its own review policy may become an FSD item (it changes the FB-074 model); whether the PLC contract is a section of the module's FACTS spec or its own framework; whether "batch phase" becomes a registered context field for L2-4's process state; whether a one-clock refusal of a connection counts as a shed event for AU-15; whether the signed record on public `main` is acceptable before the S-3 prior-art search, and how much FSD detail may go public; whether the agent context's provenance line (`claude-fable-5-2`) is corrected. *Noted 2026-11-28 (D-25, `machine-and-process-state.md`): two of these are answered there. The state part of the PLC contract is the reading part of a binding (MS-25), and batch phase is state read from the state history, not a registered slot (MS-30). The `CONTROLLER` write origin is taken with FB-336.*
 
 ## 5. The owner's answers (2026-11-13)
 

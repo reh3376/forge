@@ -136,6 +136,8 @@ The transport contract (`transport-contract.md`, D-15, signed 2026-11-18) requir
 | M-15 | Refuses a command that arrives after its expiry (T-11). | only a module that declares process-control writes | only with admin privileges, like M-3 and M-4 | conformance kit (FB-164) |
 | M-16 | Applies each business write-back once by its id and confirms it. | only a module that declares it accepts business write-backs | ordinary | conformance kit (FB-164) |
 
+*Noted 2026-11-28 by the owner (D-25, `machine-and-process-state.md` MS-18): a seventeenth requirement, that a module which owns or observes state declares the part it plays, comes with an optional section of the FMTS schema when the state framework is built (FB-342). Until then the requirements are sixteen.*
+
 | # | Question | Answer |
 |---|---|---|
 | A-Q1 | How the four behaviours of T-5, T-6, T-8 and T-11 enter the requirements. | **Four new requirements**, M-12 to M-15. M-1 to M-11 keep their numbers and meaning, so nothing already approved is reinterpreted. |

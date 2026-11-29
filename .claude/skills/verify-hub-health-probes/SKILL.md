@@ -27,7 +27,7 @@ Run the check when a change touches any of these.
 | `forge-hub/src/python/forge_hub/storage/object_store_check.py` | `client_for`: the required limit, one attempt, the library's certificate settings untouched |
 | `uv.lock` (`minio`, `urllib3`) | `client_for` narrows two settings on the connection pool the S3 library builds; a version that moves them is seen by the tests below |
 
-**Sync commit:** this change (2026-11-27, FB-326; the commit is named here after its pull request merges). See what changed since:
+**Sync commit:** `e835b113` (2026-11-27, FB-326, PR 205). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-hub/src/python/forge_hub/api/health.py forge-hub/src/python/forge_hub/api/main.py forge-hub/src/python/forge_hub/storage/object_store_check.py
