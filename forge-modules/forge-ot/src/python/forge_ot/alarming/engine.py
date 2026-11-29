@@ -57,6 +57,10 @@ DEFAULT_JOURNAL_MAX = 100_000
 # ---------------------------------------------------------------------------
 
 
+#: Suppressed, shelved or out of service: the alarm is put away and keeps the state it returns to.
+_PUT_AWAY = (AlarmState.SUPPRESSED, AlarmState.SHELVED, AlarmState.OUT_OF_SERVICE)
+
+
 class AlarmEngine:
     """Runtime alarm engine with ISA-18.2 state machine.
 
@@ -223,7 +227,7 @@ class AlarmEngine:
     ) -> str:
         """Trigger a custom alarm. Returns the alarm_id."""
         async with self._lock:
-            return await self._trigger_internal(
+            alarm_id, _ = await self._trigger_internal(
                 name=name,
                 tag_path=tag_path,
                 priority=AlarmPriority(priority),
@@ -234,6 +238,7 @@ class AlarmEngine:
                 equipment_id=equipment_id,
                 alarm_type=alarm_type,
             )
+            return alarm_id
 
     async def clear_alarm(self, alarm_id: str) -> bool:
         """Clear an alarm (process condition returned to normal)."""
@@ -468,35 +473,23 @@ class AlarmEngine:
         area: str,
         equipment_id: str,
         alarm_type: AlarmType,
-    ) -> str:
-        """Create or re-trigger an alarm instance. Must hold self._lock."""
-        # Check for existing alarm on this tag+type (dedup)
+    ) -> tuple[str, AlarmEvent | None]:
+        """The condition holds: for the alarm that exists, or for a new one.
+
+        Returns the alarm's id and the event that was made, if one was. An alarm that
+        exists for this tag and type is never given a second instance, whatever state it is
+        in (FB-335). Must hold self._lock.
+        """
         dedup_key = f"{tag_path}:{alarm_type.value}"
-        existing_id = self._tag_alarm_index.get(dedup_key)
-        if existing_id and existing_id in self._instances:
-            inst = self._instances[existing_id]
-            if inst.state in (AlarmState.CLEAR_UNACK, AlarmState.NORMAL):
-                # Re-trigger
-                try:
-                    result = self._sm.transition(inst, AlarmAction.TRIGGER)
-                    inst.value = value
-                    inst.timestamp = datetime.now(UTC)
-                    self._total_triggered += 1
-                    event = self._make_event(inst, result)
-                    self._record_event(event)
-                    await self._notify(event)
-                    return inst.alarm_id
-                except InvalidTransitionError:
-                    pass
-            elif inst.state in (AlarmState.ACTIVE_UNACK, AlarmState.ACTIVE_ACK):
-                # Already active — update value but don't re-trigger
-                inst.value = value
-                return inst.alarm_id
+        inst = self._existing(dedup_key)
+        if inst is not None:
+            inst.value = value
+            return inst.alarm_id, await self._sample(inst, holds=True)
 
         # Flood check
         if not self._flood_check(area):
             logger.warning("Alarm flood suppression: area=%s at max capacity", area)
-            return ""
+            return "", None
 
         # New alarm instance
         inst = AlarmInstance(
@@ -520,7 +513,53 @@ class AlarmEngine:
         event = self._make_event(inst, result)
         self._record_event(event)
         await self._notify(event)
-        return inst.alarm_id
+        return inst.alarm_id, event
+
+    def _existing(self, dedup_key: str) -> AlarmInstance | None:
+        """The one alarm instance for a tag and type, when there is one."""
+        alarm_id = self._tag_alarm_index.get(dedup_key)
+        return self._instances.get(alarm_id) if alarm_id else None
+
+    @staticmethod
+    def _holds(inst: AlarmInstance) -> bool:
+        """Whether the alarm already says its condition holds.
+
+        For an alarm that is suppressed, shelved or out of service, that is the state it
+        will return to: the state machine keeps the condition there while the alarm is put
+        away.
+        """
+        said = inst._state_before_admin if inst.state in _PUT_AWAY else inst.state
+        return said in (AlarmState.ACTIVE_UNACK, AlarmState.ACTIVE_ACK)
+
+    async def _sample(self, inst: AlarmInstance, *, holds: bool) -> AlarmEvent | None:
+        """One sample of the condition of an alarm that exists. Must hold self._lock.
+
+        A sample is a level: the condition holds, or it does not. The state machine takes
+        events: it began (TRIGGER), it ended (CLEAR). The engine's part is to turn one into
+        the other, so the machine is asked only when the sample differs from what the alarm
+        already says; a repeated sample changes nothing and makes no event. What the event
+        means for the alarm, in every state, is the machine's decision and never made here
+        (FB-335: a put-away alarm was given a second instance, and a repeated clear sample
+        recorded an event each time).
+        """
+        if holds == self._holds(inst):
+            return None
+        action = AlarmAction.TRIGGER if holds else AlarmAction.CLEAR
+        try:
+            result = self._sm.transition(inst, action)
+        except InvalidTransitionError:
+            return None
+        if holds:
+            inst.timestamp = datetime.now(UTC)
+            self._total_triggered += 1
+        else:
+            self._total_cleared += 1
+        event = self._make_event(inst, result)
+        self._record_event(event)
+        if inst.state == AlarmState.NORMAL:
+            self._remove_instance(inst)
+        await self._notify(event)
+        return event
 
     async def _evaluate_threshold(
         self,
@@ -536,7 +575,7 @@ class AlarmEngine:
         # Quality alarms
         if threshold.alarm_type == AlarmType.QUALITY:
             if quality != "GOOD":
-                alarm_id = await self._trigger_internal(
+                _, event = await self._trigger_internal(
                     name=f"{config.tag_path}:QUALITY",
                     tag_path=config.tag_path,
                     priority=threshold.priority,
@@ -547,8 +586,7 @@ class AlarmEngine:
                     equipment_id=config.equipment_id,
                     alarm_type=AlarmType.QUALITY,
                 )
-                if alarm_id:
-                    return self._journal[-1] if self._journal else None
+                return event
             else:
                 # Quality restored — try to clear
                 return await self._try_clear_by_type(config.tag_path, AlarmType.QUALITY)
@@ -580,7 +618,7 @@ class AlarmEngine:
             return None
 
         if triggered:
-            alarm_id = await self._trigger_internal(
+            _, event = await self._trigger_internal(
                 name=f"{config.tag_path}:{threshold.alarm_type.value}",
                 tag_path=config.tag_path,
                 priority=threshold.priority,
@@ -591,35 +629,16 @@ class AlarmEngine:
                 equipment_id=config.equipment_id,
                 alarm_type=threshold.alarm_type,
             )
-            if alarm_id:
-                return self._journal[-1] if self._journal else None
+            return event
         elif clear_condition:
             return await self._try_clear_by_type(config.tag_path, threshold.alarm_type)
 
         return None
 
     async def _try_clear_by_type(self, tag_path: str, alarm_type: AlarmType) -> AlarmEvent | None:
-        """Try to clear an alarm by tag_path and type. Must hold self._lock."""
-        dedup_key = f"{tag_path}:{alarm_type.value}"
-        alarm_id = self._tag_alarm_index.get(dedup_key)
-        if not alarm_id or alarm_id not in self._instances:
-            return None
-
-        inst = self._instances[alarm_id]
-        try:
-            result = self._sm.transition(inst, AlarmAction.CLEAR)
-        except InvalidTransitionError:
-            return None
-
-        self._total_cleared += 1
-        event = self._make_event(inst, result)
-        self._record_event(event)
-
-        if inst.state == AlarmState.NORMAL:
-            self._remove_instance(inst)
-
-        await self._notify(event)
-        return event
+        """The condition does not hold: tell the alarm, if there is one. Must hold self._lock."""
+        inst = self._existing(f"{tag_path}:{alarm_type.value}")
+        return None if inst is None else await self._sample(inst, holds=False)
 
     def _flood_check(self, area: str) -> bool:
         """Return True if area has capacity for another alarm."""

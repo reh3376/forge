@@ -21,6 +21,7 @@ from forge_ot.alarming.engine import AlarmEngine
 from forge_ot.alarming.models import (
     AlarmConfig,
     AlarmPriority,
+    AlarmState,
     AlarmType,
     ThresholdConfig,
 )
@@ -528,3 +529,75 @@ class TestPrioritySorting:
         active = await engine.get_active_alarms()
         priorities = [a["priority"] for a in active]
         assert priorities == ["CRITICAL", "MEDIUM", "LOW"]
+
+
+# ---------------------------------------------------------------------------
+# An alarm that is put away (FB-335)
+# ---------------------------------------------------------------------------
+
+
+class TestAnAlarmThatIsPutAway:
+    """Suppressed, shelved or out of service: its condition may clear and return, and it is
+    still one alarm, still put away. Every sequence is in ``test_engine_exhaustive.py``."""
+
+    @staticmethod
+    async def _one_alarm(engine: AlarmEngine) -> str:
+        config = AlarmConfig(
+            tag_path="Unit1/Temperature",
+            thresholds=[ThresholdConfig(AlarmType.HI, setpoint=10.0)],
+        )
+        await engine.register_config(config)
+        await engine.process_tag_value("Unit1/Temperature", 12.0)
+        (alarm_id,) = list(engine._instances)
+        return alarm_id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("put_away", "state"),
+        [
+            ("shelve", AlarmState.SHELVED),
+            ("suppress", AlarmState.SUPPRESSED),
+            ("disable", AlarmState.OUT_OF_SERVICE),
+        ],
+    )
+    async def test_a_condition_that_returns_is_not_a_new_alarm(
+        self, put_away: str, state: AlarmState
+    ):
+        engine = AlarmEngine()
+        alarm_id = await self._one_alarm(engine)
+        assert await getattr(engine, f"{put_away}_alarm")(alarm_id)
+        await engine.process_tag_value("Unit1/Temperature", 5.0)  # the condition clears
+        await engine.process_tag_value("Unit1/Temperature", 12.0)  # and returns
+        assert list(engine._instances) == [alarm_id]
+        alarm = engine._instances[alarm_id]
+        assert alarm.state is state and alarm._state_before_admin is AlarmState.ACTIVE_UNACK
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_sample_is_not_an_event(self):
+        engine = AlarmEngine()
+        alarm_id = await self._one_alarm(engine)
+        await engine.shelve_alarm(alarm_id, reason="maintenance")
+        recorded = len(engine._journal)
+        first = await engine.process_tag_value("Unit1/Temperature", 5.0)
+        again = [await engine.process_tag_value("Unit1/Temperature", 5.0) for _ in range(4)]
+        assert len(first) == 1 and again == [[], [], [], []]
+        assert len(engine._journal) == recorded + 1
+        assert engine.get_stats()["total_cleared"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_sample_of_an_active_alarm_returns_no_event(self):
+        """It used to return the journal's last entry, whatever that was."""
+        engine = AlarmEngine()
+        await self._one_alarm(engine)
+        assert await engine.process_tag_value("Unit1/Temperature", 12.5) == []
+
+    @pytest.mark.asyncio
+    async def test_an_acknowledgement_is_kept_while_the_condition_only_persists(self):
+        engine = AlarmEngine()
+        alarm_id = await self._one_alarm(engine)
+        await engine.acknowledge_alarm(alarm_id, operator="an operator")
+        await engine.shelve_alarm(alarm_id, reason="maintenance")
+        for _ in range(3):
+            await engine.process_tag_value("Unit1/Temperature", 12.0)  # still high, nothing new
+        await engine.unshelve_alarm(alarm_id)
+        assert engine._instances[alarm_id].state is AlarmState.ACTIVE_ACK
