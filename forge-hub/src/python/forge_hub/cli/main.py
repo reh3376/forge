@@ -55,22 +55,44 @@ def health(
         str, typer.Option("--url", help="Forge API base URL")
     ] = "http://localhost:8000",
 ) -> None:
-    """Check Forge platform health."""
+    """Ask the hub for the platform's health: every component, its state and its cause.
+
+    Exits 0 only when the hub reports every component ok. An answer from the hub is not the
+    same as health: a component the hub cannot reach is a non-zero exit, named with its
+    message (FB-362).
+    """
     import httpx
 
     try:
-        resp = httpx.get(f"{base_url}/v1/health", timeout=5.0)
-        if resp.status_code == 200:
-            typer.echo(f"[OK] Forge is healthy at {base_url}")
-            data = resp.json()
-            for key, val in data.items():
-                typer.echo(f"  {key}: {val}")
-        else:
-            typer.echo(f"[WARN] Unexpected status {resp.status_code} from {base_url}")
-            raise typer.Exit(code=1)
-    except httpx.ConnectError as exc:
-        typer.echo(f"[ERROR] Cannot connect to {base_url}")
+        resp = httpx.get(f"{base_url}/v1/health", timeout=15.0)
+    except httpx.HTTPError as exc:
+        typer.echo(f"[ERROR] Cannot ask {base_url}: {type(exc).__name__}: {exc}")
         raise typer.Exit(code=1) from exc
+    if resp.status_code != 200:
+        typer.echo(f"[ERROR] Unexpected status {resp.status_code} from {base_url}")
+        raise typer.Exit(code=1)
+    try:
+        report = resp.json()
+        status, components = report["status"], report["components"]
+        states = {name: component["status"] for name, component in components.items()}
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        typer.echo(f"[ERROR] The answer from {base_url} is not a health report")
+        raise typer.Exit(code=1) from exc
+
+    for name in sorted(components):
+        component = components[name]
+        latency = component.get("latency_ms")
+        took = f"{latency} ms" if isinstance(latency, int | float) else "-"
+        typer.echo(f"  {name:<13} {states[name]!s:<12} {took:<10} {component.get('message') or ''}")
+    not_ok = sorted(name for name, state in states.items() if state != "ok")
+    if status == "healthy" and components and not not_ok:
+        typer.echo(
+            f"[OK] Forge is healthy at {base_url}: {len(states)} of {len(states)} components ok"
+        )
+        return
+    what = ", ".join(not_ok) if not_ok else "no component was reported"
+    typer.echo(f"[FAIL] Forge is {status} at {base_url}: not ok: {what}")
+    raise typer.Exit(code=1)
 
 
 @app.command()
