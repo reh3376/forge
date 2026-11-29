@@ -120,6 +120,14 @@ class OpcUaProvider(BaseProvider):
             "values_received": self._values_received,
             "last_value_at": (self._last_value_at.isoformat() if self._last_value_at else None),
             "subscription_errors": self._subscription_errors,
+            # What happened to subscribed values before this provider saw them (FB-329)
+            "values_delivered": client_health.values_delivered,
+            "values_waiting": client_health.values_waiting,
+            "callback_failures": client_health.callback_failures,
+            "values_dropped": client_health.values_dropped,
+            "values_unreadable": client_health.values_unreadable,
+            "server_queue_overflows": client_health.server_overflows,
+            "last_delivery_failure": client_health.last_delivery_failure,
             "reconnect_count": client_health.reconnect_count,
             "latency_ms": client_health.latency_ms,
         }

@@ -397,3 +397,14 @@ class ConnectionHealth(BaseModel):
     server_clock_uncertainty_seconds: float | None = None
     clock_samples: int = 0
     last_clock_sample_at: datetime | None = None
+    # What happened to subscribed values on their way to their callbacks, over the
+    # client's life (FB-329). A value is delivered, or it is counted here with its cause.
+    values_handed: int = 0
+    values_delivered: int = 0
+    values_waiting: int = 0
+    callback_failures: int = 0
+    values_dropped: int = 0
+    values_unreadable: int = 0
+    server_overflows: int = 0
+    last_delivery_failure: str = ""
+    last_delivery_failure_at: datetime | None = None
