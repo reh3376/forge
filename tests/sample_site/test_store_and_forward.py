@@ -1,6 +1,7 @@
-"""Store and forward on the real link, with comms between forge-ot and its hub cut (FB-373).
+"""Store and forward on the real link, with comms between forge-ot and its hub cut (FB-373),
+and what the hub's store holds afterwards (FB-374).
 
-The owner's test of 2026-11-30, in its first form. The hub's own app runs its link server;
+The owner's test of 2026-11-30. The hub's own app runs its link server;
 forge-ot is hosted against the simulated machine and speaks to the hub through a relay the
 test controls, a place on the wire where the link can be cut. The machine keeps making parts
 throughout. Each case cuts comms a different way, restores them, and then holds the module
@@ -16,11 +17,20 @@ and the hub to the same account:
 - **complete:** every record the module built is at the hub, or is counted as dropped when
   the outage outlasted the buffer, and then it is the oldest that went.
 
-What this form cannot show: the hub keeps records in memory until step 3 of the line, so
-"saved to the database in time order" is not tested here; a record sent twice is kept twice
-until the transport contract is built (FB-164), so duplicates are counted and reported, not
-refused; and the comms loss is on a relay, not on a network, because forge-ot runs in the
-hub's process (the owner's choice of 2026-11-30).
+- **saved, in the order of time** (FB-374): read back through the hub, each signal's records
+  are in its store once, in the order of the times they were read and with those times, and
+  each value is the machine's schedule at its own time. A record sent twice is kept once.
+
+One case cuts the other side: the wire stands and the hub's store cannot be reached. The hub
+then refuses what it cannot keep, with the cause, and the same account must hold.
+
+The hub's store here keeps the database's promises in memory (the same code path a record
+takes into a row and out of it). The promises against a real database are proved by
+``forge-hub/tests/storage/test_record_store_database.py`` and by stage 3 of the line's check
+on the real stack, which stops the database while the machine makes parts. What this cannot
+show: the comms loss is on a relay, not on a network, because forge-ot runs in the hub's
+process (the owner's choice of 2026-11-30); and the transport contract's own order, live
+values first with the backlog beside them, is not built (FB-386).
 """
 
 from __future__ import annotations
@@ -30,10 +40,11 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import line_check
+import machine_schedule
 import pytest
 
 import forge_core.link.module_link as module_link
@@ -42,6 +53,8 @@ from tests.sample_site.conftest import Running, free_port, over
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
+
+    from forge_hub.storage.record_store import MemoryRecordStore
 
 EXECUTE = 20  # seconds into the machine's day: it makes parts for three more minutes
 COUNT = "ProdProcessedCount"
@@ -144,9 +157,12 @@ class Account:
     resumed_after: float | None = None
     at_the_hub: list[Any] = field(default_factory=list)
     link: dict[str, Any] = field(default_factory=dict)
+    store: dict[str, Any] = field(default_factory=dict)  # the hub's store, in its own words
+    #: each signal's history as the hub gives it back from its store, by the tag's last part
+    read_back: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def said(self) -> str:
-        twice = len(self.at_the_hub) - len({r.record_id for r in self.at_the_hub})
+        twice = self.store["already_held"]  # sent again; the store keeps each once
         waited = max((s["waiting"] for s in self.during), default=0)
         states = sorted({s["state"] for s in self.during})
         resumed = "never" if self.resumed_after is None else f"{self.resumed_after:.1f} s"
@@ -154,7 +170,8 @@ class Account:
             f"{self.case}: cut for {self.mended_at - self.cut_at:.1f} s; the link said {states}; "
             f"{waited} records waited; it resumed {resumed} after comms returned; "
             f"{len(self.built)} built, {self.link['sent']} sent, {self.link['dropped_full']} "
-            f"dropped, {len(self.at_the_hub)} at the hub ({twice} of them twice); "
+            f"dropped, {len(self.at_the_hub)} in the hub's store ({twice} sent twice, kept "
+            f"once); "
             f"registrations {self.link['registrations']}, failures {self.link['failures']}"
         )
 
@@ -198,8 +215,13 @@ def _link(hub: TestClient) -> dict[str, Any]:
     return hub.get("/v1/info").json()["ot_module"]["hub_link"]
 
 
+def _store(hub: TestClient) -> MemoryRecordStore:
+    return hub.app.state.record_store
+
+
 def _hub_records(hub: TestClient) -> list[Any]:
-    return hub.app.state.ingest_pipeline.fallback_sink.records
+    """What the hub's store holds, in the order each record first arrived."""
+    return _store(hub).arrivals
 
 
 def _until(condition, seconds: float, what: str) -> None:
@@ -235,6 +257,12 @@ def _outage(
     _until(lambda: any(r.record_id == last for r in _hub_records(hub)), 15, "the last arrives")
     account.at_the_hub = list(_hub_records(hub))
     account.link = _link(hub)
+    account.store = _store(hub).describe()
+    began = account.built[0].source_time - timedelta(minutes=1)
+    account.read_back = {
+        path.rsplit("/", 1)[-1]: line_check._history(over(hub), path, began, datetime.now(UTC))
+        for path in line_check.sample_tags()
+    }
     print("\n" + account.said())
     return account
 
@@ -253,8 +281,9 @@ def _holds(account: Account, *, twice_allowed: bool = False) -> None:
     arrived = [r for r in _first_arrivals(account) if r in set(built)]
     # complete, and in the order built: what waited went up first, then what is new
     assert arrived == built, "the hub does not hold every record, in the order it was built"
-    twice = len(account.at_the_hub) - len({r.record_id for r in account.at_the_hub})
-    assert twice == 0 or twice_allowed, f"{twice} records are at the hub twice"
+    assert len(account.at_the_hub) == len({r.record_id for r in account.at_the_hub})
+    twice = account.store["already_held"]
+    assert twice == 0 or twice_allowed, f"{twice} records were sent to the hub twice"
     assert account.link["dropped_full"] == 0 and account.link["state"] == "linked"
     # each signal's records reach the hub in the order of the times they were read
     by_signal: dict[str, list[datetime]] = {}
@@ -274,12 +303,42 @@ def _holds(account: Account, *, twice_allowed: bool = False) -> None:
             assert record.timestamp.ingestion_time > account.mended_wall
 
 
+def _in_the_database(account: Account, site: Any) -> None:
+    """The database half (FB-374): what the hub gives back from its store, signal by signal."""
+    built = {str(b.record_id): b for b in account.built}
+    read = {
+        name: [record for record in records if record["record_id"] in built]
+        for name, records in account.read_back.items()
+    }
+    ids = [record["record_id"] for records in read.values() for record in records]
+    assert len(ids) == len(set(ids)), "a record is in the store twice"
+    assert len(set(built) - set(ids)) == account.link["dropped_full"], (
+        "a record that was built is neither in the store nor counted as dropped"
+    )
+    for name, records in read.items():
+        times = [line_check._moment(record["timestamp"]["source_time"]) for record in records]
+        assert times == sorted(times), f"{name} is not in the order of the times read"
+        # the order of time is the order built, and each record carries the time it was read
+        in_store = set(ids)
+        assert [record["record_id"] for record in records] == [
+            key for key, b in built.items() if b.signal == name and key in in_store
+        ], f"{name}: the store's order is not the order the records were built in"
+        assert times == [built[record["record_id"]].source_time for record in records]
+    counts = [record["value"]["raw"] for record in read[COUNT]]
+    assert counts == sorted(counts) and len(counts) > 3, "the count in the store went backwards"
+    # and every value is the machine's, at its own time
+    schedule = machine_schedule.load(site / "schedule.json")
+    by_signal = {line_check.SIGNAL[name]: records for name, records in read.items()}
+    assert line_check.history_differences(by_signal, schedule) == []
+
+
 def _stored_while_cut(account: Account, *, cause: str) -> None:
     """While comms were lost the module said so, and what it built waited."""
-    late = account.during[len(account.during) // 2 :]  # after the loss was noticed
-    assert late and all(s["state"] in ("unreachable", "refused") for s in late), [
-        s["state"] for s in late
-    ]
+    states = [s["state"] for s in account.during]
+    noticed = next((n for n, state in enumerate(states) if state != "linked"), len(states))
+    late = account.during[noticed:]  # from the moment the loss was noticed, it is said
+    assert len(late) >= 4, f"the loss was noticed late or not at all: {states}"
+    assert all(s["state"] in ("unreachable", "refused") for s in late), states
     assert cause in late[-1]["last_failure"], late[-1]["last_failure"]
     assert late[-1]["waiting"] > late[0]["waiting"] > 0, "what was built did not pile up"
     assert late[-1]["sent"] == late[0]["sent"], "something was counted as sent while cut"
@@ -287,25 +346,27 @@ def _stored_while_cut(account: Account, *, cause: str) -> None:
 
 
 def test_the_hub_goes_down_and_comes_back(stand) -> None:
-    machine, breaker, hub, built, _ = stand()
+    machine, breaker, hub, built, site = stand()
     with machine, breaker, hub:
         account = _outage(
             hub, built, "hub down", lambda: breaker.cut("refused"), breaker.mend, seconds=2.5
         )
     _stored_while_cut(account, cause="UNAVAILABLE")
     _holds(account)
+    _in_the_database(account, site)
     assert account.link["registrations"] == 1  # the session stood; nothing was registered again
 
 
 def test_the_wire_goes_silent_and_recovers(stand) -> None:
     """No reset and no refusal: the link's own deadline is what notices."""
-    machine, breaker, hub, built, _ = stand()
+    machine, breaker, hub, built, site = stand()
     with machine, breaker, hub:
         account = _outage(
-            hub, built, "silent wire", lambda: breaker.cut("silent"), breaker.mend, seconds=3.0
+            hub, built, "silent wire", lambda: breaker.cut("silent"), breaker.mend, seconds=4.0
         )
     _stored_while_cut(account, cause="the hub gave no answer to")
     _holds(account, twice_allowed=True)  # a call cut in mid-air may have reached the hub
+    _in_the_database(account, site)  # and if it did, the store kept it once
 
 
 def test_the_hub_forgets_the_session(stand) -> None:
@@ -323,10 +384,42 @@ def test_the_hub_forgets_the_session(stand) -> None:
     built_ids = [b.record_id for b in account.built]
     arrived = [r for r in _first_arrivals(account) if r in set(built_ids)]
     assert arrived == built_ids and account.link["dropped_full"] == 0
+    _in_the_database(account, site)
+
+
+def test_the_hubs_database_goes_down_and_comes_back(stand) -> None:
+    """The other outage: the wire stands and the hub cannot store (FB-374).
+
+    The hub answers a batch as taken only when it is stored. It refuses what it cannot keep,
+    with the cause, and counts none of it as received; forge-ot's link holds it and sends it
+    again, and the store ends with every record, once, in the order of time.
+    """
+    machine, breaker, hub, built, site = stand()
+    with machine, breaker, hub:
+        store = _store(hub)
+
+        def down() -> None:
+            store.unavailable = "the database is down"
+
+        def up() -> None:
+            store.unavailable = None
+
+        account = _outage(hub, built, "database down", down, up, seconds=2.5)
+        # what the hub refused it did not count as received: the two ends still agree
+        assert line_check.stage_2(over(hub), site=site, wait=20, window=3).startswith("stage 2")
+        said = line_check.stage_3(over(hub), site=site, wait=20, store="memory")
+        assert said.startswith("stage 3 holds: the hub keeps its records in memory"), said
+    _stored_while_cut(account, cause="STORAGE_UNAVAILABLE")
+    assert {s["state"] for s in account.during if s["state"] != "linked"} == {"refused"}
+    _holds(account)
+    _in_the_database(account, site)
+    assert account.link["registrations"] == 1  # the session stood throughout
+    assert account.store["failures"] > 0 and account.store["state"] == "ready"
+    assert account.store["already_held"] == 0, "the hub stored a batch it then refused"
 
 
 def test_a_link_that_flaps(stand) -> None:
-    machine, breaker, hub, built, _ = stand()
+    machine, breaker, hub, built, site = stand()
     with machine, breaker, hub:
         _until(lambda: _link(hub)["state"] == "linked" and _link(hub)["sent"] >= 6, 20, "linked")
         for _ in range(3):
@@ -338,12 +431,13 @@ def test_a_link_that_flaps(stand) -> None:
             hub, built, "flapping", lambda: breaker.cut("refused"), breaker.mend, seconds=1.5
         )
     _holds(account)
+    _in_the_database(account, site)
     assert account.link["failures"] >= 2 and account.link["registrations"] == 1
 
 
 def test_an_outage_that_outlasts_the_buffer(stand) -> None:
     """The oldest of what waited is dropped and counted; everything else arrives, in order."""
-    machine, breaker, hub, built, _ = stand(limit=8)  # room for the six first values
+    machine, breaker, hub, built, site = stand(limit=8)  # room for the six first values
     with machine, breaker, hub:
         account = _outage(
             hub, built, "full buffer", lambda: breaker.cut("refused"), breaker.mend, seconds=6.0
@@ -368,3 +462,4 @@ def test_an_outage_that_outlasts_the_buffer(stand) -> None:
     assert account.built[first].at > account.cut_at - 1.5, "a record from before the outage went"
     assert account.link["offered"] >= len(built_ids)
     assert account.link["sent"] + account.link["waiting"] + dropped == account.link["offered"]
+    _in_the_database(account, site)  # what was dropped is not in the store; the rest is

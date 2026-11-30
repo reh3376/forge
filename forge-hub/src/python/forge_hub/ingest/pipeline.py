@@ -33,6 +33,7 @@ from forge_core.models.contextual_record import (
     RecordTimestamp,
     RecordValue,
 )
+from forge_hub.storage.record_store import Stored, StoreUnavailableError
 from forge_hub.storage.registry import SchemaRegistry, StorageEngine
 from forge_hub.storage.router import DataRouter
 
@@ -46,10 +47,18 @@ logger = logging.getLogger(__name__)
 
 
 class RecordSink(Protocol):
-    """Anything that can persist a batch of records."""
+    """Anything that can persist a batch of records.
 
-    async def write_batch(self, records: list[ContextualRecord]) -> int:  # pragma: no cover
-        """Write records; return how many were persisted."""
+    A sink answers with how many it persisted, or with :class:`Stored`, which says what
+    became of each record (new, already held, refused for a cause). A sink that could
+    take nothing because it cannot be reached raises :class:`StoreUnavailableError`: the
+    batch is then not taken at all, and whoever sent it still holds it (FB-374).
+    """
+
+    async def write_batch(
+        self, records: list[ContextualRecord]
+    ) -> int | Stored:  # pragma: no cover
+        """Write records; say what was persisted."""
         ...
 
 
@@ -85,6 +94,8 @@ class IngestOutcome:
     rejected: int = 0
     persisted: int = 0
     failed: int = 0
+    #: Records the store held already: sent again, kept once (transport contract T-5).
+    already_held: int = 0
     missing_context: int = 0
     errors: list[str] = field(default_factory=list)
     by_engine: dict[str, int] = field(default_factory=dict)
@@ -99,6 +110,7 @@ class IngestOutcome:
             "rejected": self.rejected,
             "persisted": self.persisted,
             "failed": self.failed,
+            "already_held": self.already_held,
             "missing_context": self.missing_context,
             "errors": list(self.errors),
             "by_engine": dict(self.by_engine),
@@ -107,10 +119,12 @@ class IngestOutcome:
         }
 
     def summary(self) -> str:
-        return (
+        said = (
             f"accepted={self.accepted} rejected={self.rejected} "
             f"persisted={self.persisted} failed={self.failed}"
         )
+        # said only when there is something to say: what came again and was held already
+        return f"{said} already_held={self.already_held}" if self.already_held else said
 
 
 @dataclass
@@ -123,6 +137,8 @@ class IngestStats:
     rejected: int = 0
     persisted: int = 0
     failed: int = 0
+    #: Records that came again and were held already: sent, and not stored a second time.
+    already_held: int = 0
     missing_context: int = 0
     by_engine: dict[str, int] = field(default_factory=dict)
     last_ingest_at: datetime | None = None
@@ -135,6 +151,7 @@ class IngestStats:
         self.rejected += outcome.rejected
         self.persisted += outcome.persisted
         self.failed += outcome.failed
+        self.already_held += outcome.already_held
         self.missing_context += outcome.missing_context
         for engine, n in outcome.by_engine.items():
             self.by_engine[engine] = self.by_engine.get(engine, 0) + n
@@ -150,6 +167,7 @@ class IngestStats:
             "rejected": self.rejected,
             "persisted": self.persisted,
             "failed": self.failed,
+            "already_held": self.already_held,
             "missing_context": self.missing_context,
             "by_engine": dict(self.by_engine),
             "last_ingest_at": (self.last_ingest_at.isoformat() if self.last_ingest_at else None),
@@ -309,12 +327,20 @@ class IngestPipeline:
         outcome.accepted = len(accepted)
 
         if accepted:
-            await self._write(accepted, outcome)
-            if self.curation is not None:
-                source = adapter_id or accepted[0].source.adapter_id
-                outcome.curated, outcome.curation_errors = await self.curation.on_ingested(
-                    source, accepted
+            try:
+                fresh = await self._write(accepted, outcome)
+            except StoreUnavailableError as exc:
+                # Not taken: the sender keeps the batch (FB-374). What a store kept before
+                # it failed is stored all the same, and is held already when the batch
+                # comes again: it is curated now, once, or it never would be.
+                kept = set(exc.stored)
+                self.stats.persisted += len(kept)  # stored, though the batch is not taken
+                await self._curate(
+                    [r for r in accepted if r.record_id in kept], adapter_id, outcome
                 )
+                raise
+            # only what is newly stored: a record sent again is not curated again
+            await self._curate(fresh, adapter_id, outcome)
 
         self.stats.add(outcome)
         if outcome.rejected or outcome.failed:
@@ -323,21 +349,74 @@ class IngestPipeline:
             logger.debug("Ingest from %s: %s", adapter_id or "unknown", outcome.summary())
         return outcome
 
-    async def _write(self, records: list[ContextualRecord], outcome: IngestOutcome) -> None:
-        """Route ``records`` and write each group to its sink, counting into ``outcome``."""
-        grouped = self._router.route_batch(records)
-        for engine, pairs in grouped.items():
-            batch = [rec for rec, _decision in pairs]
+    async def _curate(
+        self, fresh: list[ContextualRecord], adapter_id: str | None, outcome: IngestOutcome
+    ) -> None:
+        """Hand newly stored records to curation, once."""
+        if self.curation is None or not fresh:
+            return
+        source = adapter_id or fresh[0].source.adapter_id
+        try:
+            outcome.curated, outcome.curation_errors = await self.curation.on_ingested(
+                source, fresh
+            )
+        except StoreUnavailableError as exc:
+            # the records themselves are stored; what was to be made of them is not
+            outcome.curation_errors.append(f"curated records not stored: {exc}")
+
+    async def _write(
+        self, records: list[ContextualRecord], outcome: IngestOutcome
+    ) -> list[ContextualRecord]:
+        """Route ``records`` and write each group to its sink, counting into ``outcome``.
+
+        Returns the records that are newly stored. Records routed to engines that share
+        one sink go to it in one call, so a store takes all of them or none. A sink that
+        cannot be reached raises :class:`StoreUnavailableError` out of here, naming what
+        was stored before the fault: nothing of the batch counts as taken, and what is
+        stored is held already when the batch comes again.
+        """
+        fresh: list[ContextualRecord] = []
+        engine_of: dict[int, StorageEngine] = {}
+        sinks: dict[int, RecordSink] = {}
+        for engine, pairs in self._router.route_batch(records).items():
             sink = self.sink_for(engine)
+            sinks[id(sink)] = sink
+            engine_of.update({id(record): engine for record, _decision in pairs})
+        for sink in sinks.values():
+            batch = [r for r in records if id(self.sink_for(engine_of[id(r)])) == id(sink)]
+            name = type(sink).__name__
             try:
-                written = await sink.write_batch(batch)
+                answer = await sink.write_batch(batch)
+            except StoreUnavailableError as exc:
+                logger.error("%s cannot be reached: %d records not taken", name, len(batch))
+                stored = (*(record.record_id for record in fresh), *exc.stored)
+                raise StoreUnavailableError(str(exc), stored=stored) from exc
             except Exception as exc:
-                logger.exception("Sink %s failed for %d records", engine.value, len(batch))
-                written = 0
-                outcome.errors.append(f"{engine.value}: {exc}")
-            outcome.persisted += written
-            outcome.failed += len(batch) - written
-            outcome.by_engine[engine.value] = outcome.by_engine.get(engine.value, 0) + written
+                logger.exception("%s failed for %d records", name, len(batch))
+                answer = 0
+                outcome.errors.append(f"{engine_of[id(batch[0])].value}: {exc}")
+            if isinstance(answer, Stored):
+                # each new id once: the same record twice in one batch is one record
+                new = set(answer.new)
+                written = []
+                for record in batch:
+                    if record.record_id in new:
+                        new.discard(record.record_id)
+                        written.append(record)
+                outcome.already_held += answer.already_held
+                outcome.failed += len(answer.refused)
+                outcome.errors.extend(
+                    f"record {one.record_id}: {one.cause}" for one in answer.refused
+                )
+            else:
+                written = batch[:answer]  # a sink that only counts: the first so many
+                outcome.failed += len(batch) - answer
+            fresh.extend(written)
+            outcome.persisted += len(written)
+            for record in written:
+                engine = engine_of[id(record)].value
+                outcome.by_engine[engine] = outcome.by_engine.get(engine, 0) + 1
+        return fresh
 
     def note_refused(self, outcome: IngestOutcome, errors: list[str]) -> IngestOutcome:
         """Fold readings refused before ingest (a REST reading without a source stamp,
@@ -357,7 +436,8 @@ class IngestPipeline:
     async def persist(self, records: list[ContextualRecord]) -> int:
         """Route and write hub-born records (curated outputs) without receipt or validation.
 
-        Returns the number written; sink failures are logged, as in :meth:`ingest`.
+        Returns the number written; sink failures are logged, as in :meth:`ingest`, and a
+        store that cannot be reached raises :class:`StoreUnavailableError`.
         """
         if not records:
             return 0

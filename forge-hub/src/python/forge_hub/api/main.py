@@ -20,25 +20,32 @@ The gRPC server for spoke communication runs on a separate port
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
+from uuid import UUID  # noqa: TC003 — a FastAPI query parameter type
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from forge_core import telemetry
+from forge_core.clock import utc_now
 from forge_core.coerce import env_boolean
 from forge_core.link.spoke_callback import WriteDispatcher, WriteDispatchError
 from forge_core.link.spoke_client import ChannelTls
 from forge_core.models.adapter import (
     AdapterManifest,  # noqa: TC001 — FastAPI resolves these at runtime
 )
+from forge_core.models.contextual_record import ContextualRecord  # noqa: TC001
 from forge_hub.api.health import (
+    ComponentHealth,
+    ComponentStatus,
     HealthOrchestrator,
     PlatformHealth,
     check_neo4j,
@@ -69,6 +76,14 @@ from forge_hub.registry.service import build_registry_router
 from forge_hub.storage.adapter_registry import AdapterRegistryStore  # noqa: TC001
 from forge_hub.storage.config import StorageConfig
 from forge_hub.storage.factory import StorageFactory  # noqa: TC001
+from forge_hub.storage.record_store import (
+    ReadRefusedError,
+    RecordStore,
+    RecordUnreadableError,
+    StoreUnavailableError,
+    TimescaleRecordStore,
+    encode_value,
+)
 
 if TYPE_CHECKING:
     from forge_hub.context.equipment import EquipmentStore
@@ -95,6 +110,8 @@ class IngestResponse(BaseModel):
     accepted: int
     rejected: int = 0
     persisted: int = 0
+    #: Records sent before and held already: kept once, and not stored again (FB-374).
+    already_held: int = 0
     errors: list[str] = Field(default_factory=list)
     # Curation on ingest (FB-009): curated records per data product, and failed runs.
     curated: dict[str, int] = Field(default_factory=dict)
@@ -166,6 +183,7 @@ def create_app(
     adapter_registry_store: AdapterRegistryStore | None = None,
     schema_store: SchemaStore | None = None,
     equipment_store: EquipmentStore | None = None,
+    record_store: RecordStore | None = None,
 ) -> FastAPI:
     """Create the Forge Hub API application.
 
@@ -219,6 +237,10 @@ def create_app(
             curation = pipeline.curation
     elif storage_factory is not None:
         pipeline = build_pipeline_from_storage(storage_factory, curation=curation)
+    elif record_store is not None:
+        # Every record lands in the one store (FB-374). There is no sink beside it to fall
+        # back to: a store that cannot be reached takes nothing, and says so.
+        pipeline = IngestPipeline(curation=curation, fallback_sink=record_store)
     else:
         pipeline = IngestPipeline(curation=curation)
     # Curated records land in the same stores as the raw ones.
@@ -271,6 +293,23 @@ def create_app(
     health_orch = HealthOrchestrator(start_time=start_time)
     health_orch.register("postgres", partial(check_postgres, config.postgres.dsn))
     health_orch.register("timescaledb", partial(check_timescaledb, config.timescale.dsn))
+    if record_store is not None:
+        # The store's own word, on the connections it writes with: the probes above open
+        # connections of their own, and were green while records went nowhere (FB-374).
+        async def _record_store_health() -> ComponentHealth:
+            cause = None
+            try:
+                await record_store.reach()
+            except StoreUnavailableError as exc:
+                cause = str(exc)
+            return ComponentHealth(
+                name="record-store",
+                status=ComponentStatus.OK if cause is None else ComponentStatus.UNREACHABLE,
+                message="ready" if cause is None else cause,
+                details=record_store.describe(),
+            )
+
+        health_orch.register("record-store", _record_store_health)
     health_orch.register(
         "neo4j",
         partial(check_neo4j, config.neo4j.uri, config.neo4j.user, config.neo4j.password),
@@ -308,6 +347,10 @@ def create_app(
         nonlocal grpc_server
 
         logger.info("Forge Hub API starting ...")
+        if record_store is not None:
+            # On the running loop, before anything can send a record. A store that cannot
+            # be reached does not stop the hub: it refuses records, visibly, until it can.
+            await record_store.open()
 
         # Durable registry (FB-060): restore spokes seen before, persist what
         # was registered while building the app (hosted OT module).
@@ -375,6 +418,8 @@ def create_app(
         await dispatcher.close()
         await registry.flush()
 
+        if record_store is not None:
+            await record_store.close()  # last: everything above may still write
         logger.info("Forge Hub API shut down")
 
     app = FastAPI(
@@ -510,7 +555,13 @@ def create_app(
                 len(request.records),
                 parse_errors[0],
             )
-        outcome = await pipeline.ingest(records, adapter_id=request.adapter_id, manifest=manifest)
+        try:
+            outcome = await pipeline.ingest(
+                records, adapter_id=request.adapter_id, manifest=manifest
+            )
+        except StoreUnavailableError as exc:
+            # not taken: the caller still holds these records (FB-374)
+            raise _store_unavailable(exc) from exc
         pipeline.note_refused(outcome, parse_errors)
         if outcome.received:
             await registry.log_batch(request.adapter_id, "rest", outcome)
@@ -521,6 +572,7 @@ def create_app(
             curated=outcome.curated,
             curation_errors=outcome.curation_errors,
             persisted=outcome.persisted,
+            already_held=outcome.already_held,
             errors=outcome.errors,
         )
 
@@ -613,6 +665,10 @@ def create_app(
             )
         except WriteDispatchError as exc:
             raise HTTPException(_WRITE_HTTP_STATUS.get(exc.code, 500), exc.message) from exc
+        except StoreUnavailableError as exc:
+            # The hub could not store what the module handed over in this pull, and says
+            # so with the cause. What a pull loses then is BACKLOG FB-394.
+            raise _store_unavailable(exc) from exc
         return outcome.to_dict()
 
     @app.post("/v1/adapters/{adapter_id}/collect")
@@ -642,6 +698,10 @@ def create_app(
             )
         except WriteDispatchError as exc:
             raise HTTPException(_WRITE_HTTP_STATUS.get(exc.code, 500), exc.message) from exc
+        except StoreUnavailableError as exc:
+            # The hub could not store what the module handed over in this pull, and says
+            # so with the cause. What a pull loses then is BACKLOG FB-394.
+            raise _store_unavailable(exc) from exc
         return outcome.to_dict()
 
     @app.post("/v1/adapters/{adapter_id}/subscriptions")
@@ -684,6 +744,87 @@ def create_app(
     # Platform info
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Reading records back (FB-374)
+    # ------------------------------------------------------------------
+
+    def _the_store() -> RecordStore:
+        if record_store is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"cause": "NO_RECORD_STORE", "message": "this hub has no record store"},
+            )
+        return record_store
+
+    @app.get("/v1/records")
+    async def record_history(
+        tag_path: str = Query(min_length=1),
+        start: datetime = Query(),  # noqa: B008
+        end: datetime | None = Query(default=None),  # noqa: B008
+        limit: int = Query(default=1000, ge=1, le=10_000),
+        after: UUID | None = Query(default=None),  # noqa: B008
+        _user: ForgeUser = Depends(require_scope("records:read")),  # noqa: B008
+    ) -> dict[str, Any]:
+        """A tag's records from ``start`` up to ``end`` (now when not given), oldest first.
+
+        ``more`` says whether the history was cut short at ``limit``. ``next`` is then the
+        place to go on from: ask again with its ``start`` and ``after``, and no record is
+        given twice or passed over, however many share one time. A read that fails says
+        so: an empty list means there are none.
+        """
+        until = end if end is not None else utc_now()
+        for name, moment in (("start", start), ("end", until)):
+            if moment.tzinfo is None:  # one clock: a time without a zone is no time
+                raise HTTPException(status_code=422, detail=f"{name} carries no time zone")
+        if start >= until:
+            raise HTTPException(status_code=422, detail="start is not before end")
+        store = _the_store()
+        try:
+            records, more = await store.history(tag_path, start, until, limit=limit, after=after)
+        except ReadRefusedError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except StoreUnavailableError as exc:
+            raise _store_unavailable(exc) from exc
+        except RecordUnreadableError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        last = records[-1] if records else None
+        return {
+            "tag_path": tag_path,
+            "start": start.isoformat(),
+            "end": until.isoformat(),
+            "count": len(records),
+            "more": more,
+            "next": (
+                {
+                    "start": last.timestamp.source_time.isoformat(),
+                    "after": str(last.record_id),
+                }
+                if more and last is not None
+                else None
+            ),
+            "records": [_record_as_json(record) for record in records],
+        }
+
+    @app.get("/v1/records/latest")
+    async def record_latest(
+        tag_path: str = Query(min_length=1),
+        _user: ForgeUser = Depends(require_scope("records:read")),  # noqa: B008
+    ) -> dict[str, Any]:
+        """A tag's newest record, or ``null`` when it has none."""
+        store = _the_store()
+        try:
+            record = await store.latest(tag_path)
+        except ReadRefusedError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except StoreUnavailableError as exc:
+            raise _store_unavailable(exc) from exc
+        except RecordUnreadableError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {
+            "tag_path": tag_path,
+            "record": _record_as_json(record) if record is not None else None,
+        }
+
     @app.get("/v1/info")
     async def platform_info() -> dict[str, Any]:
         """Platform metadata."""
@@ -703,6 +844,9 @@ def create_app(
             },
             "adapters_registered": len(registry.list_all()),
             "adapter_registry": registry.describe(),
+            # where records are kept, and whether it can be reached (FB-374); None means
+            # this app was built with no store and keeps a bounded buffer in memory
+            "record_store": record_store.describe() if record_store is not None else None,
             "ot_module": ot_host.status() if ot_host is not None else None,
             "services": dict(services),
         }
@@ -741,11 +885,59 @@ def create_app(
     except Exception:
         logger.warning("Curation service not available — skipping mount")
 
+    #: where this app keeps records; None for an app built with no store
+    app.state.record_store = record_store
     return app
+
+
+def _store_unavailable(error: StoreUnavailableError) -> HTTPException:
+    return HTTPException(
+        status_code=503, detail={"cause": "STORAGE_UNAVAILABLE", "message": str(error)}
+    )
+
+
+def _record_as_json(record: ContextualRecord) -> dict[str, Any]:
+    """A record as JSON, with what its value is beside it.
+
+    JSON has no number for "not a number" and nothing for bytes. Such a value goes as the
+    text the store keeps, and ``raw_kind`` says what the text stands for: bytes, a float
+    that is not a number, and a JSON value that holds one somewhere inside it (a ``json``
+    value given as a text is that text, never an object changed to fit).
+    """
+    kind, text = encode_value(record.value.raw)
+    item = record.model_dump(mode="json", exclude={"value": {"raw"}})
+    raw = record.value.raw
+    if kind == "bytes" or (kind == "float" and not math.isfinite(raw)):
+        raw = text
+    elif kind == "json":
+        try:
+            json.dumps(raw, allow_nan=False)
+        except ValueError:
+            raw = text
+    item["value"]["raw"] = raw
+    item["value"]["raw_kind"] = kind
+    return item
+
+
+def hub_app() -> FastAPI:
+    """The app the hub's image runs: its records are kept in its time-series database.
+
+    The store is named here, once, from the environment. It is never chosen by what
+    happens to be reachable: a database that is down is a store that refuses (FB-374).
+    """
+    timescale = StorageConfig.from_env().timescale
+    return create_app(
+        record_store=TimescaleRecordStore(
+            timescale.dsn,
+            min_size=timescale.min_pool_size,
+            max_size=timescale.max_pool_size,
+            secrets=(timescale.password,),  # never part of a cause that is shown
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
 # Default app instance (for uvicorn)
 # ---------------------------------------------------------------------------
 
-app = create_app()
+app = hub_app()

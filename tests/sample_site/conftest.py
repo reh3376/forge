@@ -29,6 +29,7 @@ import simulated_machine  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from forge_hub.api.main import create_app  # noqa: E402
+from forge_hub.storage.record_store import MemoryRecordStore  # noqa: E402
 
 
 def free_port() -> int:
@@ -107,7 +108,8 @@ def hosted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("FORGE_OT_TAGS_DIR", str(site / "ot" / "tags"))
         monkeypatch.setenv("FORGE_GRPC_ENABLED", "true" if link else "false")
         monkeypatch.setenv("FORGE_GRPC_PORT", str(free_port()))
-        return TestClient(create_app())
+        # a store with the database's promises, as the stack's hub has its database
+        return TestClient(create_app(record_store=MemoryRecordStore()))
 
     return start
 

@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from forge_hub.storage.record_store import StoreUnavailableError
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterable
 
@@ -214,6 +216,11 @@ class SubscriptionHandle:
     flusher: asyncio.Task[None] | None = None
     ended: bool = False
     last_error: str | None = None
+    #: Records let go for want of room while the store could not be reached (FB-374).
+    dropped: int = 0
+    #: No flush is tried before this moment of the loop's clock: a store that just
+    #: refused is asked again on the flusher's next round, not for every record.
+    retry_after: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
@@ -227,6 +234,7 @@ class SubscriptionHandle:
             "tags": list(self.tags),
             "active": not self.ended,
             "buffered": len(self.buffer),
+            "dropped": self.dropped,
             "last_error": self.last_error,
         }
 
@@ -243,6 +251,7 @@ class SubscriptionManager:
         on_batch: Callable[[str, str, IngestOutcome], Any] | None = None,
         batch_size: int = 50,
         flush_interval: float = 1.0,
+        buffer_limit: int = 10_000,
     ) -> None:
         self._dispatcher = dispatcher
         self._pipeline = pipeline
@@ -250,6 +259,7 @@ class SubscriptionManager:
         self._on_batch = on_batch
         self._batch_size = max(batch_size, 1)
         self._flush_interval = flush_interval
+        self._buffer_limit = max(buffer_limit, self._batch_size)
         self._handles: dict[tuple[str, str], SubscriptionHandle] = {}
 
     # -- lifecycle ------------------------------------------------------------
@@ -323,8 +333,12 @@ class SubscriptionManager:
         try:
             async for record in stream:
                 handle.buffer.append(record)
-                if len(handle.buffer) >= self._batch_size:
+                waiting = asyncio.get_running_loop().time() < handle.retry_after
+                if len(handle.buffer) >= self._batch_size and not waiting:
                     await self._flush(handle)
+                elif len(handle.buffer) > self._buffer_limit:
+                    del handle.buffer[0]  # the oldest goes, and is counted
+                    handle.dropped += 1
             await self._flush(handle)
         except asyncio.CancelledError:
             raise
@@ -353,9 +367,21 @@ class SubscriptionManager:
                 return
             batch, handle.buffer = handle.buffer, []
             manifest = self._manifest_for(handle.adapter_id) if self._manifest_for else None
-            result = await self._pipeline.ingest(
-                batch, adapter_id=handle.adapter_id, manifest=manifest
-            )
+            try:
+                result = await self._pipeline.ingest(
+                    batch, adapter_id=handle.adapter_id, manifest=manifest
+                )
+            except StoreUnavailableError as exc:
+                # Not stored. The module handed these over and holds them no more, so the
+                # hub keeps them, ahead of what came since, and says so; the flusher asks
+                # the store again on its next round. Before FB-374 they went to memory
+                # with no word; for a time after it the flusher ended here, for good.
+                handle.buffer[:0] = batch
+                handle.last_error = f"not stored: {exc}"
+                handle.retry_after = asyncio.get_running_loop().time() + self._flush_interval
+                return
+            if handle.last_error is not None and handle.last_error.startswith("not stored:"):
+                handle.last_error = None
             handle.outcome.add(result)
             if self._on_batch is not None:
                 try:

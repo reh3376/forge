@@ -48,6 +48,10 @@ from forge_core.proto_gen.forge.v1 import adapter_service_pb2 as service_msg
 from forge_core.proto_gen.forge.v1 import adapter_service_pb2_grpc as service_grpc
 from forge_core.proto_gen.forge.v1 import contextual_record_pb2 as record_msg
 from forge_hub.link.hub_server import SESSION_MISSING, AdapterServiceServicer, SessionRefusedError
+from forge_hub.storage.record_store import StoreUnavailableError
+
+#: The cause a module is given when the hub could not store what it sent (FB-374).
+STORAGE_UNAVAILABLE = "STORAGE_UNAVAILABLE"
 
 logger = logging.getLogger(__name__)
 
@@ -387,6 +391,21 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
                 records_received=count,
                 success=False,
                 message=str(exc),
+            )
+        except StoreUnavailableError as exc:
+            # The hub answers a batch as taken only when it is stored (transport contract
+            # T-5: records go up at least once). It could not store this one, so nothing of
+            # the stream is taken: UNAVAILABLE with the cause by name, and the module keeps
+            # the batch and sends it again. What was stored before the fault is held
+            # already when it comes again.
+            logger.error("Ingest from session %s not stored: %s", session_id, exc)
+            context.set_trailing_metadata(((REFUSAL_CAUSE_HEADER, STORAGE_UNAVAILABLE),))
+            context.set_code(grpc.StatusCode.UNAVAILABLE)
+            context.set_details(f"{STORAGE_UNAVAILABLE}: {exc}")
+            return service_msg.IngestResponse(
+                records_received=0,
+                success=False,
+                message=f"{STORAGE_UNAVAILABLE}: {exc}",
             )
         except Exception as exc:
             logger.exception("Ingest RPC failed after %d records", count)

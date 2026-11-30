@@ -142,7 +142,8 @@ jobs:
           # The hub against every dependency it has (FB-362). The stack's own health check asks
           # /healthz, which touches none of them, so three major versions once went green here
           # without the hub ever asking Redis or Kafka. `forge health` has the hub probe all
-          # seven and exits non-zero unless each is ok. A component may need a moment after
+          # seven, and ask its record store on the connections records are written with
+          # (FB-374), and exits non-zero unless each is ok. A component may need a moment after
           # the hub is up, so it is asked for up to half a minute; the last answer is shown.
           for attempt in 1 2 3 4 5 6; do
             if $compose exec -T forge-hub forge health; then break; fi
@@ -152,7 +153,26 @@ jobs:
           # The line (A-23, docs/ROADMAP.md section 4): the simulated machine's values, followed
           # as far as the line reaches and compared with the machine's own schedule. Each step
           # of the line adds a stage; a part that is built and joined to nothing fails here.
-          python3 deploy/sample-site/line_check.py --hub http://localhost:8000
+          # Stage 3 (FB-374): the hub's records are in its time-series database and come back
+          # as the schedule has them, each once, in the order of the times they were read.
+          check="python3 deploy/sample-site/line_check.py --hub http://localhost:8000 --record-store timescaledb"
+          $check --remember "$RUNNER_TEMP/kept.json"
+          # What the hub held before a restart it holds after: nothing was in its memory only.
+          $compose restart forge-hub
+          $compose up -d --wait --no-build --no-deps forge-hub
+          $check --kept "$RUNNER_TEMP/kept.json"
+          # The hub's database stops while the machine makes parts. The hub refuses what it
+          # cannot store, forge-ot's link holds it, and when the database is back every count
+          # read in that time is in it: store and forward, proved on the real database.
+          python3 deploy/sample-site/line_check.py --until-making 50
+          from="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          $compose stop timescaledb
+          sleep 20
+          $compose start timescaledb
+          $compose up -d --wait --no-deps timescaledb
+          to="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          sleep 12
+          $check --outage "$from,$to"
       - name: export it with its provenance and write the build record
         if: steps.changes.outputs.run == 'true'
         run: |

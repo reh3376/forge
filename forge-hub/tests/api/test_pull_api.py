@@ -28,6 +28,7 @@ from forge_core.models.contextual_record import (
 )
 from forge_hub.api.main import create_app
 from forge_hub.storage.config import StorageConfig
+from forge_hub.storage.record_store import MemoryRecordStore
 
 MANIFEST_PATH = module_manifest_path("forge-mes")
 MANIFEST = json.loads(MANIFEST_PATH.read_text())
@@ -210,3 +211,82 @@ async def test_subscription_endpoints_stream_into_the_pipeline(client, app, spok
 
     log = (await client.get("/v1/ingest/log")).json()
     assert log[0]["session_id"] == f"subscription:{sid}" and log[0]["persisted"] == 2
+
+
+# -- on a record store that cannot be reached (FB-374) ----------------------------------------
+
+
+@pytest.fixture()
+def store() -> MemoryRecordStore:
+    return MemoryRecordStore()
+
+
+@pytest.fixture()
+def stored_app(spoke: FakeSpoke, store: MemoryRecordStore):
+    async def factory(url: str):
+        return InMemoryChannel(spoke)
+
+    with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
+        application = create_app(storage_config=StorageConfig(), record_store=store)
+        application.state.write_dispatcher._channel_factory = factory
+        return application
+
+
+@pytest.fixture()
+async def stored_client(stored_app):
+    async with AsyncClient(transport=ASGITransport(app=stored_app), base_url="http://test") as ac:
+        yield ac
+    await stored_app.state.subscriptions.close()
+
+
+async def test_a_pull_the_hub_cannot_store_says_so_with_the_cause(
+    stored_client, stored_app, store: MemoryRecordStore
+) -> None:
+    """Found by review: with the store down these answered a bare 500."""
+    await _register(stored_client, stored_app)
+    store.unavailable = "the database is stopped"
+    window = {
+        "start_time": T0.isoformat(),
+        "end_time": (T0 + timedelta(hours=1)).isoformat(),
+        "max_records": 4,
+        "batch_size": 2,
+    }
+    for route, body in (("collect", {"max_records": 3}), ("backfill", window)):
+        answer = await stored_client.post(f"/v1/adapters/forge-mes/{route}", json=body)
+        assert answer.status_code == 503, (route, answer.text)
+        assert answer.json()["detail"] == {
+            "cause": "STORAGE_UNAVAILABLE",
+            "message": "the database is stopped",
+        }
+
+
+async def test_a_subscription_keeps_what_it_could_not_store_and_stores_it_afterwards(
+    stored_client, stored_app, spoke: FakeSpoke, store: MemoryRecordStore
+) -> None:
+    """Found by review: the first flush that met a store that was down ended the
+    subscription's flusher for good, the status went on saying it was active with no
+    error, and what was sent after the store came back sat in the buffer."""
+    await _register(stored_client, stored_app)
+    opened = await stored_client.post(
+        "/v1/adapters/forge-mes/subscriptions", json={"tags": ["mes.backend"]}
+    )
+    sid = opened.json()["subscription_id"]
+    handle = stored_app.state.subscriptions.get("forge-mes", sid)
+
+    store.unavailable = "the database is stopped"
+    spoke.queues[sid].put_nowait(record(201))
+    spoke.queues[sid].put_nowait(record(202))
+    await wait_for(lambda: handle.last_error is not None, timeout=5.0)
+    said = handle.to_dict()
+    assert said["last_error"] == "not stored: the database is stopped"
+    assert (said["active"], said["buffered"], said["dropped"]) == (True, 2, 0)
+    assert not handle.flusher.done(), "the flusher ended with the outage"
+
+    store.unavailable = None
+    spoke.queues[sid].put_nowait(record(203))
+    spoke.queues[sid].put_nowait(record(204))
+    await wait_for(lambda: len(store.records) == 4, timeout=5.0)
+    said = handle.to_dict()
+    assert (said["buffered"], said["last_error"], said["persisted"]) == (0, None, 4)
+    # what waited went in ahead of what came after it
+    assert [one.value.raw["i"] for one in store.arrivals] == [201, 202, 203, 204]

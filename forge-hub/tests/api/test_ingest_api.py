@@ -80,6 +80,7 @@ async def test_raw_readings_are_wrapped_and_persisted(client, sink: InMemoryReco
         "accepted": 2,
         "rejected": 0,
         "persisted": 2,
+        "already_held": 0,  # nothing came again (FB-374)
         "errors": [],
         # curation on ingest (FB-009): no product feeds on forge-wms here
         "curated": {},
