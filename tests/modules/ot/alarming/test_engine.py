@@ -15,9 +15,13 @@ Covers:
 - Deduplication (same tag+type doesn't create duplicates)
 """
 
+import asyncio
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
-from forge_ot.alarming.engine import AlarmEngine
+import forge_ot.alarming.engine as engine_module
+from forge_ot.alarming.engine import SERVICE, SHELVE_ENDED, AlarmEngine, ShelveRefusedError
 from forge_ot.alarming.models import (
     AlarmConfig,
     AlarmPriority,
@@ -601,3 +605,167 @@ class TestAnAlarmThatIsPutAway:
             await engine.process_tag_value("Unit1/Temperature", 12.0)  # still high, nothing new
         await engine.unshelve_alarm(alarm_id)
         assert engine._instances[alarm_id].state is AlarmState.ACTIVE_ACK
+
+
+# ---------------------------------------------------------------------------
+# A shelve ends (FB-330)
+# ---------------------------------------------------------------------------
+
+
+class TestAShelveEnds:
+    """A shelve has an end, and the engine ends it itself. Every sequence, with the clocks the
+    test moves, is in ``test_engine_exhaustive.py``; here the real clocks and a real loop."""
+
+    @staticmethod
+    async def _one_alarm(engine: AlarmEngine, tag: str = "Unit1/Temperature") -> str:
+        config = AlarmConfig(
+            tag_path=tag, thresholds=[ThresholdConfig(AlarmType.HI, setpoint=10.0)]
+        )
+        await engine.register_config(config)
+        await engine.process_tag_value(tag, 12.0)
+        return engine._tag_alarm_index[f"{tag}:HI"]
+
+    @staticmethod
+    def _hears(engine: AlarmEngine, count: int) -> tuple[list, asyncio.Event]:
+        """Collect the events the engine announces, and say when ``count`` shelves have ended."""
+        heard: list = []
+        done = asyncio.Event()
+
+        async def listener(event) -> None:
+            heard.append(event)
+            if sum(1 for e in heard if e.detail == SHELVE_ENDED) >= count:
+                done.set()
+
+        engine.add_listener(listener)
+        return heard, done
+
+    @pytest.mark.asyncio
+    async def test_a_shelve_ends_by_itself(self):
+        """Nothing is asked of the engine after the shelve: its own wake-up ends it."""
+        engine = AlarmEngine()
+        alarm_id = await self._one_alarm(engine)
+        heard, done = self._hears(engine, 1)
+        assert await engine._shelve(alarm_id, 0.05, "maintenance")
+        assert engine.get_stats()["shelve_wakeup_pending"] is True
+
+        await asyncio.wait_for(done.wait(), timeout=5)
+
+        assert engine._instances[alarm_id].state is AlarmState.ACTIVE_UNACK
+        ended = heard[-1]
+        assert (ended.action, ended.operator, ended.detail) == ("UNSHELVE", SERVICE, SHELVE_ENDED)
+        stats = engine.get_stats()
+        assert (stats["shelved_alarms"], stats["next_shelve_end"]) == (0, None)
+        assert stats["shelve_wakeup_pending"] is False and stats["shelve_wakeup_failures"] == 0
+
+    @pytest.mark.asyncio
+    async def test_it_returns_in_the_state_its_condition_is_in(self):
+        """The condition cleared while it was shelved, and it was acknowledged: it is over."""
+        engine = AlarmEngine()
+        alarm_id = await self._one_alarm(engine)
+        _, done = self._hears(engine, 1)
+        await engine.acknowledge_alarm(alarm_id, operator="an operator")
+        assert await engine._shelve(alarm_id, 0.05, "maintenance")
+        await engine.process_tag_value("Unit1/Temperature", 5.0)
+
+        await asyncio.wait_for(done.wait(), timeout=5)
+
+        assert engine._instances == {} and engine._shelves == {}
+
+    @pytest.mark.asyncio
+    async def test_each_shelve_is_woken_at_its_own_end(self):
+        engine = AlarmEngine()
+        first = await self._one_alarm(engine, "Unit1/Temperature")
+        second = await self._one_alarm(engine, "Unit2/Temperature")
+        heard, done = self._hears(engine, 2)
+        assert await engine._shelve(second, 0.25, "maintenance")
+        assert await engine._shelve(first, 0.05, "maintenance")  # the later shelve ends first
+
+        await asyncio.wait_for(done.wait(), timeout=5)
+
+        assert [e.alarm_id for e in heard if e.detail == SHELVE_ENDED] == [first, second]
+        assert engine._shelves == {}
+
+    @pytest.mark.asyncio
+    async def test_a_shelve_that_a_person_ended_is_not_ended_again(self):
+        engine = AlarmEngine()
+        alarm_id = await self._one_alarm(engine)
+        heard, _ = self._hears(engine, 1)
+        assert await engine._shelve(alarm_id, 0.05, "maintenance")
+        assert await engine.unshelve_alarm(alarm_id)
+        assert await engine.suppress_alarm(alarm_id, reason="by design")
+
+        await asyncio.sleep(0.3)  # well past the end the shelve had
+
+        assert engine._instances[alarm_id].state is AlarmState.SUPPRESSED
+        assert not [e for e in heard if e.detail == SHELVE_ENDED]
+        assert engine.get_stats()["shelve_wakeup_pending"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("asked", [0, -5, 481, 10**9, True, 30.0, "30", None])
+    async def test_a_duration_the_engine_does_not_take_is_refused(self, asked):
+        engine = AlarmEngine()
+        alarm_id = await self._one_alarm(engine)
+        with pytest.raises(ShelveRefusedError, match="a shelve lasts"):
+            await engine.shelve_alarm(alarm_id, duration_minutes=asked, reason="maintenance")
+        assert engine._instances[alarm_id].state is AlarmState.ACTIVE_UNACK
+        assert engine._shelves == {} and len(engine._journal) == 1
+
+    @pytest.mark.asyncio
+    async def test_the_site_sets_the_longest_shelve(self):
+        engine = AlarmEngine(max_shelve_minutes=30)
+        alarm_id = await self._one_alarm(engine)
+        with pytest.raises(ShelveRefusedError, match="from 1 to 30 minutes here; 31 was asked"):
+            await engine.shelve_alarm(alarm_id, duration_minutes=31)
+        assert await engine.shelve_alarm(alarm_id, duration_minutes=30)
+        assert engine.get_stats()["max_shelve_minutes"] == 30
+        engine.close()
+
+    @pytest.mark.parametrize("limit", [0, -1, True, 480.0, "480", None])
+    def test_a_limit_that_is_not_a_number_of_minutes_is_refused(self, limit):
+        with pytest.raises(ValueError, match="max_shelve_minutes is a whole number of minutes"):
+            AlarmEngine(max_shelve_minutes=limit)
+
+    @pytest.mark.asyncio
+    async def test_the_end_is_reported(self):
+        shown = datetime(2026, 3, 1, 8, 0, tzinfo=UTC)
+        engine = AlarmEngine(wall_clock=lambda: shown)
+        alarm_id = await self._one_alarm(engine)
+        assert (await engine.get_active_alarms())[0]["shelved_until"] is None
+
+        assert await engine.shelve_alarm(alarm_id, duration_minutes=45, reason="pump swap")
+
+        end = (shown + timedelta(minutes=45)).isoformat()
+        alarm = (await engine.get_active_alarms())[0]
+        assert (alarm["shelved_until"], alarm["shelve_reason"]) == (end, "pump swap")
+        stats = engine.get_stats()
+        assert (stats["shelved_alarms"], stats["next_shelve_end"]) == (1, end)
+        assert stats["shelve_wakeup_pending"] is True
+        assert engine._journal[-1].detail == f"shelved for 45m, until {end}: pump swap"
+
+        engine.close()
+        assert engine.get_stats()["shelve_wakeup_pending"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_wake_up_that_fails_is_shown_and_is_not_the_last(self, monkeypatch):
+        monkeypatch.setattr(engine_module, "SHELVE_RECHECK_SECONDS", 0.05)
+
+        class FailsOnce(AlarmEngine):
+            failed = False
+
+            async def _end_due_shelves(self):
+                if self._shelves and self._clock() >= self._next_end[0] and not self.failed:
+                    self.failed = True
+                    raise RuntimeError("the first wake-up fails")
+                return await super()._end_due_shelves()
+
+        engine = FailsOnce()
+        alarm_id = await self._one_alarm(engine)
+        _, done = self._hears(engine, 1)
+        assert await engine._shelve(alarm_id, 0.05, "maintenance")
+
+        await asyncio.wait_for(done.wait(), timeout=5)
+
+        stats = engine.get_stats()
+        assert stats["shelve_wakeup_failures"] == 1
+        assert stats["last_shelve_wakeup_failure"] == "RuntimeError: the first wake-up fails"
+        assert engine._instances[alarm_id].state is AlarmState.ACTIVE_UNACK

@@ -34,6 +34,7 @@ The backlog is the unit of work (one `FB-nnn` per problem, one PR per item). Thi
 | A-20 | **Every skipped test states its reason.** The owner's words: "All skipped test need a reason / warning" A test that is skipped, expected to fail or left as a todo carries a reason, in every language, and CI lists the reasons on every run. A test enforces it (`tests/test_skips_have_reasons.py`, FB-167). This is the testing form of the standing rule that nothing fails or is left out silently. | 2026-11-18 |
 | A-21 | **forge-display is a Go module plus one web client, and its client is the one exception to A-2.** The client is TypeScript, its shell and designer are React, and it is built schema-first: every module carries its view spec and the schemas of its objects, and forge-display holds nothing specific to a module. Any number of UI clients may run against a hub, and any of them whose user has the role may act on any part of the process; the activity chain records who did what. Signed as `docs/decisions/forge-display.md` (D-16). | owner, 2026-11-19 and 20 |
 | A-22 | **Forge depends on the S3 protocol for object storage, not on a product, and RustFS is the store it ships.** MinIO's open-source project was archived in 2026 and publishes no image, so the store the plan named cannot be pinned, shipped or patched. What Forge needs of an object store is written as capabilities and checked on the store itself (`python -m forge_hub.storage.object_store_check`): objects with their metadata, listing past one page, multipart, versions, a record that cannot be deleted or have its retention shortened, encryption at rest, and no answer without credentials. Any store that meets them can be an installation's object store, the one Forge ships or one an enterprise already runs, and the hub names it by its role (`OBJECT_STORE_*`, the `object-store` health component). Four stores were run on 2026-11-27; RustFS and SeaweedFS met everything on amd64 and arm64, and the owner chose RustFS (one small process, unprivileged by default) over SeaweedFS (the longer record, more to operate). RustFS reached 1.0 on 2026-09-16, so the choice is looked at again before any record's only copy lives in the object store (FB-323). | 2026-11-27 |
+| A-23 | **Working product before hardening: the line.** The owner, 2026-11-30: "the direction we have been moving is getting very bogged down in the small details, and we are not making the progress I was hoping"; and, of the first goal, "one metric end to end which will require several controller simulator data points". The first goal is OEE for one machine, from the signals of a simulated controller to a forge-display screen. The parts that exist carry it and are connected, not rebuilt; what is missing is built to its signed design. The rest of the security framework comes after the line; the state framework with the proposal for machine-checked proofs, process control and the installer wait until the line reaches them. A finding is always written to the backlog, and fixed at once only when it blocks the line or when a mistake could reach a controller or leak a secret. The next item comes from the line (§4). The two gates, one item per pull request, the document pass and the proofs stay as they are. |
 
 ---
 
@@ -196,7 +197,23 @@ Decided 2026-11-13 by the owner (D-11, `docs/decisions/process-control-framework
 
 ## 4. Sequence
 
-Decided by the owner on 2026-11-20 (the forge-display design record, Q-16). It replaces the sequence that put the Go SDK and forge-mes before forge-display; that order is in this file's history.
+**The line (the owner, 2026-11-30, A-23).** It comes first; what remains of the sequence of 2026-11-20 follows it. A trace of the running system on 2026-11-30 showed why. The parts on the path each pass their own tests and had never been joined: no tag value left forge-ot, the running hub kept every record in memory and could give none back, curation could not combine signals, and no screen could ask for a value.
+
+| # | Step | Result | Items |
+|---|---|---|---|
+| 1 | ~~**A simulated machine** in the development stack and in CI~~ done 2026-11-30 | its state code, mode, counts and planned signal are live in forge-ot, and CI compares them with the machine's schedule | FB-372 |
+| 2 | **forge-ot's values reach the hub** over the link | records arrive at the hub | FB-373 |
+| 3 | **The hub stores what it receives and gives it back** | a tag's latest value and history survive a restart | FB-374 |
+| 4 | **The Go module SDK's first part** | a Go module holds a hub session | FB-017, FB-164 (the parts the first screen needs) |
+| 5 | **The view service** | a screen can ask the hub for values and live updates | FB-180 |
+| 6 | **forge-display: the server, the client and one screen** | the machine's state and counts, live | FB-181, FB-186 |
+| 7 | **Context on arrival** | each record names its machine, its shift and whether production was planned | FB-375 |
+| 8 | **OEE as a data product**, on the screen | the first goal | FB-376 |
+| 9 | **One management view** | OEE by shift with its losses: the line reaches a decision | FB-377 |
+
+One check follows the line: CI's real-stack job follows the simulated machine's values as far as the line reaches, and each step extends it. One backlog item and one pull request per step, each with its own gate 1. The simulated machine and its tags, shift calendar and screen are one sample site's data, a fixture; no module's spec names a tag (the owner, 2026-11-23).
+
+**After the line: the sequence of 2026-11-20**, as far as the line has not built it. Decided by the owner on 2026-11-20 (the forge-display design record, Q-16). It replaces the sequence that put the Go SDK and forge-mes before forge-display; that order is in this file's history.
 
 **Done before it:** the decision sessions of 2026-11-03; the one-clock steps through FB-093; the specifications of the first stage (the module requirements D-12 with both amendments, the integration builder D-13, the framework baseline D-14 with schema versions, the transport contract D-15, the forge-display design D-16).
 
@@ -211,7 +228,7 @@ Decided by the owner on 2026-11-20 (the forge-display design record, Q-16). It r
 | 7 | **The designer** | FB-184 |
 | 8 | **The management modules in Go**, forge-mes first (with `mod_mes`, FB-057), then the integration builder | FB-076, FB-154 |
 
-Beside it, waiting for none of it: process control (WS-12, D-11: the framework FSD, then the PC-L1, PC-L2 and PC-L3 FSDs, after the owner's round-4 answers, FB-110); the names still to be removed (FB-150); the JSON documents outside FxTS (FB-171); the hub platform items as the steps need them (FB-007, FB-097, FB-123, FB-142). Security and operations items (WS-9) are gated by GitHub Support, not by this sequence.
+Since 2026-11-30 (A-23) process control, the state framework (D-25, with FB-367) and the installer (D-24) wait until the line reaches them. Before that date, beside the sequence and waiting for none of it: process control (WS-12, D-11: the framework FSD, then the PC-L1, PC-L2 and PC-L3 FSDs, after the owner's round-4 answers, FB-110); the names still to be removed (FB-150); the JSON documents outside FxTS (FB-171); the hub platform items as the steps need them (FB-007, FB-097, FB-123, FB-142). Security and operations items (WS-9) are gated by GitHub Support, not by this sequence.
 
 ---
 

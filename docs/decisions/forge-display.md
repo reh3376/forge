@@ -287,6 +287,8 @@ Each change is the owner's, made by the answer named, and is written into the re
 
 One backlog item and one pull request per step, in the order of Q-16.
 
+*Amended 2026-11-30 by the owner (A-23, the line, `docs/ROADMAP.md` §4): the first screen forge-display renders is one machine's screen on live data, the screen of the line, and the hub's four screens of Q-15 follow it. The steps the line needs are built first and in its order: the first part of the Go module SDK, the view service, then the server and the client with generated types. The role model in force (step 3) comes after the line: the line's screen only reads, and the role model stays a prerequisite of the first screen that can write and of the users-and-roles screen. Every function built for the line names its scope and asks at a check point. Everything else in this record stands.*
+
 | Step | What | Item |
 |---|---|---|
 | 1 | FUTS: the schema for the view document and the widget spec, the runner, the first widget specs (done 2026-11-20, FB-176); types generated from it (FB-186); the hub's own view spec and object schemas; the FVTS schema's next version for Q-8 | FB-176, FB-177, FB-178, FB-186 |

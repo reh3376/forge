@@ -24,7 +24,7 @@ Architecture::
                          └─────────┘     └──────────┘  └──────────┘
 """
 
-from forge_ot.alarming.engine import AlarmEngine
+from forge_ot.alarming.engine import AlarmEngine, ShelveRefusedError
 from forge_ot.alarming.models import (
     AlarmAction,
     AlarmConfig,
@@ -33,6 +33,7 @@ from forge_ot.alarming.models import (
     AlarmPriority,
     AlarmState,
     AlarmType,
+    Shelve,
     ThresholdConfig,
 )
 from forge_ot.alarming.state_machine import AlarmStateMachine
@@ -47,5 +48,7 @@ __all__ = [
     "AlarmState",
     "AlarmStateMachine",
     "AlarmType",
+    "Shelve",
+    "ShelveRefusedError",
     "ThresholdConfig",
 ]

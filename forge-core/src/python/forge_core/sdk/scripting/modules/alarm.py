@@ -169,10 +169,13 @@ class AlarmModule:
         )
 
     async def shelve(self, alarm_id: str, *, duration_minutes: int = 60, reason: str = "") -> bool:
-        """Shelve an alarm for a specified duration.
+        """Shelve an alarm for a limited time.
 
         Shelved alarms are suppressed from active displays but continue
-        to be recorded in the alarm history.
+        to be recorded in the alarm history. The engine ends the shelve
+        itself when the time is up. A duration that is not a whole number
+        of minutes within the site's limit is refused with a ``ValueError``
+        that says why.
         """
         self._check_bound()
         return await self._engine.shelve_alarm(

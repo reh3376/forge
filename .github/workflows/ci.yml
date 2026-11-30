@@ -86,7 +86,7 @@ jobs:
         id: changes
         run: >
           .github/scripts/changed-paths.sh hub-image
-          deploy/docker/ .dockerignore pyproject.toml uv.lock README.md
+          deploy/docker/ deploy/sample-site/ .dockerignore pyproject.toml uv.lock README.md
           forge-core/src/ forge-core/contract/ forge-hub/src/ forge-hub/fxts/ forge-modules/
           .github/workflows/ci.yml .github/scripts/
         env:
@@ -107,6 +107,13 @@ jobs:
         run: >
           docker run --rm -v "$PWD/.github/scripts/image-smoke.py:/smoke.py:ro"
           forge-hub:ci python /smoke.py
+      # The sample site's image: the simulated machine and the site's data (FB-372). A test tool,
+      # built here for the stack below and never shipped; its builder stage is the hub's.
+      - name: build the sample site's image
+        if: steps.changes.outputs.run == 'true'
+        run: >
+          docker buildx build --file deploy/docker/Dockerfile.sample-site
+          --platform linux/${{ matrix.arch }} --provenance=false --load --tag forge-sample-site:ci .
       # The development stack with this image: every service up, the init container's
       # migrations against the real pinned databases, and the hub healthy. It had never started
       # the hub (migration 004 failed on plain Postgres) and nothing ran it, so nobody saw
@@ -116,12 +123,17 @@ jobs:
         run: |
           docker tag forge-hub:ci forge-ci-forge-hub
           docker tag forge-hub:ci forge-ci-forge-init
+          docker tag forge-sample-site:ci forge-ci-sample-site-data
+          docker tag forge-sample-site:ci forge-ci-simulated-machine
           compose="docker compose -p forge-ci -f deploy/docker/docker-compose.yml"
           trap '$compose ps; $compose logs --tail 80' ERR
           # the object store encrypts at rest only when it is given a key; this run's own
           export OBJECT_STORE_ENCRYPTION_KEY="$(openssl rand -base64 32)"
           $compose up -d --wait postgres timescaledb neo4j redis kafka rabbitmq object-store
           $compose run --rm --no-deps forge-init
+          # the sample site (FB-372): its forge-ot files on their volume, then its controller
+          $compose run --rm --no-deps sample-site-data
+          $compose up -d --wait --no-build --no-deps simulated-machine
           $compose up -d --wait --no-build --no-deps forge-hub
           $compose ps
           # The store Forge ships does everything Forge needs of an object store, on this
@@ -137,6 +149,10 @@ jobs:
             if [ "$attempt" = 6 ]; then echo "the hub does not report every component ok"; exit 1; fi
             sleep 5
           done
+          # The line (A-23, docs/ROADMAP.md section 4): the simulated machine's values, followed
+          # as far as the line reaches and compared with the machine's own schedule. Each step
+          # of the line adds a stage; a part that is built and joined to nothing fails here.
+          python3 deploy/sample-site/line_check.py --hub http://localhost:8000
       - name: export it with its provenance and write the build record
         if: steps.changes.outputs.run == 'true'
         run: |

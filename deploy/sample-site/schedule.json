@@ -1,0 +1,19 @@
+{
+  "machine": "Filler01",
+  "epoch": "2026-01-01T00:00:00+00:00",
+  "design_speed": 120,
+  "segments": [
+    {"seconds": 5, "state": 3, "mode": 1, "planned": true},
+    {"seconds": 200, "state": 6, "mode": 1, "planned": true, "parts_per_minute": 120, "rejects_per_thousand": 20},
+    {"seconds": 3, "state": 10, "mode": 1, "planned": true},
+    {"seconds": 27, "state": 11, "mode": 1, "planned": true},
+    {"seconds": 3, "state": 12, "mode": 1, "planned": true},
+    {"seconds": 152, "state": 6, "mode": 1, "planned": true, "parts_per_minute": 90, "rejects_per_thousand": 60},
+    {"seconds": 3, "state": 7, "mode": 1, "planned": true},
+    {"seconds": 27, "state": 2, "mode": 1, "planned": true},
+    {"seconds": 150, "state": 2, "mode": 2, "planned": false},
+    {"seconds": 10, "state": 2, "mode": 1, "planned": true},
+    {"seconds": 5, "state": 15, "mode": 1, "planned": true},
+    {"seconds": 15, "state": 4, "mode": 1, "planned": true}
+  ]
+}

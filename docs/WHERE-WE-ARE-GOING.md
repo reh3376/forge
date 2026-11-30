@@ -48,11 +48,29 @@ From [`ROADMAP.md`](ROADMAP.md) §1 and [`docs/decisions/roles.md`](decisions/ro
 
 **The order was set by the owner on 2026-11-20** (the forge-display design record, D-16): forge-display before every other module, and within it the schemas first, then the role model, the SDK, the renderer, Python, and the designer. M3 and M4 were the other way round before.
 
+**The owner reset the order on 2026-11-30 (A-23): the line of §4 comes first.** One metric end to end, OEE for one machine, from a simulated controller to a forge-display screen, on the parts that exist, connected. It runs through M3 (the SDK's first part, the view service, the server and one screen) and M5 (the hub's storage and data products) at once, and takes from each only what the metric needs. The milestones stand; the line is the order in which their parts are built.
+
 ---
 
 ## 4. What is next
 
-The sequence in [`ROADMAP.md`](ROADMAP.md) §4, set by the owner on 2026-11-20:
+**The line** ([`ROADMAP.md`](ROADMAP.md) §4, set by the owner on 2026-11-30, A-23): working product before hardening.
+
+| # | Step | Result | Items |
+|---|---|---|---|
+| 1 | ~~**A simulated machine** in the development stack and in CI~~ done 2026-11-30 | its state code, mode, counts and planned signal are live in forge-ot, and CI compares them with the machine's schedule | FB-372 |
+| 2 | **forge-ot's values reach the hub** over the link | records arrive at the hub | FB-373 |
+| 3 | **The hub stores what it receives and gives it back** | a tag's latest value and history survive a restart | FB-374 |
+| 4 | **The Go module SDK's first part** | a Go module holds a hub session | FB-017, FB-164 (the parts the first screen needs) |
+| 5 | **The view service** | a screen can ask the hub for values and live updates | FB-180 |
+| 6 | **forge-display: the server, the client and one screen** | the machine's state and counts, live | FB-181, FB-186 |
+| 7 | **Context on arrival** | each record names its machine, its shift and whether production was planned | FB-375 |
+| 8 | **OEE as a data product**, on the screen | the first goal | FB-376 |
+| 9 | **One management view** | OEE by shift with its losses: the line reaches a decision | FB-377 |
+
+Each step extends one check in CI that follows the simulated machine's values as far as the line reaches. While the line is built, a finding is written to the backlog and fixed only when it blocks the line or when a mistake could reach a controller or leak a secret; the rest of the security framework, the state framework, process control and the installer wait until the line reaches them.
+
+**After the line**, what remains of the sequence the owner set on 2026-11-20:
 
 1. The FUTS schemas for view documents and widgets (done 2026-11-20, FB-176), the view contract's profile table (done 2026-11-21, FB-178), the hub's own view spec and object schemas (done 2026-11-21, FB-177), the hub's four screens as view documents (done 2026-11-22, FB-187), with generated types (FB-186).
 2. ~~The spike~~ done 2026-11-20; the three provisional points are final (FB-179).
