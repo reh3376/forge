@@ -4,6 +4,8 @@
 # Tier 1: Infrastructure (PostgreSQL, TimescaleDB, Neo4j, Redis, Kafka, the object store)
 # Tier 2: Init container (schema migrations, runs once then exits)
 # Tier 3: Application (Hub API with gRPC + REST, Curation sub-mount)
+# The sample site: one simulated machine and the site's data, which the hub's forge-ot reads
+#   (FB-372, the line's step 1). A test tool; it is never shipped.
 #
 # Ports:
 #   8000  — Hub REST API
@@ -15,6 +17,7 @@
 #   6379  — Redis
 #   9092  — Kafka
 #   9000  — the object store (S3)
+#   The simulated machine's OPC UA endpoint (4840) is reached only inside the stack.
 
 services:
 
@@ -212,6 +215,37 @@ services:
         condition: service_healthy
 
   # ==================================================================
+  # The sample site (FB-372): a simulated machine, and the site's forge-ot files
+  # ==================================================================
+  # A test tool that is never shipped (D-24). `sample-site-data` puts the site's connection and
+  # tags on a volume, as a deployment hands a hub its site's data; nothing is mounted from the
+  # host. `simulated-machine` is the controller: an OPC UA server whose values follow
+  # deploy/sample-site/schedule.json, so the right value at any moment is known.
+
+  sample-site-data:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.sample-site
+    command:
+      - python
+      - -c
+      - "import shutil; shutil.rmtree('/site/ot', ignore_errors=True); shutil.copytree('/sample-site/ot', '/site/ot')"
+    volumes:
+      - forge-sample-site:/site
+
+  simulated-machine:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.sample-site
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 4840), 2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  # ==================================================================
   # Tier 3: Application Services
   # ==================================================================
 
@@ -262,6 +296,11 @@ services:
       FORGE_API_KEYS: "${FORGE_API_KEYS:-}"
       FORGE_RATE_LIMIT_REDIS: "false"
       FORGE_OTEL_ENABLED: "false"
+      # The hub hosts forge-ot for the sample site (FB-372): its connection and its tags
+      FORGE_OT_CONTROL_CONFIG: /site/ot/ot-control.json
+      FORGE_OT_TAGS_DIR: /site/ot/tags
+    volumes:
+      - forge-sample-site:/site:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=4)"]
       interval: 10s
@@ -271,6 +310,10 @@ services:
     depends_on:
       forge-init:
         condition: service_completed_successfully
+      sample-site-data:
+        condition: service_completed_successfully
+      simulated-machine:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
@@ -281,3 +324,4 @@ volumes:
   forge-kafka-data:
   forge-rabbitmq-data:
   forge-object-store-data:
+  forge-sample-site:

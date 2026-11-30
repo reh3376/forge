@@ -178,6 +178,7 @@ class TestTheWorkflow:
                 "hub-image",
                 [
                     "deploy/docker/",
+                    "deploy/sample-site/",
                     ".dockerignore",
                     "pyproject.toml",
                     "uv.lock",

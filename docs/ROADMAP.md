@@ -201,7 +201,7 @@ Decided 2026-11-13 by the owner (D-11, `docs/decisions/process-control-framework
 
 | # | Step | Result | Items |
 |---|---|---|---|
-| 1 | **A simulated machine** in the development stack and in CI | its state code, mode, counts and planned signal are live in forge-ot | FB-372 |
+| 1 | ~~**A simulated machine** in the development stack and in CI~~ done 2026-11-30 | its state code, mode, counts and planned signal are live in forge-ot, and CI compares them with the machine's schedule | FB-372 |
 | 2 | **forge-ot's values reach the hub** over the link | records arrive at the hub | FB-373 |
 | 3 | **The hub stores what it receives and gives it back** | a tag's latest value and history survive a restart | FB-374 |
 | 4 | **The Go module SDK's first part** | a Go module holds a hub session | FB-017, FB-164 (the parts the first screen needs) |
