@@ -8,7 +8,7 @@ title: Forge Platform Tutorial
 
 Onboarding tutorial · two tracks from one landing fork · software-dev / contributor onboarding and an end-user overview of the framework.
 
-`Last verified: 2026-11-29` against the repository `reh3376/forge` at the merge of PR 213 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
+`Last verified: 2026-11-30` against the repository `reh3376/forge` at the merge of PR 214 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
 
 **Companions**: [`README.md`](https://github.com/reh3376/forge/blob/main/README.md) · [`docs/VISION.md`](https://github.com/reh3376/forge/blob/main/docs/VISION.md) · [`docs/WHERE-WE-ARE-GOING.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE-GOING.md) · [`docs/WHERE-WE-ARE.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE.md) · [`docs/ROADMAP.md`](https://github.com/reh3376/forge/blob/main/docs/ROADMAP.md) · [`docs/PRINCIPLES.md`](https://github.com/reh3376/forge/blob/main/docs/PRINCIPLES.md) · [`BACKLOG.md`](https://github.com/reh3376/forge/blob/main/BACKLOG.md)
 
@@ -253,9 +253,9 @@ From `docs/WHERE-WE-ARE.md`, the snapshot on 2026-11-27 at PR 201:
 
 **Working**
 
-1. **The hub-to-module contract works end to end.** A module registers, is checked against its FACTS spec, pushes records that are persisted, is pulled (Collect, Backfill, Subscribe) and receives write-backs, over TLS/mTLS both ways with per-module tokens. The check at Register is weaker than the signed module requirements: a module with no spec is accepted with a warning, approval is not read, and the REST and pull routes and the hosted module are not checked at all. The design that closes this is signed (D-18) and not built (FB-256 to FB-263).
+1. **The hub-to-module contract works end to end.** A module registers, is checked against its FACTS spec, pushes records that the hub takes into its pipeline (and keeps in memory: the database writers are built and nothing that runs constructs them, FB-374, found 2026-11-30), is pulled (Collect, Backfill, Subscribe) and receives write-backs, over TLS/mTLS both ways with per-module tokens. The check at Register is weaker than the signed module requirements: a module with no spec is accepted with a warning, approval is not read, and the REST and pull routes and the hosted module are not checked at all. The design that closes this is signed (D-18) and not built (FB-256 to FB-263).
 2. **One clock is enforced on the links that exist.** Every Register, Health and Ingest is a time exchange. The hub refuses a module whose clock is outside its class or that reports no measurement; forge-ot does the same to each PLC connection. No record builder invents a source time.
-3. **forge-ot runs inside the hub**: OPC UA connections, the tag engine, the control-write defense chain, and the MES changeover sequence.
+3. **forge-ot runs inside the hub** when a control config is named: OPC UA connections, the tag registry, the control-write defense chain, and the MES changeover sequence. Its tag values do not reach the hub yet (FB-373, found 2026-11-30), and its tag engine with the computing providers is built and not composed (FB-379).
 4. **Six frameworks have a runner** (FACTS, FATS, FTTS, FVTS, FMTS, FUTS). All 70 governed specs and lists carry a hash that verifies; 69 are approved by the owner. A run fails in every framework when a hash does not verify or is not approved. **What a passing spec proves is less than it should be:** an audit on 2026-11-23 found that most of what a spec declares is compared with the spec itself, never with the code, and that the real code disagrees with its specs in every framework (`forge-core/docs/fxts/AUDIT-2026-11-23.md`; BACKLOG FB-264 to FB-274). The first three repairs are in: a check that did not run is no longer counted as passed (FB-265); what is governed is a closed set, so a spec cannot sit outside the governed folders or be copied unnoticed (FB-268); and CI runs a gate that lets a failing or unrun check through only where the owner has accepted that gap, with the backlog item that closes it (FB-266). Since D-19 every verdict names what it rests on (the spec itself, another file, or the real thing), each schema marks which properties are claims about the real thing, and every claim that no check of the real thing reached is listed in the run, so no spec passes outright until such checks exist; 47 accepted gaps name the items that add them. Run on every governed spec today, 0 runs pass, 63 are incomplete and 1 fails.
 5. **Every module has a module spec, and no module's run passes.** Nine modules have an FMTS spec; eight are approved. Each waives at least four requirements, so each run is incomplete. A conformance kit runs each Python module against a reference hub with its clock set wrong; the audit found that the kit passes an empty adapter shell and that seven of the nine modules are stubs that call no source system (FB-272).
 
@@ -403,7 +403,7 @@ note:
 |---|---|---|---|
 | Lifecycle | `Register` | spoke → hub | present the manifest; the hub checks it against the spoke's FACTS spec (hash verified) before accepting |
 | Lifecycle | `Configure`, `Start`, `Stop`, `Health` | hub → spoke | configure and run the adapter; report health, including clock offset |
-| Push | `Ingest` | spoke → hub | stream `ContextualRecord`s; persisted and FACTS-checked |
+| Push | `Ingest` | spoke → hub | stream `ContextualRecord`s; taken into the pipeline and FACTS-checked |
 | Pull | `Collect`, `Backfill` | hub → spoke | on-demand reads and historical ranges |
 | Pull | `Subscribe`, `Unsubscribe` | hub → spoke | live streams of changes |
 | Write-back | `Write` | hub → spoke | a session-bound callback into the source system |
@@ -487,7 +487,7 @@ sequenceDiagram
   H->>P: validate each record
   P->>P: stamp ingestion_time with the hub clock
   P->>P: measure clock offset per link
-  P->>D: route by type, persist, write the ingest log
+  P->>D: route by type, store, write the ingest log
   P->>C: run each published product's pipeline
   C->>D: curated records beside the raw ones
 ```
@@ -495,11 +495,12 @@ sequenceDiagram
 - `forge_hub.ingest.facts_check` verifies the spec's hash before trusting it; a spoke whose manifest or hash does not match is refused.
 - One hub-clock reading per batch (`IngestPipeline.ingest` → `stamp_receipt`).
 - Every link's clock offset is measured and exposed on `AdapterHealth.clock`, `GET /v1/ingest/stats`, the OT connection status and OpenTelemetry (`forge.clock.offset`, `forge.clock.out_of_tolerance`); a spoke that reports the time exchange is held to the class it declared (FB-089, FB-092). Enforcement is FB-093 (D-9 signed 2026-11-03: per-link tolerance classes, never silent): on the plant floor since 2026-11-15, and at the hub since 2026-11-17, where every Register, Health and Ingest request is a probe of the spoke's clock and three probes outside the class, or three with no measurement, refuse the spoke's Register and Ingest.
-- Curated records are persisted with the raw ones (FB-009).
+- Curated records go to the same store as the raw ones (FB-009).
+- In the running hub that store is memory. The app the image starts is made with no storage, so the pipeline keeps the newest 10,000 records and loses them at a restart; the database writers are built and nothing that runs constructs them (FB-374, found 2026-11-30). No route returns a record.
 
 note:
 - `HubIngestServicer` replaced the original in-memory servicer (FB-053); before that, records were queued and never routed.
-- Push persisted and FACTS-checked at Register since FB-053; pull since FB-061 and FB-071.
+- Push taken into the pipeline and FACTS-checked at Register since FB-053; pull since FB-061 and FB-071.
 
 ---
 
@@ -584,10 +585,10 @@ note:
 
 | Store | Role | State |
 |---|---|---|
-| PostgreSQL 19 | relational: `forge_core` (adapters, ingest log, permissions, audit, registries), `forge_canonical` (data products), one `mod_<name>` schema per module | in force |
-| TimescaleDB | time series: `forge_ts.contextual_records`, one column per `RecordContext` slot | in force |
-| Neo4j 5 | lineage and topology | in force |
-| Redis | cache and sessions | in force |
+| PostgreSQL 19 | relational: `forge_core` (adapters, ingest log, permissions, audit, registries), `forge_canonical` (data products), one `mod_<name>` schema per module | built and migrated; not opened by the running hub yet (FB-374) |
+| TimescaleDB | time series: `forge_ts.contextual_records`, one column per `RecordContext` slot | built and migrated; not opened by the running hub yet (FB-374) |
+| Neo4j 5 | lineage and topology | built and migrated; not opened by the running hub yet (FB-374) |
+| Redis | cache and sessions | built and migrated; not opened by the running hub yet (FB-374) |
 | RabbitMQ · MQTT | module events on a unified namespace of exchanges per site and area; the embedded MQTT 3.1.1 broker | in force |
 | an S3 object store (RustFS as shipped) · Kafka | documents, archives and audit exports; the enterprise bus when volume requires it | in the compose stack, nothing stores an object yet; Kafka planned |
 
@@ -1009,7 +1010,7 @@ note:
 
 **Nav**: [← F4](#f4--governance-fxts) · [⇤ TOC](#table-of-contents) · [⇅ Landing fork](#landing-fork) · [F6 →](#f6--modules-the-sdk-and-forge-display)
 
-forge-ot is the most mature module: the one that talks to PLCs and OPC UA servers. Its module id is `forge-ot` everywhere since 2026-11-18 (it had carried three different ids). This section covers the tag engine, ISA-18.2 alarming, the control-write defense chain, the MES changeover, the scripting SDK, the Ignition bridge, the one-clock principle, and the three-layer process control framework the owner decided on 2026-11-13 (D-11). A subscribed value travels from the OPC UA library through one ordered delivery per subscription (`opcua_client/delivery.py`): the callback gets each value once, in the order it arrived, or the value is counted as dropped with its cause on the connection's health. That promise is checked on the real code over every sequence in a bound (`.claude/skills/verify-ot-subscription-delivery`) and on the library's own server (FB-329). The alarm engine holds one alarm for a condition and takes every state decision from the alarm state machine: it turns readings of the condition into the machine's events and decides no state itself. Both are checked on the real code, the machine over every configuration and the engine against the machine over every sequence in a bound (`.claude/skills/verify-ot-alarm-state-machine`, FB-335). A shelve is the engine's own record and not the machine's: an end on two clocks, the wall clock people are shown and a steady clock for the duration asked, and it is over when either is reached. Every operation that changes an alarm takes its turn (`_turn`), which first ends each shelve whose time is up through the machine's UNSHELVE; and the engine sets its own wake-up for the earliest end on the loop the operation ran on, so nothing has to be started for a shelve to end (FB-330). Nothing in forge-ot's runtime constructs the alarm engine yet (FB-368).
+forge-ot is the most mature module: the one that talks to PLCs and OPC UA servers. Its module id is `forge-ot` everywhere since 2026-11-18 (it had carried three different ids). This section covers the tag engine, ISA-18.2 alarming, the control-write defense chain, the MES changeover, the scripting SDK, the Ignition bridge, the one-clock principle, and the three-layer process control framework the owner decided on 2026-11-13 (D-11). A subscribed value travels from the OPC UA library through one ordered delivery per subscription (`opcua_client/delivery.py`): the callback gets each value once, in the order it arrived, or the value is counted as dropped with its cause on the connection's health. That promise is checked on the real code over every sequence in a bound (`.claude/skills/verify-ot-subscription-delivery`) and on the library's own server (FB-329). The alarm engine holds one alarm for a condition and takes every state decision from the alarm state machine: it turns readings of the condition into the machine's events and decides no state itself. Both are checked on the real code, the machine over every configuration and the engine against the machine over every sequence in a bound (`.claude/skills/verify-ot-alarm-state-machine`, FB-335). A shelve is the engine's own record and not the machine's: an end on two clocks, the wall clock people are shown and a steady clock for the duration asked, and it is over when either is reached. Every operation that changes an alarm takes its turn (`_turn`), which first ends each shelve whose time is up through the machine's UNSHELVE; and the engine sets its own wake-up for the earliest end on the loop the operation ran on, so nothing has to be started for a shelve to end (FB-330). Nothing in forge-ot's runtime constructs the alarm engine yet (FB-115).
 
 note:
 - Source: `docs/VISION.md` P-4 and P-6, `docs/WHERE-WE-ARE.md` §3.5, `README.md` "OT Module", `forge-modules/forge-ot/src/python/forge_ot`, `docs/PRINCIPLES.md` §2 (one clock), `docs/decisions/process-control-framework.md` (D-11).
@@ -1557,7 +1558,7 @@ flowchart LR
   DP --> SV["Serving<br/>/curation API, decision support, training sets"]
 ```
 
-- One curation engine builds each data product's pipeline from its `CurationSpec` (migration 010) and runs it on ingest for the published products the adapter feeds; curated records are persisted with the raw ones (FB-009).
+- One curation engine builds each data product's pipeline from its `CurationSpec` (migration 010) and runs it on ingest for the published products the adapter feeds; curated records go to the same store as the raw ones (FB-009), which in the running hub is memory (FB-374).
 - `forge_hub.curation`: `pipeline.py` (multi-stage normalization and enrichment), `normalization.py` (field normalization, unit conversion), `aggregation.py` (time windows), `quality.py` (scoring and validation), `lineage.py` (provenance).
 - The curation service is mounted at `/curation`; data products live in `forge_canonical.data_products`.
 
@@ -2240,6 +2241,7 @@ note:
 
 note:
 - **The order was set by the owner on 2026-11-20** (D-16): forge-display before every other module. M3 and M4 were the other way round before.
+- **The owner reset it on 2026-11-30 (A-23): the line comes first.** Working product before hardening: one metric end to end, OEE for one machine, from the signals of a simulated controller to a forge-display screen. A trace of the running system that day showed that the parts on that path each pass their own tests and had never been joined. The line connects them in nine steps: a simulated machine; forge-ot's values reaching the hub; the hub storing them and giving them back; the first part of the Go module SDK; the view service; forge-display with one screen, the first that can be looked at; context on arrival; OEE as a data product on that screen; and one management view. One check in CI follows the values as far as the line reaches. While it is built, a finding is written to the backlog and fixed only when it blocks the line or when a mistake could reach a controller or leak a secret. `docs/ROADMAP.md` §4 has the steps and their items.
 
 ---
 
@@ -2491,7 +2493,7 @@ What is running on a site hub, how to tell it is healthy, and the command line.
 |---|---|
 | **forge-hub** | the hub itself: the REST API, the gRPC endpoint modules connect to, the plant-floor module, governance, the CLI |
 | **PostgreSQL** | the hub's own tables, the data product catalogue, one schema per module |
-| **TimescaleDB** | time series: every contextual record |
+| **TimescaleDB** | time series: every contextual record (built; the running hub keeps records in memory until step 3 of the line, FB-374) |
 | **Neo4j** | lineage and topology |
 | **Redis** | cache and sessions |
 | **RabbitMQ** and the embedded **MQTT** broker | module events and plant-floor messaging |
@@ -2642,7 +2644,7 @@ stateDiagram-v2
 - Every alarm event is journaled; active alarms and history are available to screens and to other systems: an alarm can publish to the plant message bus, and a maintenance alarm can **open a CMMS work order automatically**.
 - An alarm that is shelved, suppressed or out of service stays one alarm and stays put away while its condition clears and returns; it comes back in the state its condition is in when it is taken back. An event is journaled when an alarm changes, not for every repeated reading.
 - A shelve is for a limited time. The operator gives a whole number of minutes, from one up to the site's limit (eight hours unless the site sets another), and a request outside that is refused with the reason. At the end the alarm returns by itself, in the state its condition is in then, and the journal names the module as the one that ended it. The end is shown with the alarm. A shelve never lasts past the time shown or past the duration asked, even when the server's clock is corrected in between.
-- Alarming is built and checked as a part of forge-ot, and no running forge-ot evaluates an alarm yet: nothing that runs constructs the alarm engine (BACKLOG FB-368). Alarms and their history are kept in memory and are lost at a restart (FB-370).
+- Alarming is built and checked as a part of forge-ot, and no running forge-ot evaluates an alarm yet: nothing that runs constructs the alarm engine (BACKLOG FB-115). Alarms and their history are kept in memory and are lost at a restart (FB-370).
 - How alarms look (colours, sounds, priority) is the screen layer's job from a declared contract, the same on every screen.
 
 note:

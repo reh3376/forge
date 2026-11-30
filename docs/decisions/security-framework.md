@@ -180,6 +180,8 @@ The proof scripts are in the session's scratch folder; each becomes a test of th
 
 *Amended 2026-11-25 by the owner (D-23 Q-9): step 1 is built as two pull requests, 1a (the issuer library, the certificate profile, the anchor and allow-list forms, the `test` stage, the verifiers) and 1b (the manager service, the identity log, signed enrolment, the genesis ceremony); every other step stays one.*
 
+*Amended 2026-11-30 by the owner (A-23, the line, `docs/ROADMAP.md` §4): steps 1b to 7 wait until the line runs; step 1b waits on the hardware keys as before. Nothing in the framework changes. What is built for the line names the permission it needs and asks at a check point handed to it, and a check point that is not wired is shown as such (the owner, 2026-11-23), so the decision point of step 2 takes each over without rework.*
+
 0. **Now, before the framework:** FB-291 and FB-292, small fixes to today's live defects.
 1. **The anchor, the certificate authority and identities**: the development anchor and genesis ceremony, forge-creds' first form, the identity store and enrolment (two-person rules, attestation), as forge-core's first manager function (§12 Q-9 decides where it runs).
 2. **The decision point, machine identity and distribution together**: the handler wrapper on every route, method and command; mutual TLS with certificate-bound ids; signed, versioned distributions to hubs; the flag, API keys and anonymous administrator removed.
