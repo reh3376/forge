@@ -1,0 +1,9 @@
+# Build context for deploy/docker/Dockerfile.sample-site: only what it copies (FB-372). BuildKit
+# reads this file in place of the root .dockerignore for that Dockerfile.
+*
+!pyproject.toml
+!uv.lock
+!deploy/
+deploy/*
+!deploy/sample-site/
+deploy/sample-site/**/__pycache__/

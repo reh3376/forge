@@ -1,0 +1,8 @@
+[
+  {"tag_type": "standard", "path": "SMP/sample01/Packaging/Filler01/StateCurrent", "data_type": "Int32", "opcua_node_id": "ns=2;s=Filler01.Status.StateCurrent", "connection_name": "PACK01", "description": "PackML state code of the machine"},
+  {"tag_type": "standard", "path": "SMP/sample01/Packaging/Filler01/UnitModeCurrent", "data_type": "Int32", "opcua_node_id": "ns=2;s=Filler01.Status.UnitModeCurrent", "connection_name": "PACK01", "description": "PackML unit mode code of the machine"},
+  {"tag_type": "standard", "path": "SMP/sample01/Packaging/Filler01/ProdProcessedCount", "data_type": "Int32", "opcua_node_id": "ns=2;s=Filler01.Admin.ProdProcessedCount", "connection_name": "PACK01", "description": "Parts made since the counter began"},
+  {"tag_type": "standard", "path": "SMP/sample01/Packaging/Filler01/ProdDefectiveCount", "data_type": "Int32", "opcua_node_id": "ns=2;s=Filler01.Admin.ProdDefectiveCount", "connection_name": "PACK01", "description": "Parts rejected since the counter began"},
+  {"tag_type": "standard", "path": "SMP/sample01/Packaging/Filler01/MachDesignSpeed", "data_type": "Float", "opcua_node_id": "ns=2;s=Filler01.Admin.MachDesignSpeed", "connection_name": "PACK01", "engineering_units": "parts/min", "description": "Rated speed of the machine"},
+  {"tag_type": "standard", "path": "SMP/sample01/Packaging/Filler01/PlannedProduction", "data_type": "Boolean", "opcua_node_id": "ns=2;s=Filler01.PlannedProduction", "connection_name": "PACK01", "description": "Production is planned on the machine now"}
+]
