@@ -24,7 +24,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable
+    from collections.abc import AsyncIterator, Iterable, Sequence
 
 import grpc
 import grpc.aio
@@ -60,11 +60,19 @@ class GrpcChannel(TransportChannel):
     to/from proto messages at the boundary via proto_bridge.
     """
 
-    def __init__(self, target: str, *, tls: ChannelTls | None = None) -> None:
+    def __init__(
+        self,
+        target: str,
+        *,
+        tls: ChannelTls | None = None,
+        options: Sequence[tuple[str, Any]] | None = None,
+    ) -> None:
         """Args: target — gRPC server address (e.g. 'localhost:50051');
-        tls — client TLS material (plaintext when None)."""
+        tls — client TLS material (plaintext when None);
+        options — gRPC channel arguments, such as how long it waits before it dials again."""
         self._target = target
         self._tls = tls
+        self._options = list(options or ())
         self._channel: grpc.aio.Channel | None = None
         self._stub: service_grpc.AdapterServiceStub | None = None
         self._closed = False
@@ -77,9 +85,11 @@ class GrpcChannel(TransportChannel):
     async def connect(self) -> None:
         """Open the gRPC channel and create the compiled stub."""
         if self._tls is not None:
-            self._channel = grpc.aio.secure_channel(self._target, self._tls.credentials())
+            self._channel = grpc.aio.secure_channel(
+                self._target, self._tls.credentials(), options=self._options
+            )
         else:
-            self._channel = grpc.aio.insecure_channel(self._target)
+            self._channel = grpc.aio.insecure_channel(self._target, options=self._options)
         self._stub = service_grpc.AdapterServiceStub(self._channel)
         self._closed = False
         logger.info(

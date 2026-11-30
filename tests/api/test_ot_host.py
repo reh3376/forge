@@ -100,6 +100,11 @@ def test_ot_module_is_mounted_started_and_stopped(tmp_path, monkeypatch, no_grpc
         assert "forge-ot" in {a["adapter_id"] for a in adapters}
         info = client.get("/v1/info").json()
         assert info["ot_module"]["started"] is True and info["ot_module"]["tags_loaded"] == 2
+        # with the hub's link server off the hosted module sends nothing, and says so (FB-373)
+        assert info["ot_module"]["hub_link"] == {
+            "state": "not linked",
+            "cause": "the hub gave no link address: its link server is not running",
+        }
 
         assert client.get("/api/v1/ot/changeover/cooker").json()["mes_state"] is None
         assert client.get("/api/v1/ot/namespaces").status_code == 200  # i3X browse mounted too

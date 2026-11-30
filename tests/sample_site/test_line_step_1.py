@@ -9,106 +9,20 @@ together. Two machines that do not follow the schedule must each be caught.
 
 from __future__ import annotations
 
-import asyncio
 import json
-import socket
-import threading
-import time
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import line_check
-import machine_schedule
 import pytest
 import simulated_machine
-from fastapi.testclient import TestClient
 
-from forge_hub.api.main import create_app
-from tests.sample_site.conftest import SITE
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-
-class Running:
-    """A simulated machine on a free port, on its own thread and event loop."""
-
-    def __init__(self, machine: type[simulated_machine.SimulatedMachine], **settings: Any) -> None:
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        self.endpoint = f"opc.tcp://127.0.0.1:{port}/forge/sample-site"
-        self._machine, self._settings = machine, settings
-        self._ready, self._stop = threading.Event(), threading.Event()
-        self._failure: BaseException | None = None
-        self._thread = threading.Thread(target=self._run, name="simulated-machine", daemon=True)
-
-    def _run(self) -> None:
-        async def serve() -> None:
-            schedule = machine_schedule.load(SITE / "schedule.json")
-            machine = self._machine(
-                schedule, endpoint=self.endpoint, interval=0.2, **self._settings
-            )
-            await machine.start()
-            self._ready.set()
-            publishing = asyncio.create_task(machine.run())
-            while not self._stop.is_set():
-                await asyncio.sleep(0.05)
-            await machine.stop()
-            await publishing
-
-        try:
-            asyncio.run(serve())
-        except BaseException as error:  # shown to the test, not lost on the thread
-            self._failure = error
-            self._ready.set()
-
-    def __enter__(self) -> Running:
-        self._thread.start()
-        assert self._ready.wait(30), "the simulated machine did not start"
-        if self._failure is not None:
-            raise self._failure
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self._stop.set()
-        self._thread.join(30)
-
-
-@pytest.fixture
-def hosted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """The hub's app hosting forge-ot from the sample site's files, against ``endpoint``."""
-
-    def start(endpoint: str) -> TestClient:
-        config = json.loads((SITE / "ot" / "ot-control.json").read_text(encoding="utf-8"))
-        (connection,) = config["connections"]
-        connection["endpoint"] = endpoint  # the one thing that differs from the stack
-        path = tmp_path / "ot-control.json"
-        path.write_text(json.dumps(config), encoding="utf-8")
-        monkeypatch.setenv("FORGE_OT_CONTROL_CONFIG", str(path))
-        monkeypatch.setenv("FORGE_OT_TAGS_DIR", str(SITE / "ot" / "tags"))
-        monkeypatch.setenv("FORGE_GRPC_ENABLED", "false")
-        return TestClient(create_app())
-
-    return start
-
-
-def _briefly(_: float) -> None:
-    time.sleep(0.4)
-
-
-def _get(client: TestClient):
-    def get(path: str, query: dict[str, str]) -> Any:
-        answer = client.get(path, params=query)
-        answer.raise_for_status()
-        return answer.json()
-
-    return get
+from tests.sample_site.conftest import SITE, Running, briefly, over
 
 
 def test_forge_ot_holds_the_simulated_machines_signals(hosted) -> None:
     with Running(simulated_machine.SimulatedMachine) as machine, hosted(machine.endpoint) as hub:
-        said = line_check.stage_1(_get(hub), wait=30)
+        said = line_check.stage_1(over(hub), wait=30)
         assert said.startswith("stage 1 holds: forge-ot has Filler01's six signals")
 
         status = hub.get("/api/v1/ot/control/status").json()["connections"]
@@ -154,14 +68,14 @@ def test_a_machine_that_does_not_follow_the_schedule_is_caught(
 ) -> None:
     with Running(machine, **settings) as running, hosted(running.endpoint) as hub:
         with pytest.raises(line_check.LineBroken, match=said) as caught:
-            line_check.stage_1(_get(hub), wait=2.5, sleep=_briefly)
+            line_check.stage_1(over(hub), wait=2.5, sleep=briefly)
         assert "forge-ot does not hold the simulated machine's signals" in str(caught.value)
 
 
 def test_with_no_machine_the_check_says_what_is_missing(hosted) -> None:
     with hosted("opc.tcp://127.0.0.1:9/forge/sample-site") as hub:  # nothing listens there
         with pytest.raises(line_check.LineBroken, match="quality") as caught:
-            line_check.stage_1(_get(hub), wait=2, sleep=_briefly)
+            line_check.stage_1(over(hub), wait=2, sleep=briefly)
         assert "StateCurrent" in str(caught.value)
 
 
