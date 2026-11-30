@@ -160,6 +160,15 @@ class TestActions:
         assert result["success"] is True
 
     @pytest.mark.asyncio
+    async def test_a_shelve_with_no_end_is_refused_with_the_cause(
+        self, engine: AlarmEngine, api: AlarmApiHandler
+    ):
+        alarm_id = await engine.trigger_alarm(name="TEST", tag_path="t", priority="HIGH")
+        result = await api.shelve(alarm_id, duration_minutes=0, reason="maint")
+        assert result["success"] is False
+        assert result["error"] == "a shelve lasts from 1 to 480 minutes here; 0 was asked"
+        assert (await engine.get_active_alarms())[0]["shelved"] is False
+
     async def test_unshelve(self, engine: AlarmEngine, api: AlarmApiHandler):
         alarm_id = await engine.trigger_alarm(name="A1", tag_path="t", priority="HIGH")
         await engine.shelve_alarm(alarm_id)
