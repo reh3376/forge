@@ -334,6 +334,27 @@ class TestTagChangeDispatch:
 # ---------------------------------------------------------------------------
 
 
+class TestTheHandOverToTheLink:
+    """Every record the module builds goes to one taker, the module link's offer (FB-373)."""
+
+    @pytest.mark.asyncio
+    async def test_a_record_built_on_a_tag_change_is_handed_over(self, adapter, mock_registry):
+        taken: list = []
+        adapter.send_records_to(taken.append)
+        tag = _make_tag()
+        await adapter._on_tag_change(tag.path, 78.4, QualityCode.GOOD)
+        assert len(taken) == 1  # the record the registry's value makes, as a subscriber gets it
+        assert taken[0].source.tag_path == tag.path and taken[0].value.raw == 78.4
+
+    @pytest.mark.asyncio
+    async def test_with_no_taker_nothing_is_handed_over(self, adapter, mock_registry):
+        taken: list = []
+        adapter.send_records_to(taken.append)
+        adapter.send_records_to(None)
+        await adapter._on_tag_change(_make_tag().path, 78.4, QualityCode.GOOD)
+        assert taken == []
+
+
 class TestHubConnectivity:
     def test_default_hub_connected(self, adapter):
         assert adapter._hub_connected is True

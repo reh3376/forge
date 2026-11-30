@@ -16,10 +16,14 @@ control and i3X routers under ``/api/v1/ot``.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from forge_core.link.grpc_channel import GrpcChannel
+from forge_core.link.module_link import ModuleLink, channel_options
 from forge_ot.adapter import OTModuleAdapter
 from forge_ot.control.api import ScopeCheck, create_control_router
 from forge_ot.control.runtime import ControlDependencies
@@ -68,12 +72,23 @@ class OTModuleHost:
         )
         self.tags_loaded = 0
         self.started = False
+        # The module's link to its hub (FB-373): made at start, when the hub gives its address.
+        self.link: ModuleLink | None = None
+        self._link_channel: GrpcChannel | None = None
+        self._link_task: asyncio.Task[None] | None = None
+        self._not_linked = "the module has not started"
 
     @property
     def control_runtime(self) -> ControlRuntime | None:
         return self.adapter.control_runtime
 
-    async def start(self) -> None:
+    async def start(self, *, hub_target: str | None = None, hub_link_tls: bool = False) -> None:
+        """Start the module. The hub gives its link address, and says whether that link is TLS.
+
+        With an address the module registers over the link and every record it builds goes
+        up through it (A-1, D-12 M-1). With none it runs and sends nothing, and says so. The
+        module being unable to link never stops it, or its hub, from starting.
+        """
         if self.tags_dir is not None:
             from forge_ot.tag_engine.persistence import load_tags_from_directory
 
@@ -85,11 +100,64 @@ class OTModuleHost:
         await self.adapter.start()
         self.started = True
         logger.info("OT module started from %s", self.config_path)
+        if not hub_target:
+            self._not_linked = "the hub gave no link address: its link server is not running"
+        elif hub_link_tls:
+            # The hub's own settings for calling modules back (FORGE_SPOKE_TLS_*) are not this
+            # link's, and the hosted module has no certificate of its own until machine
+            # identity is built (D-21 step 2, FB-385). It says so; it does not guess.
+            self._not_linked = (
+                "the hub's link server uses TLS and the hosted module has no certificate "
+                "for it: machine identity is not built (D-21, FB-385)"
+            )
+        else:
+            try:
+                await self._link_to(hub_target)
+            except Exception as error:
+                await self._unlink()
+                self._not_linked = f"the link could not be made: {type(error).__name__}: {error}"
+        if self.link is None:
+            logger.warning("OT module is not linked to its hub: %s", self._not_linked)
+
+    async def _link_to(self, hub_target: str) -> None:
+        self._link_channel = GrpcChannel(hub_target, options=channel_options())
+        await self._link_channel.connect()
+        self.link = ModuleLink(self.adapter.manifest, self._link_channel)
+        self.adapter.send_records_to(self.link.offer)
+        self._link_task = asyncio.create_task(self.link.run(), name="forge-ot-hub-link")
+        self._link_task.add_done_callback(self._link_ended)
+        logger.info("OT module links to its hub at %s", hub_target)
+
+    async def _unlink(self) -> None:
+        """End the link's task and channel. What the link still held stays on its status."""
+        self.adapter.send_records_to(None)
+        if self._link_task is not None:
+            self._link_task.cancel()
+            await asyncio.gather(self._link_task, return_exceptions=True)
+            self._link_task = None
+        if self._link_channel is not None:
+            with contextlib.suppress(Exception):
+                await self._link_channel.close()
+            self._link_channel = None
+
+    def _link_ended(self, task: asyncio.Task[None]) -> None:
+        """The link's one task must not end in silence: its end is on the status."""
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            self._not_linked = f"the link stopped: {type(error).__name__}: {error}"
+            logger.error("OT module: %s", self._not_linked, exc_info=error)
 
     async def stop(self) -> None:
         if not self.started:
             return
+        # The module stops building records first, so every record it built has been offered
+        # to the link. Then the link lets what waits go up for a moment and says goodbye.
         await self.adapter.stop()
+        if self.link is not None:
+            await self.link.close()
+        await self._unlink()
         self.started = False
         logger.info("OT module stopped")
 
@@ -122,4 +190,14 @@ class OTModuleHost:
             "tags_loaded": self.tags_loaded,
             "adapter_state": self.adapter.state.value,
             "control": runtime.status() if runtime is not None else None,
+            "hub_link": self._link_status(),
         }
+
+    def _link_status(self) -> dict[str, Any]:
+        """The link to the hub as it stands; a module that is not linked says why."""
+        if self.link is None:
+            return {"state": "not linked", "cause": self._not_linked}
+        status = self.link.status()
+        if self._link_task is not None and self._link_task.done() and status["state"] != "closed":
+            status.update(state="stopped", cause=self._not_linked)
+        return status
