@@ -30,7 +30,7 @@ description: "Check a change to the forge-ot alarm state machine (ISA-18.2 state
 
 The code moved to `forge-modules/forge-ot/` on 2026-11-23 (BACKLOG FB-201, from `src/forge/modules/ot`); the covered files changed only in their import lines, and the check passed unchanged.
 
-**Sync commit:** this change (2026-11-29, FB-330, which added the end of a shelve; the commit is named here after its pull request merges). The sync commit before it was `30bb923b` (FB-335, PR 213, which added the engine). The machine's own three files had not changed since the sync commit before it, `7b2ebff9` (2026-11-23). See what changed since:
+**Sync commit:** `6955c1df` (2026-11-29, FB-330, PR 214, which added the end of a shelve). The sync commit before it was `30bb923b` (FB-335, PR 213, which added the engine). The machine's own three files had not changed since the sync commit before it, `7b2ebff9` (2026-11-23). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-modules/forge-ot/src/python/forge_ot/alarming/state_machine.py forge-modules/forge-ot/src/python/forge_ot/alarming/models.py forge-modules/forge-ot/src/python/forge_ot/alarming/engine.py forge-core/src/python/forge_core/models/alarm.py
@@ -85,7 +85,7 @@ Nothing is sampled and nothing is bounded, so a pass covers this machine as writ
 
 **Bounds:** one alarm of one type (a high limit); every shelve an hour, time in halves of it; sequences of the lengths in the table. The rule is per condition and conditions share only the journal, the flood count and the one wake-up, which is why one stands for many; two shelves with different ends are by example only.
 
-**Not covered:** how a value becomes a sample (thresholds, deadbands, quality). That the lengths above reach every situation is measured for the first run and not held by a test (BACKLOG FB-366). A correction of the wall clock forward while nothing else happens is seen at the next wake-up, at most `SHELVE_RECHECK_SECONDS` (30) later; that interval is by example only. A restart loses every shelve (FB-370), and nothing that runs constructs the engine (FB-368). Flood suppression drops an alarm with only a log line (FB-364); the engine has no way to undo a suppression (FB-365); no operation asks for a permission (FB-369); the API.
+**Not covered:** how a value becomes a sample (thresholds, deadbands, quality). That the lengths above reach every situation is measured for the first run and not held by a test (BACKLOG FB-366). A correction of the wall clock forward while nothing else happens is seen at the next wake-up, at most `SHELVE_RECHECK_SECONDS` (30) later; that interval is by example only. A restart loses every shelve (FB-370), and nothing that runs constructs the engine (FB-115). Flood suppression drops an alarm with only a log line (FB-364); the engine has no way to undo a suppression (FB-365); no operation asks for a permission (FB-369); the API.
 
 ## Reading a failure
 
