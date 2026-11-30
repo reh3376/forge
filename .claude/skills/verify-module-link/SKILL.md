@@ -28,7 +28,7 @@ description: "Check a change to a module's link to its hub, and its store and fo
 | `forge-hub/src/python/forge_hub/api/main.py` | the hub hands the hosted module its own link address once its link server runs, and says whether that link is TLS |
 | `deploy/sample-site/line_check.py` | stage 2: the two ends of the link compared within one session, and arrivals held to the machine's schedule |
 
-**Sync commit:** this change (2026-11-30, FB-373; the commit is named here after its pull request merges). See what changed since:
+**Sync commit:** `b66eefc5` (2026-11-30, FB-373, PR 219). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/link/ forge-modules/forge-ot/src/python/forge_ot/host.py forge-modules/forge-ot/src/python/forge_ot/adapter.py forge-hub/src/python/forge_hub/api/main.py deploy/sample-site/line_check.py

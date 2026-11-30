@@ -4,11 +4,13 @@ The simulated machine's OPC UA server runs in a thread of its own. The hub's own
 forge-ot from the sample site's files, with only the controller's address changed, and the
 line's check reads forge-ot through the hub's HTTP surface. It is the path CI's real-stack job
 takes, without the containers: before this no test ran a server, forge-ot's host and a value
-together. Two machines that do not follow the schedule must each be caught.
+together. Two machines that do not follow the schedule must each be caught, and so must a
+controller forge-ot does not trust or has not yet judged (PR 219).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,6 +18,7 @@ from typing import Any
 import line_check
 import pytest
 import simulated_machine
+from asyncua import Client, ua
 
 from tests.sample_site.conftest import SITE, Running, briefly, over
 
@@ -23,13 +26,76 @@ from tests.sample_site.conftest import SITE, Running, briefly, over
 def test_forge_ot_holds_the_simulated_machines_signals(hosted) -> None:
     with Running(simulated_machine.SimulatedMachine) as machine, hosted(machine.endpoint) as hub:
         said = line_check.stage_1(over(hub), wait=30)
-        assert said.startswith("stage 1 holds: forge-ot has Filler01's six signals")
+        assert said.startswith(
+            "stage 1 holds: forge-ot trusts Filler01's clock and has its six signals"
+        )
 
         status = hub.get("/api/v1/ot/control/status").json()["connections"]
         assert (status["total"], status["connected"], status["clock_refused"]) == (1, 1, [])
         link = status["connections"]["PACK01"]
         assert (link["connection_state"], link["subscribed_tags"]) == ("CONNECTED", 6)
         assert hub.get("/v1/info").json()["ot_module"]["tags_loaded"] == 6
+        # the check waited for forge-ot's verdict on the controller's clock, not only for values
+        assert link["probes"] >= 3
+        assert link["clock_gate"]["state"] == "OK"
+
+
+def test_a_read_of_the_machines_clock_gives_the_time_of_the_read() -> None:
+    """A controller answers with its clock as it stands (PR 219).
+
+    The library refreshes its clock node once a second, so a read came back up to a second
+    old. forge-ot measured that as the controller's clock being behind and, three probes
+    later, delivered nothing from it; no test ran that long. Read over more than a second,
+    every answer lies between the moment it was asked for and the moment it arrived.
+    """
+    slack = timedelta(milliseconds=5)  # inside the 10 ms the sample site's class allows
+
+    async def reads(endpoint: str) -> list[tuple[datetime, datetime, datetime]]:
+        found = []
+        async with Client(endpoint) as client:
+            node = client.get_node(ua.NodeId(ua.ObjectIds.Server_ServerStatus_CurrentTime))
+            for _ in range(8):
+                asked = datetime.now(UTC)
+                read = await node.read_value()
+                read = read if read.tzinfo is not None else read.replace(tzinfo=UTC)
+                found.append((asked, read, datetime.now(UTC)))
+                await asyncio.sleep(0.15)
+        return found
+
+    with Running(simulated_machine.SimulatedMachine) as machine:
+        for asked, read, arrived in asyncio.run(reads(machine.endpoint)):
+            assert asked - slack <= read <= arrived + slack, (
+                f"the machine's clock read {(asked - read).total_seconds():.3f} s old"
+            )
+
+
+def _controllers(*, refused: bool = False, **link: Any) -> Any:
+    one = {"connected": True, "connection_state": "CONNECTED", "probes": 3} | link
+    one["clock_gate"] = {"cause": "clock device:PACK01 is -0.279583 s from Forge's clock"}
+    status = {"connections": {"PACK01": one}, "clock_refused": ["PACK01"] if refused else []}
+    return lambda _route, _query: {"connections": status}
+
+
+@pytest.mark.parametrize(
+    ("get", "said"),
+    [
+        (_controllers(), []),
+        (lambda _route, _query: {"connections": {"connections": {}}}, ["no connection"]),
+        (_controllers(refused=True), ["refuses PACK01 for its clock", "-0.279583 s"]),
+        (
+            _controllers(connected=False, connection_state="RECONNECTING"),
+            ["not connected to PACK01: RECONNECTING"],
+        ),
+        (_controllers(probes=2), ["read PACK01's clock 2 time(s)", "judged after 3"]),
+    ],
+    ids=["trusted", "no connection", "refused for its clock", "not connected", "not yet judged"],
+)
+def test_stage_1_reads_forge_ots_own_word_on_its_controllers(get: Any, said: list[str]) -> None:
+    """Values alone prove nothing: forge-ot's tags keep the last values of a controller it
+    refuses. In CI stage 1 held and, seconds later, stage 2 found that nothing arrived."""
+    found = line_check.controller_differences(get, 3)
+    assert len(found) == (1 if said else 0)
+    assert all(part in found[0] for part in said)
 
 
 class CountsAHundredTooMany(simulated_machine.SimulatedMachine):

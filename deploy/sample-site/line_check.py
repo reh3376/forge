@@ -5,7 +5,8 @@ step at a time. Each step adds a stage here, and CI's real-stack job runs every 
 change. A stage compares what Forge holds with what the machine's schedule says the value was,
 so the right answer comes from the schedule and from neither Forge nor this check's author.
 
-Stage 1 (FB-372): forge-ot holds the simulated machine's signals, each equal to the
+Stage 1 (FB-372): forge-ot is connected to the simulated machine and trusts its clock,
+judged at least three times; and it holds the machine's signals, each equal to the
 schedule's value at the time it is stamped with, and each current.
 
 Stage 2 (FB-373): forge-ot's records reach the hub over the module's link. On the session
@@ -128,11 +129,38 @@ def differences(
     return found
 
 
+def controller_differences(get: Get, probes: int) -> list[str]:
+    """What stands between forge-ot and its controllers, in forge-ot's own words.
+
+    forge-ot holds a controller's clock to its tolerance class and delivers nothing from one
+    it refuses, while its tags still show the last values. So the values alone prove nothing:
+    the link to the controller must be up and its clock judged, ``probes`` times at least.
+    """
+    status = get("/api/v1/ot/control/status", {}).get("connections") or {}
+    links = status.get("connections") or {}
+    if not links:
+        return ["forge-ot has no connection to a controller"]
+    found = []
+    for name, link in links.items():
+        gate = link.get("clock_gate") or {}
+        if name in (status.get("clock_refused") or []):
+            found.append(f"forge-ot refuses {name} for its clock: {gate.get('cause')}")
+        elif not link.get("connected"):
+            found.append(f"forge-ot is not connected to {name}: {link.get('connection_state')}")
+        elif int(link.get("probes") or 0) < probes:
+            found.append(
+                f"forge-ot has read {name}'s clock {link.get('probes') or 0} time(s); "
+                f"it is judged after {probes}"
+            )
+    return found
+
+
 def stage_1(
     get: Get,
     *,
     site: Path = SITE,
     wait: float = 90.0,
+    probes: int = 3,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Callable[[float], None] = time.sleep,
 ) -> str:
@@ -144,7 +172,7 @@ def stage_1(
     while True:
         try:
             rows = get("/api/v1/ot/objects/values", {"paths": ",".join(tags)})
-            found = differences(rows, tags, schedule, clock())
+            found = controller_differences(get, probes) + differences(rows, tags, schedule, clock())
         except (OSError, ValueError, KeyError, TypeError) as error:
             found = [f"the hub did not answer: {type(error).__name__}: {error}"]
         if not found:
@@ -156,10 +184,11 @@ def stage_1(
             )
         sleep(2.0)
     held = {tags[row["path"]]: row["value"] for row in rows if row["path"] in tags}
+    state, mode = machine_schedule.STATES[held["state"]], machine_schedule.MODES[held["mode"]]
     return (
-        f"stage 1 holds: forge-ot has {schedule.machine}'s six signals, each as the schedule gives "
-        f"it: {machine_schedule.STATES[held['state']]}, {machine_schedule.MODES[held['mode']]}, "
-        f"{held['total']} made, {held['rejects']} rejected"
+        f"stage 1 holds: forge-ot trusts {schedule.machine}'s clock and has its six signals, each "
+        f"as the schedule gives it: {state}, {mode}, {held['total']} made, "
+        f"{held['rejects']} rejected"
     )
 
 

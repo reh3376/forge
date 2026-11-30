@@ -77,6 +77,7 @@ class SimulatedMachine:
         server.set_endpoint(self.endpoint)
         server.set_server_name("Forge sample site: simulated machine")
         server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
+        self._serve_the_clock()
         index = await server.register_namespace(NAMESPACE)
         if index != NAMESPACE_INDEX:
             raise RuntimeError(
@@ -96,6 +97,27 @@ class SimulatedMachine:
         await self._publish(signals, at)
         await server.start()
         logger.info("%s is published at %s", self.schedule.machine, self.endpoint)
+
+    def _serve_the_clock(self) -> None:
+        """A read of the machine's clock gives the time at the moment of the read.
+
+        A controller answers ``ServerStatus.CurrentTime`` with its clock as it stands. The
+        library refreshes that node once a second, so a read came back up to a second old,
+        and forge-ot, which holds a controller's clock to its tolerance class, refused the
+        machine after three probes and delivered nothing (PR 219). The clock served is the
+        clock the machine's values follow.
+        """
+        node = ua.NodeId(ua.ObjectIds.Server_ServerStatus_CurrentTime)
+
+        def now(_node: ua.NodeId, _attribute: ua.AttributeIds) -> ua.DataValue:
+            at = self._clock()
+            return ua.DataValue(
+                ua.Variant(at, ua.VariantType.DateTime), SourceTimestamp=at, ServerTimestamp=at
+            )
+
+        self._server.set_attribute_value_callback(node, now)
+        # the library's once-a-second write would put its own stale value back
+        self._server.set_attribute_value_setter(node, lambda *_: None)
 
     @staticmethod
     def _value(value: object, kind: ua.VariantType) -> object:
