@@ -8,7 +8,7 @@ title: Forge Platform Tutorial
 
 Onboarding tutorial · two tracks from one landing fork · software-dev / contributor onboarding and an end-user overview of the framework.
 
-`Last verified: 2026-11-29` against the repository `reh3376/forge` at the merge of PR 212 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
+`Last verified: 2026-11-29` against the repository `reh3376/forge` at the merge of PR 213 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
 
 **Companions**: [`README.md`](https://github.com/reh3376/forge/blob/main/README.md) · [`docs/VISION.md`](https://github.com/reh3376/forge/blob/main/docs/VISION.md) · [`docs/WHERE-WE-ARE-GOING.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE-GOING.md) · [`docs/WHERE-WE-ARE.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE.md) · [`docs/ROADMAP.md`](https://github.com/reh3376/forge/blob/main/docs/ROADMAP.md) · [`docs/PRINCIPLES.md`](https://github.com/reh3376/forge/blob/main/docs/PRINCIPLES.md) · [`BACKLOG.md`](https://github.com/reh3376/forge/blob/main/BACKLOG.md)
 
@@ -286,7 +286,7 @@ From `docs/WHERE-WE-ARE.md`, the snapshot on 2026-11-27 at PR 201:
 | Python: forge-core (`forge-core/src/python/forge_core`) | 116 files, ~26,600 lines |
 | Python: forge-hub (`forge-hub/src/python/forge_hub`) | 90 files, ~17,300 lines |
 | Python: the modules (nine packages under `forge-modules`) | 144 files, ~31,400 lines |
-| Python tests | 314 files, 6,967 collected, full suite green on the locked dependency set |
+| Python tests | 314 files, 6,999 collected, full suite green on the locked dependency set |
 | Go (`forge-core/src/go/`) | 32 files, ~10,500 lines; `gofmt`, `go vet`, `go test` gate CI |
 | Interim MES bridge (`forge-modules/forge-mes/bridge`) | ~249,000 lines of TypeScript in the backend and ~87,000 in the frontend |
 | `AdapterService` RPCs | 12 |
@@ -1009,7 +1009,7 @@ note:
 
 **Nav**: [← F4](#f4--governance-fxts) · [⇤ TOC](#table-of-contents) · [⇅ Landing fork](#landing-fork) · [F6 →](#f6--modules-the-sdk-and-forge-display)
 
-forge-ot is the most mature module: the one that talks to PLCs and OPC UA servers. Its module id is `forge-ot` everywhere since 2026-11-18 (it had carried three different ids). This section covers the tag engine, ISA-18.2 alarming, the control-write defense chain, the MES changeover, the scripting SDK, the Ignition bridge, the one-clock principle, and the three-layer process control framework the owner decided on 2026-11-13 (D-11). A subscribed value travels from the OPC UA library through one ordered delivery per subscription (`opcua_client/delivery.py`): the callback gets each value once, in the order it arrived, or the value is counted as dropped with its cause on the connection's health. That promise is checked on the real code over every sequence in a bound (`.claude/skills/verify-ot-subscription-delivery`) and on the library's own server (FB-329). The alarm engine holds one alarm for a condition and takes every state decision from the alarm state machine: it turns readings of the condition into the machine's events and decides no state itself. Both are checked on the real code, the machine over every configuration and the engine against the machine over every sequence in a bound (`.claude/skills/verify-ot-alarm-state-machine`, FB-335).
+forge-ot is the most mature module: the one that talks to PLCs and OPC UA servers. Its module id is `forge-ot` everywhere since 2026-11-18 (it had carried three different ids). This section covers the tag engine, ISA-18.2 alarming, the control-write defense chain, the MES changeover, the scripting SDK, the Ignition bridge, the one-clock principle, and the three-layer process control framework the owner decided on 2026-11-13 (D-11). A subscribed value travels from the OPC UA library through one ordered delivery per subscription (`opcua_client/delivery.py`): the callback gets each value once, in the order it arrived, or the value is counted as dropped with its cause on the connection's health. That promise is checked on the real code over every sequence in a bound (`.claude/skills/verify-ot-subscription-delivery`) and on the library's own server (FB-329). The alarm engine holds one alarm for a condition and takes every state decision from the alarm state machine: it turns readings of the condition into the machine's events and decides no state itself. Both are checked on the real code, the machine over every configuration and the engine against the machine over every sequence in a bound (`.claude/skills/verify-ot-alarm-state-machine`, FB-335). A shelve is the engine's own record and not the machine's: an end on two clocks, the wall clock people are shown and a steady clock for the duration asked, and it is over when either is reached. Every operation that changes an alarm takes its turn (`_turn`), which first ends each shelve whose time is up through the machine's UNSHELVE; and the engine sets its own wake-up for the earliest end on the loop the operation ran on, so nothing has to be started for a shelve to end (FB-330). Nothing in forge-ot's runtime constructs the alarm engine yet (FB-368).
 
 note:
 - Source: `docs/VISION.md` P-4 and P-6, `docs/WHERE-WE-ARE.md` §3.5, `README.md` "OT Module", `forge-modules/forge-ot/src/python/forge_ot`, `docs/PRINCIPLES.md` §2 (one clock), `docs/decisions/process-control-framework.md` (D-11).
@@ -2157,7 +2157,7 @@ note:
 
 ## Testing Conventions
 
-- `tests/`, `forge-core/tests` and `forge-hub/tests`: 314 files, 6,967 collected; the full suite runs in about a minute on the locked dependency set. A skipped test states its reason, in every language; a test enforces that and CI lists the reasons on every run (owner, 2026-11-18).
+- `tests/`, `forge-core/tests` and `forge-hub/tests`: 314 files, 6,999 collected; the full suite runs in about a minute on the locked dependency set. A skipped test states its reason, in every language; a test enforces that and CI lists the reasons on every run (owner, 2026-11-18).
 - Migration tests read the migration source and hold it to the models and writers; they do not need a database. Behavioural verification of a migration runs on a throwaway container and is recorded in the backlog row.
 - Governance tests assert schema–runner parity and run every spec through its runner; FVTS has golden messages.
 - The Go suite holds the Go models equal to the Python models through one shared fixture.
@@ -2634,13 +2634,15 @@ stateDiagram-v2
   Active_acknowledged --> Normal: condition clears
   Active_unacknowledged --> Cleared_unacknowledged: condition clears first
   Cleared_unacknowledged --> Normal: an operator acknowledges
-  Normal --> Shelved: an operator shelves it for a time
-  Shelved --> Normal: the shelf expires
+  Active_unacknowledged --> Shelved: an operator shelves it for a limited time
+  Shelved --> Active_unacknowledged: the time ends, or an operator ends it
 ```
 
 - Alarms follow the **ISA-18.2** standard: the states above plus "suppressed by design" and "out of service"; nine alarm types (high, high-high, low, low-low, digital, rate of change, quality, communication, custom).
 - Every alarm event is journaled; active alarms and history are available to screens and to other systems: an alarm can publish to the plant message bus, and a maintenance alarm can **open a CMMS work order automatically**.
 - An alarm that is shelved, suppressed or out of service stays one alarm and stays put away while its condition clears and returns; it comes back in the state its condition is in when it is taken back. An event is journaled when an alarm changes, not for every repeated reading.
+- A shelve is for a limited time. The operator gives a whole number of minutes, from one up to the site's limit (eight hours unless the site sets another), and a request outside that is refused with the reason. At the end the alarm returns by itself, in the state its condition is in then, and the journal names the module as the one that ended it. The end is shown with the alarm. A shelve never lasts past the time shown or past the duration asked, even when the server's clock is corrected in between.
+- Alarming is built and checked as a part of forge-ot, and no running forge-ot evaluates an alarm yet: nothing that runs constructs the alarm engine (BACKLOG FB-368). Alarms and their history are kept in memory and are lost at a restart (FB-370).
 - How alarms look (colours, sounds, priority) is the screen layer's job from a declared contract, the same on every screen.
 
 note:

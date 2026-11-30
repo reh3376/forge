@@ -333,7 +333,6 @@ def test_only_two_fields_matter() -> None:
             equipment_id="e",
             description="d",
             ack_operator="someone",
-            shelve_reason="r",
             suppress_reason="r",
         )
         odd.state, odd._state_before_admin = config

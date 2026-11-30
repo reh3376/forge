@@ -125,8 +125,6 @@ class AlarmInstance:
     # Administrative
     ack_operator: str = ""
     ack_time: datetime | None = None
-    shelved_until: datetime | None = None
-    shelve_reason: str = ""
     suppress_reason: str = ""
 
     # State before administrative action (for return)
@@ -152,6 +150,22 @@ class AlarmInstance:
             "shelved": self.state == AlarmState.SHELVED,
             "suppressed": self.state == AlarmState.SUPPRESSED,
         }
+
+
+@dataclass(frozen=True)
+class Shelve:
+    """One shelve of one alarm: why, and when it is over (FB-330).
+
+    The engine keeps it, because the time is the engine's and not the state machine's. A
+    shelve always has an end. ``until`` is the end as people are shown it, in UTC.
+    ``ends_at`` is the same end on the engine's steady clock, in seconds, which a correction
+    of the wall clock does not move. The shelve is over when either clock reaches its end,
+    so it never outlasts the time shown and never the duration asked.
+    """
+
+    reason: str
+    until: datetime
+    ends_at: float
 
 
 # ---------------------------------------------------------------------------

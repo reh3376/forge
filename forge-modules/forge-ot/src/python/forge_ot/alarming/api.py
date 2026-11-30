@@ -25,6 +25,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from forge_ot.alarming.engine import ShelveRefusedError
 from forge_ot.alarming.models import (
     AlarmConfig,
     AlarmPriority,
@@ -152,9 +153,12 @@ class AlarmApiHandler:
         return ApiResponse(success=True).to_dict()
 
     async def shelve(self, alarm_id: str, duration_minutes: int = 60, reason: str = "") -> dict:
-        result = await self._engine.shelve_alarm(
-            alarm_id, duration_minutes=duration_minutes, reason=reason
-        )
+        try:
+            result = await self._engine.shelve_alarm(
+                alarm_id, duration_minutes=duration_minutes, reason=reason
+            )
+        except ShelveRefusedError as refused:
+            return ApiResponse(success=False, error=str(refused)).to_dict()
         if not result:
             return ApiResponse(
                 success=False, error="Alarm not found or cannot be shelved"
