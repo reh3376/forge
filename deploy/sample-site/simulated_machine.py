@@ -78,6 +78,10 @@ class SimulatedMachine:
         server.set_server_name("Forge sample site: simulated machine")
         server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
         self._serve_the_clock()
+        # A controller with its server inside stamps a value's server time with the clock it
+        # stamps its source time with. The library would put the host's clock there instead,
+        # which is a gateway's shape, not a controller's (FB-414).
+        server.iserver.aspace.force_server_timestamp = False
         index = await server.register_namespace(NAMESPACE)
         if index != NAMESPACE_INDEX:
             raise RuntimeError(

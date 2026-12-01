@@ -546,6 +546,8 @@ class HubIngestServicer(AdapterServiceServicer):
                     "state": session.state.value,
                     "clock_state": self.gates.state(session.adapter_id),
                     "started": session.started,
+                    # when the module registered this session, by the hub's clock
+                    "created_at": session.created_at.isoformat(),
                     "records_received": session.records_received,
                     "buffered": len(state.buffer) if state else 0,
                     "parse_rejected": state.parse_rejected if state else 0,

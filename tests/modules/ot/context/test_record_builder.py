@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from forge_core.clock import ClockEstimate, SourceStampMissingError
+from forge_core.clock import SourceStampMissingError
+from forge_core.clock_judgement import Judgement
 from forge_core.models.contextual_record import (
     ContextualRecord,
 )
@@ -177,8 +178,9 @@ class TestBuildOtRecord:
         assert record.timestamp.source_time == sample_value.source_timestamp
         assert record.timestamp.source_clock == "device:WHK01"
 
-    def test_a_measured_clock_corrects_the_stamps_on_entry(self, sample_tag, full_enrichment):
-        """The device's offset is subtracted where the stamp enters (one-clock record P-3, P-10)."""
+    def test_a_judged_value_is_corrected_on_entry(self, sample_tag, full_enrichment):
+        """The clock's offset is taken off where the stamp enters (FB-389): the source and
+        the server stamp alike, the stamp as sent kept beside them."""
         read_at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
         value = TagValue(
             value=1.0,
@@ -187,21 +189,75 @@ class TestBuildOtRecord:
             source_timestamp=read_at + timedelta(seconds=2),  # the PLC runs 2 s ahead
             server_timestamp=read_at + timedelta(seconds=2, milliseconds=10),
         )
-        estimate = ClockEstimate("device:WHK01", 2.0, 0.004, within_tolerance=True)
+        judgement = Judgement(
+            source_time=read_at, offset_seconds=2.0, margin_seconds=0.004, reliable=True
+        )
         record = build_ot_record(
             tag=sample_tag,
             tag_value=value,
             enrichment=full_enrichment,
             source_timestamp_origin="device",
-            clock=estimate,
+            judgement=judgement,
+            clock_id="device:WHK01",
+            tolerance_class="T1",
         )
         ts = record.timestamp
         assert ts.source_time == read_at  # corrected to master time
         assert ts.source_time_as_sent == read_at + timedelta(seconds=2)
         assert ts.source_offset_seconds == 2.0 and ts.source_clock == "device:WHK01"
         assert ts.server_time == read_at + timedelta(milliseconds=10)  # the same clock, corrected
-        assert ts.source_uncertainty_seconds == pytest.approx(1.004)  # half RTT + 1 s scan
-        assert ts.time_quality is not None and ts.time_quality.synchronized is True
+        assert ts.source_uncertainty_seconds == pytest.approx(1.004)  # margin + 1 s scan
+        quality = ts.time_quality
+        assert quality is not None and quality.synchronized is True
+        assert (quality.accuracy_class, quality.clock_failure) == ("T1", False)
+
+    def test_a_value_not_reliable_for_sequence_says_so(self, sample_tag, full_enrichment):
+        """L-6: a value whose time is not reliable for sequence is never marked synchronized,
+        and a gateway's own scan widens the margin when it is wider than the tag's (FB-415)."""
+        read_at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        value = TagValue(
+            value=1.0, quality=QualityCode.GOOD, timestamp=read_at, source_timestamp=read_at
+        )
+        judgement = Judgement(
+            source_time=read_at,
+            offset_seconds=0.0,
+            margin_seconds=0.2,
+            reliable=False,
+            cause="the clock moved between its readings",
+        )
+        record = build_ot_record(
+            tag=sample_tag,
+            tag_value=value,
+            enrichment=full_enrichment,
+            source_timestamp_origin="server",
+            judgement=judgement,
+            clock_id="server:WHK01",
+            tolerance_class="T9",
+            sampling_bound_seconds=2.0,
+            clock_failure=True,
+        )
+        ts = record.timestamp
+        assert ts.source_uncertainty_seconds == pytest.approx(2.2)
+        quality = ts.time_quality
+        assert (quality.synchronized, quality.clock_failure) == (False, True)
+        assert quality.accuracy_class == "unspecified"  # not a class the standard names
+
+    def test_a_judged_value_with_no_stamp_is_refused(self, sample_tag, full_enrichment):
+        value = TagValue(value=1.0, quality=QualityCode.GOOD)
+        judgement = Judgement(
+            source_time=datetime(2026, 6, 1, tzinfo=UTC),
+            offset_seconds=0.0,
+            margin_seconds=0.0,
+            reliable=True,
+        )
+        with pytest.raises(SourceStampMissingError):
+            build_ot_record(
+                tag=sample_tag,
+                tag_value=value,
+                enrichment=full_enrichment,
+                judgement=judgement,
+                clock_id="device:WHK01",
+            )
 
     def test_without_a_measured_clock_the_stamp_stands_as_sent(
         self, sample_tag, sample_value, full_enrichment
@@ -216,19 +272,6 @@ class TestBuildOtRecord:
         assert ts.source_time == sample_value.source_timestamp == ts.source_time_as_sent
         assert ts.source_offset_seconds is None and ts.time_quality is None
         assert ts.server_time == sample_value.server_timestamp
-
-    def test_an_estimate_of_another_clock_does_not_correct(
-        self, sample_tag, sample_value, full_enrichment
-    ):
-        record = build_ot_record(
-            tag=sample_tag,
-            tag_value=sample_value,
-            enrichment=full_enrichment,
-            source_timestamp_origin="server",
-            clock=ClockEstimate("device:WHK01", 2.0, None, True),
-        )
-        assert record.timestamp.source_offset_seconds is None
-        assert record.timestamp.source_time == sample_value.source_timestamp
 
     def test_a_query_tag_is_bounded_by_its_poll_interval(self, full_enrichment):
         """The acquisition's own bound goes on the value (one-clock record P-6)."""

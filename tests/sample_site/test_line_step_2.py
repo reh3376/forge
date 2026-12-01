@@ -63,6 +63,7 @@ def test_records_that_stop_arriving_are_caught(hosted, site_at) -> None:
     site = site_at(EXECUTE)
     with Running(site=site) as machine, hosted(machine.endpoint, site=site, link=True) as hub:
         line_check.stage_1(over(hub), site=site, wait=30)
+        assert _linked(hub, sent=6)["sent"] >= 6  # the six first values reached the hub
         hub.app.state.ot_module.adapter.send_records_to(None)  # forge-ot keeps its records
         with pytest.raises(line_check.LineBroken, match="and no record arrived at the hub"):
             line_check.stage_2(over(hub), site=site, wait=30, window=4, sleep=_soon)
@@ -85,9 +86,13 @@ def _hub_link(hub) -> dict[str, Any]:
     return hub.get("/v1/info").json()["ot_module"]["hub_link"]
 
 
-def _linked(hub) -> dict[str, Any]:
+def _linked(hub, *, sent: int = 0) -> dict[str, Any]:
+    """The module's link once it is linked and has sent ``sent`` records. A controller's
+    values wait for the next reading of its clock (FB-389), so the first ones go about a
+    second after the module connects, not at once."""
     for _ in range(100):
-        if _hub_link(hub)["state"] == "linked":
+        link = _hub_link(hub)
+        if link["state"] == "linked" and int(link.get("sent") or 0) >= sent:
             break
         time.sleep(0.05)
     return _hub_link(hub)
@@ -146,7 +151,7 @@ def test_records_built_while_the_module_stops_are_all_offered(hosted, site_at, m
     monkeypatch.setattr(HubIngestServicer, "stop", slow_goodbye)
     site = site_at(EXECUTE)
     with Running(site=site) as machine, hosted(machine.endpoint, site=site, link=True) as hub:
-        assert _linked(hub)["sent"] >= 6
+        assert _linked(hub, sent=6)["sent"] >= 6
         host = hub.app.state.ot_module
     link = host.link.status()
     built = host.adapter._records_collected

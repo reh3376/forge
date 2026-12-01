@@ -96,7 +96,13 @@ def differences(
     schedule: machine_schedule.Schedule,
     now: datetime,
 ) -> list[str]:
-    """What differs between the values forge-ot holds and the schedule. Empty when none does."""
+    """What differs between the values forge-ot holds and the schedule. Empty when none does.
+
+    The schedule runs on the machine's own clock, so a value is held to it at the stamp the
+    machine sent, ``source_timestamp_as_sent``, where forge-ot gives one: its
+    ``source_timestamp`` is the same moment in Forge's time (FB-389). ``now`` is the
+    machine's time too.
+    """
     found = []
     by_path = {row["path"]: row for row in rows}
     for path, signal in tags.items():
@@ -105,12 +111,13 @@ def differences(
         if row is None or row.get("quality") != "GOOD":
             found.append(f"{name}: quality {row.get('quality') if row else 'no answer'}")
             continue
-        if not row.get("source_timestamp"):
+        sent = row.get("source_timestamp_as_sent") or row.get("source_timestamp")
+        if not sent:
             found.append(f"{name}: no source time")
             continue
-        stamp = datetime.fromisoformat(row["source_timestamp"].replace("Z", "+00:00"))
+        stamp = datetime.fromisoformat(sent.replace("Z", "+00:00"))
         if stamp.tzinfo is None:
-            found.append(f"{name}: a source time with no time zone ({row['source_timestamp']})")
+            found.append(f"{name}: a source time with no time zone ({sent})")
             continue
         value = row["value"]
         at_stamp = [getattr(s, signal) for s in _around(schedule, stamp, STAMP_SLACK)]
@@ -141,9 +148,11 @@ def differences(
 def controller_differences(get: Get, probes: int) -> list[str]:
     """What stands between forge-ot and its controllers, in forge-ot's own words.
 
-    forge-ot holds a controller's clock to its tolerance class and delivers nothing from one
-    it refuses, while its tags still show the last values. So the values alone prove nothing:
-    the link to the controller must be up and its clock judged, ``probes`` times at least.
+    forge-ot reads each controller's clock and judges every value's time between two of its
+    readings (FB-389). It delivers nothing from a controller whose clock it cannot read, and
+    marks every value from one whose clock is in fault as not reliably ordered, while the
+    tags still show the last values. So the values alone prove nothing: the link to the
+    controller must be up and its clock steady, read ``probes`` times at least.
     """
     status = get("/api/v1/ot/control/status", {}).get("connections") or {}
     links = status.get("connections") or {}
@@ -151,14 +160,17 @@ def controller_differences(get: Get, probes: int) -> list[str]:
         return ["forge-ot has no connection to a controller"]
     found = []
     for name, link in links.items():
-        gate = link.get("clock_gate") or {}
+        clock = link.get("clock") or {}
+        state = link.get("clock_state")
         if name in (status.get("clock_refused") or []):
-            found.append(f"forge-ot refuses {name} for its clock: {gate.get('cause')}")
+            found.append(f"forge-ot cannot read {name}'s clock: {clock.get('cause')}")
         elif not link.get("connected"):
             found.append(f"forge-ot is not connected to {name}: {link.get('connection_state')}")
-        elif int(link.get("probes") or 0) < probes:
+        elif state != "STEADY":
+            found.append(f"forge-ot holds {name}'s clock as {state}: {clock.get('cause')}")
+        elif int(link.get("clock_samples") or 0) < probes:
             found.append(
-                f"forge-ot has read {name}'s clock {link.get('probes') or 0} time(s); "
+                f"forge-ot has read {name}'s clock {link.get('clock_samples') or 0} time(s); "
                 f"it is judged after {probes}"
             )
     return found
@@ -209,6 +221,13 @@ LINK_BATCH = 100
 def _link(get: Get) -> dict[str, Any]:
     module = get("/v1/info", {}).get("ot_module") or {}
     return module.get("hub_link") or {"state": "absent", "cause": "the hub hosts no forge-ot"}
+
+
+def _session_began(get: Get) -> datetime | None:
+    """When forge-ot's link registered the session it holds now, by the hub's clock."""
+    session = _session(get, _link(get).get("session_id"))
+    created = (session or {}).get("created_at")
+    return _moment(created) if created else None
 
 
 def _session(get: Get, session_id: str | None) -> dict[str, Any] | None:
@@ -490,6 +509,7 @@ def _newest_differences(
                     "value": record["value"]["raw"],
                     "quality": record["value"]["quality"],
                     "source_timestamp": record["timestamp"]["source_time"],
+                    "source_timestamp_as_sent": record["timestamp"].get("source_time_as_sent"),
                 }
             )
     return [f"the store's newest record: {one}" for one in differences(rows, tags, schedule, now)]
@@ -533,14 +553,22 @@ def stage_3(
                 end = clock()
                 start = end - timedelta(seconds=back)
                 floor = _moment(said["since"]) if said.get("since") else start
+                counts_seen = None
                 if outage is not None:
                     floor = outage[0] - timedelta(seconds=10)
                     start = min(start, floor - timedelta(seconds=10))
+                    counts_seen = _session_began(get)
                 held = {signal: _history(get, path, start, end) for path, signal in tags.items()}
                 found += history_differences(held, schedule)
                 found += _newest_differences(get, tags, schedule, end)
                 found += _account_differences(info)
-                found += _holes(held["total"], floor, across=outage is not None)
+                counts = held["total"]
+                if counts_seen is not None:
+                    # Only the counts read in the module's current session: a hub that restarted
+                    # just before the database stopped read nothing while it was down, and that
+                    # gap is the restart's, which the check holds with --kept, not the outage's.
+                    counts = [r for r in counts if _at(r) >= counts_seen]
+                found += _holes(counts, floor, across=outage is not None)
                 for path, ones in (kept or {}).items():
                     times = [_moment(one["source_time"]) for one in ones]
                     still = _history(get, path, min(times), max(times) + timedelta(seconds=1))

@@ -8,7 +8,7 @@ title: Forge Platform Tutorial
 
 Onboarding tutorial · two tracks from one landing fork · software-dev / contributor onboarding and an end-user overview of the framework.
 
-`Last verified: 2026-12-01` against the repository `reh3376/forge` at the merge of PR 221 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
+`Last verified: 2026-12-01` against the repository `reh3376/forge` at the merge of PR 222 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
 
 **Companions**: [`README.md`](https://github.com/reh3376/forge/blob/main/README.md) · [`docs/VISION.md`](https://github.com/reh3376/forge/blob/main/docs/VISION.md) · [`docs/WHERE-WE-ARE-GOING.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE-GOING.md) · [`docs/WHERE-WE-ARE.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE.md) · [`docs/ROADMAP.md`](https://github.com/reh3376/forge/blob/main/docs/ROADMAP.md) · [`docs/PRINCIPLES.md`](https://github.com/reh3376/forge/blob/main/docs/PRINCIPLES.md) · [`BACKLOG.md`](https://github.com/reh3376/forge/blob/main/BACKLOG.md)
 
@@ -494,7 +494,7 @@ sequenceDiagram
 
 - `forge_hub.ingest.facts_check` verifies the spec's hash before trusting it; a spoke whose manifest or hash does not match is refused.
 - One hub-clock reading per batch (`IngestPipeline.ingest` → `stamp_receipt`).
-- Every link's clock offset is measured and exposed on `AdapterHealth.clock`, `GET /v1/ingest/stats`, the OT connection status and OpenTelemetry (`forge.clock.offset`, `forge.clock.out_of_tolerance`); a spoke that reports the time exchange is held to the class it declared (FB-089, FB-092). Enforcement is FB-093 (D-9 signed 2026-11-03: per-link tolerance classes, never silent): on the plant floor since 2026-11-15, and at the hub since 2026-11-17, where every Register, Health and Ingest request is a probe of the spoke's clock and three probes outside the class, or three with no measurement, refuse the spoke's Register and Ingest.
+- Every link's clock offset is measured and exposed on `AdapterHealth.clock`, `GET /v1/ingest/stats`, the OT connection status and OpenTelemetry (`forge.clock.offset`, `forge.clock.out_of_tolerance`); a spoke that reports the time exchange is held to the class it declared (FB-089, FB-092). Enforcement is FB-093 (D-9 signed 2026-11-03: per-link tolerance classes, never silent): on the plant floor since 2026-11-15, where FB-389 replaced the refusal with a judgement of each value between two readings of its clock (a clock that differs is corrected, one set while it runs is alarmed and its values marked, only one that cannot be read is refused), and at the hub since 2026-11-17, where every Register, Health and Ingest request is a probe of the spoke's clock and three probes outside the class, or three with no measurement, refuse the spoke's Register and Ingest.
 - Curated records go to the same store as the raw ones (FB-009).
 - In the running hub that store is the time-series database (`forge_hub.storage.record_store`, FB-374, step 3 of the line). The hub answers a batch as taken only when it is stored: a database that cannot be reached makes the hub refuse the batch with the cause `STORAGE_UNAVAILABLE`, and the module's link keeps it and sends it again. The table keeps each record once (its key is the record id and its time), so a batch sent again stores nothing twice and is not curated again. Every field of the record is stored, and a test changes each field in turn and fails when a row does not change with it. `GET /v1/records` returns a tag's history in the order of the times read, and `GET /v1/records/latest` its newest record; a history cut short names the place to go on from (a time and a record id), so a reader who follows it gets every record once; a read that fails is an error with its cause, never an empty list. What no row can hold (a NUL in an identifier, a time at the calendar's edge) is refused by the field's name, and a text a controller padded with NULs is kept and given back as it was. The store answers within a limit of its own, shorter than a module's for its hub, and no secret is part of a cause it shows. An app built with no store, as most tests build it, keeps a bounded buffer in memory and says on `/v1/info` that it has no store.
 
@@ -1162,7 +1162,7 @@ The owner's principle (2026-10-18): records from different sources only reconcil
 | The hub stamps receipt with its own clock | ✅ FB-087 |
 | The offset of every connected clock is measured, recorded and surfaced | ✅ FB-089 (provisional 1 s tolerance, warning only) |
 | A tag's `source_time` is device time corrected to master by the device's measured offset, original stamp and offset recorded | 🟡 FB-088 done 2026-11-13 (no invented stamp; the stamping clock named once declared); FB-094 steps 2 and 3 done 2026-11-13 (the server's clock is read on every OPC-UA response and on a runtime probe cadence, and the source and server stamps are corrected by its filtered offset at the spoke, the stamp as sent, the offset and the time quality kept); step 6 done too (every tag declares `max_sampling_uncertainty_ms`, refused at load when the acquisition cannot meet it; the bound is on every value), so FB-094 is complete for what the tree has; FB-090 done 2026-11-13 (the FACTS declaration); design record `docs/decisions/one-clock-ot-source-time.md` signed 2026-11-03 |
-| A PLC connection whose clock cannot be read, or is outside its tolerance class, for three consecutive probes stops delivering (`CLOCK_UNREADABLE`, `CLOCK_OUT_OF_TOLERANCE`); three good probes resume it; never silent | ✅ FB-093, the OT links (2026-11-15) |
+| A PLC connection's clock is read once a second and each value is judged between two readings: a clock that differs is corrected, one set while it runs is alarmed and its values marked not reliable (`WIDE`), one that brings no time three readings in a row stops delivering until three readings bring it back (`UNREADABLE`); never silent | ✅ FB-093 (2026-11-15), FB-389, the OT links |
 | Hub time in the contract: every spoke takes time from its hub and is measured two-way | ✅ FB-092 (2026-11-15) |
 | A spoke outside tolerance, or one that reports no measurement, is refused by its hub | ✅ FB-093's hub half (2026-11-17); hub to hub is FB-118 |
 | Per-spoke declaration of time governance; a quality dimension for time | 🟡 FB-090 done 2026-11-13 (FACTS `time_governance`: clock origin, probe cadence, tolerance class, fail closed); FB-091 (the quality dimension and the offset assumed on an offset-less stamp) |
@@ -1917,29 +1917,37 @@ note:
 
 ```mermaid
 flowchart LR
-  OK["OK<br/>delivering"] -- "3 probes in a row:<br/>no clock value" --> U["CLOCK_UNREADABLE<br/>nothing delivered"]
-  OK -- "3 probes in a row:<br/>offset beyond the class" --> T["CLOCK_OUT_OF_TOLERANCE<br/>nothing delivered"]
-  U -- "3 good probes in a row" --> OK
-  T -- "3 good probes in a row" --> OK
+  R["UNREAD<br/>nothing subscribed,<br/>read or written"] -- "a reading" --> S["STEADY<br/>corrected, reliable"]
+  S -- "the clock moved between<br/>two readings, or the margin<br/>is wider than the class" --> W["WIDE<br/>a fault, alarmed;<br/>nothing stops"]
+  W -- "two readings agree<br/>within the class" --> S
+  S -- "3 readings in a row<br/>with no time" --> U["UNREADABLE<br/>nothing delivered<br/>or written"]
+  W -- "3 readings in a row<br/>with no time" --> U
+  U -- "3 readings<br/>with a time" --> S
 ```
 
-Every PLC connection has a `ClockGate` (D-9's P-5; three in and three out is the owner's answer Q-4). This is the rule the code follows today; the owner amended it on 2026-12-01, and the amendment is being built (FB-389, below). While a connection is refused:
+Every PLC connection's clock is read once a second by default (the owner's answer O-8; an operator setting per connection, never under 1 s) and judged by a `ClockJudge` of its own (`forge_core.clock_judgement`; the signed record `docs/decisions/ordering-events-across-clocks.md`, the owner's amendment of 2026-12-01). The purpose of a time contract, in the owner's words: events from every system can be reliably sequenced. So a controller whose clock differs from Forge's is not cut off. Its offset is noted and taken off every value, and Forge says what each time is worth.
 
-- its provider is stopped: nothing is subscribed and nothing is pulled;
-- reads and writes through it are refused with `ClockRefusedError`, and `collect` skips its tags, its last values included;
-- the supervisor's restart loop does not apply, and an operator restart is answered 409 with the cause: this is a refusal, not a recovery;
-- only the probe goes on, over a session it opens and closes itself.
+- **The first readings.** Before anything is subscribed, the connection takes twelve readings of `ServerStatus.CurrentTime` a tenth of a second apart (FB-412). They show how coarse the server's time is, and the finer of `CurrentTime` and the response header's stamp is used from then on: a server that refreshes its clock node once a second gives readings good to a second (FB-401). Only the probe's own exchange is a reading; a Publish the server held is not (FB-406).
+- **A value waits for the next reading.** A value a controller's clock stamped waits in the adapter until the first reading taken after it arrived, then is judged between that reading and the one before it: its time in Forge's (the stamp less the offset), its margin, and whether it is reliable for sequence. Readings that agree give an honest margin. Readings that disagree mean the clock was set or misread between them; the value is kept with a margin wide enough to hold the truth either way, and marked not reliable.
+- **The record says what its time is worth.** It carries the stamp as sent, the offset taken off, the margin plus the tag's sampling bound, and `time_quality.synchronized` only when the time is reliable for sequence. The i3X value routes say the same of a live value (FB-413).
+- **Nothing is lost for its clock's sake** (O-6). A full waiting room (10,000 values a connection), a clock that becomes unreadable, a collect before the next reading, or the module stopping lets a value go judged by what is known, marked not reliable and counted (`released_early`). A value that came with no stamp is refused at once and counted (FB-088).
 
-**Amended 2026-12-01, being built (FB-389, `docs/decisions/ordering-events-across-clocks.md`).** The purpose of a time contract, in the owner's words: events from every system can be reliably sequenced. A refusal throws away times Forge can correct, and today's correction is not honest about what it knows: after a controller's clock is set, it stores times wrong by the whole step while claiming a margin of a tenth of a second. The signed design judges each value between the reading of its clock before it and the first reading taken after it arrived (`forge_core.clock_judgement.ClockJudge`, built and proved exhaustively, not yet used by forge-ot). Readings that agree give an honest margin; readings that disagree mean the clock was set or misread between them, and the value is kept with a margin wide enough to hold the truth and marked not reliable. Four conditions replace the two: `UNREAD` (nothing delivered or written), `STEADY`, `WIDE` (a fault, alarmed until fixed; values kept and marked not reliable), `UNREADABLE` (nothing delivered). A controller's clock is read once a second by default. Until forge-ot is wired to the judge, the refusal above stands.
+The four conditions:
 
-The hub holds every spoke to the same rule (`SpokeClockGates`). It cannot open a call to a spoke, so the spoke's own requests are the probes: each Register, Health and Ingest carries the spoke's last two-way measurement, or none. After three measurements outside the declared class, or three requests with no measurement, the hub refuses the spoke's Register (`accepted=false`) and its Ingest (`FAILED_PRECONDITION`), each with the cause in the message and in the `x-forge-refusal-cause` trailer. Health is still answered, so the spoke goes on measuring, and three good probes readmit it. At most one probe a second is counted.
+- `UNREAD`: the clock has never been read. Nothing is subscribed, read or written (law L-3).
+- `STEADY`: the clock is corrected exactly, whatever its offset. A controller five minutes off is read, corrected and trusted.
+- `WIDE`: a fault, said at once: a HIGH alarm `CLOCK_WIDE <name>`, the adapter DEGRADED with the cause, the connection's status. Nothing stops (O-6). Values are kept and marked; writes go through and their audit record carries the clock's condition and cause (O-7); interlocks guard as usual.
+- `UNREADABLE`: three readings in a row brought no time (a probe that timed out counts, FB-411). A HIGH alarm, and a refusal on the adapter's health (`refusals.clock_unreadable`). The provider is stopped; reads, writes and `collect` through the connection are refused; an operator restart is answered 409 with the cause. The clock is read over a session of its own, at least every 5 s, and three readings with a time bring the connection back. An interlock whose check tag sits on such a controller cannot guard, so it refuses each write it guards, whichever controller the write goes to (FB-408).
 
-**Never silent.** The refusal is an error line in the log, on the connection status (`clock_state`, and `clock_gate` with the cause, since when, the class and the counters), on `AdapterHealth` (DEGRADED, `refusals.clock_unreadable` or `clock_out_of_tolerance`, `last_refusal`), on the `forge.ingest.refused` metric, and a HIGH alarm where the host runs an alarm engine. The adapter is HEALTHY again when its last refused connection clears. A refused spoke shows the same on the hub's health of it, on `GET /v1/adapters/{id}/health` and on `forge adapter health`.
+The hub holds every spoke to a rule of its own (`SpokeClockGates`), which FB-389 leaves as it is (law L-5). It cannot open a call to a spoke, so the spoke's own requests are the probes: each Register, Health and Ingest carries the spoke's last two-way measurement, or none. After three measurements outside the declared class, or three requests with no measurement, the hub refuses the spoke's Register (`accepted=false`) and its Ingest (`FAILED_PRECONDITION`), each with the cause in the message and in the `x-forge-refusal-cause` trailer. Health is still answered, so the spoke goes on measuring, and three good probes readmit it. At most one probe a second is counted.
+
+**Never silent.** A connection's clock is on its status (`clock_state`, and `clock` with the offset, the margin, the cause, since when, the readings, the granularity and the source used), on `AdapterHealth` (DEGRADED; `refusals.clock_unreadable` and `last_refusal` for a clock that cannot be read; the cause on `error_message` for one in fault), on the `forge.ingest.refused` metric for a refusal, and a HIGH alarm where the host runs an alarm engine. The adapter is HEALTHY again when its last such connection clears. A refused spoke shows the same on the hub's health of it, on `GET /v1/adapters/{id}/health` and on `forge adapter health`.
 
 note:
-- In force on the OT links since 2026-11-15 and on the hub-to-module link since 2026-11-17 (FB-093). A module that does not implement the time exchange is refused too (owner, 2026-11-17). The module requirements exist so that this never happens in production: the conformance kit proves a module exchanges time and fails closed before a hub ever sees it (F4).
+- The hub's refusal of a spoke has been in force since 2026-11-17 (FB-093) and FB-389 leaves it as it is (law L-5). On the OT links, the refusal of 2026-11-15 was replaced by the judgement above (FB-389's second part). A module that does not implement the time exchange is refused too (owner, 2026-11-17). The module requirements exist so that this never happens in production: the conformance kit proves a module exchanges time and fails closed before a hub ever sees it (F4).
 - A manifest without `time_governance` is refused at Register: with no declared class there is nothing to hold the clock to.
-- The probe cannot be switched off: a cadence under 1 s, 0 included, is refused when the configuration is loaded. A clock that is not read cannot be trusted.
+- The reading cannot be switched off: an interval under 1 s, 0 included, is refused when the configuration is loaded. A clock that is not read cannot be trusted.
+- The laws are proved, not only tested: the judgement over every sequence of clock behaviours in a bound, the waiting room over every sequence of values and readings, and the whole path on the real wire with a simulated machine whose clock runs five minutes ahead and is then set while it makes parts (the skill `verify-clock-judgement`).
 
 ---
 
@@ -1952,10 +1960,10 @@ note:
 | build a record from a source value | `resolve_source_stamp(...)`, then `SourceStamp.timestamp_fields()`; never fall back to "now"; refuse with `adapter.refuse(exc)` |
 | add a spoke | declare `time_governance` in the FACTS spec and on the manifest; `forge governance run` checks it |
 | write a spoke's client | use `SpokeClient`: it runs the time exchange on Register, Health and Ingest and stamps `spoke_time`; a client in another language sends T1, takes T4 and reports with Health, as the MES bridge's `ForgeHubClient` does |
-| add a protocol that can read a device's clock | implement `ClockReader.read_clock()` returning a `ClockSample`; feed `ClockOffsetTracker.observe(...)` with a `clock_id` and the class's tolerance; gate the link with `ClockGate` |
+| add a protocol that can read a device's clock | take each reading as a `Reading` (Forge's time sent, the clock's time, Forge's time received, the server's granularity) and give it to the connection's `ClockJudge` (`observe`, or `missed` with the cause); hold each value until a reading after its arrival and build its record from `judge(...)`, as forge-ot's adapter does |
 | change a time field on the wire | proto fields are added, never renumbered; the FATS and FACTS specs are re-stamped for the owner (F4) |
 
-- The tests that hold this are `tests/core/test_clock_gate.py`, `test_clock_offsets.py`, `test_clock_sample.py` and `test_time_governance.py`, and `tests/modules/ot/control/test_connections.py` for the plant floor.
+- The tests that hold this are `tests/core/test_clock_gate.py`, `test_clock_offsets.py`, `test_clock_sample.py`, `test_time_governance.py`, `test_clock_judgement.py` and `test_clock_judgement_exhaustive.py`; for the plant floor `tests/modules/ot/control/test_connection_clocks.py`, `tests/modules/ot/context/test_values_wait_for_the_clock.py` and `test_waiting_room_exhaustive.py`, and on the real wire `tests/sample_site/test_a_machines_own_clock.py`.
 
 note:
 - A refusal is a first-class outcome, not an exception to swallow: count it, name its cause, show it. That is what `refuse` and the gate do.
@@ -2420,7 +2428,7 @@ flowchart LR
 6. **Data products** are built from the records and feed screens, decisions and, where a site chooses, training data for its own models.
 
 note:
-- Honest: today the hub measures clock offsets and warns, and every connected system declares how it keeps time in its contract (2026-11-13); a plant-floor connection whose clock cannot be read or is out of tolerance is refused since 2026-11-15; since 2026-11-15 the hub also gives its time to every connected system and checks each one both ways; since 2026-11-17 the hub also refuses a whole connected system whose clock is wrong, or that does not report its clock, until the clock is right.
+- Honest: today the hub measures clock offsets and warns, and every connected system declares how it keeps time in its contract (2026-11-13); a plant-floor connection whose clock is off is corrected, one whose clock jumps is alarmed and its values marked, and one whose clock cannot be read is refused (FB-389); since 2026-11-15 the hub also gives its time to every connected system and checks each one both ways; since 2026-11-17 the hub also refuses a whole connected system whose clock is wrong, or that does not report its clock, until the clock is right.
 
 ---
 
@@ -2955,7 +2963,8 @@ flowchart TD
   R["One time reference<br/>for the whole enterprise"] --> H["The hub<br/>the master clock for everything attached to it"]
   H --> S["Connected systems<br/>MES, warehouse, maintenance, the plant-floor module"]
   S --> D["Servers and PLCs<br/>clocks checked, times corrected"]
-  D -. "a clock that cannot be trusted" .-> X["cut off until it is right"]
+  D -. "a clock that jumps" .-> M["data kept and marked;<br/>alarmed until fixed"]
+  D -. "a clock that cannot be read" .-> X["cut off until it can be read"]
 ```
 
 | Who | Does what |
@@ -2965,10 +2974,12 @@ flowchart TD
 | Every connected system | states in its contract how it keeps time and how close it must be: within 10 ms on the site network, 100 ms between sites |
 | The hub, with every connected system | exchanges time on every contact, so each system knows how far its clock is from the hub's, and the hub knows too |
 | Forge, on every record | stamps arrival with the hub's own clock, in UTC, and never makes up a time for a value that arrived without one |
-| Forge, on the plant floor | checks each server's clock every 30 seconds, corrects each tag's time to master time, and keeps the original time and the correction on the record |
-| Forge, when a clock is wrong | cuts that plant-floor connection, or that whole connected system, off after three checks in a row, says why, and reconnects it after three good checks |
+| Forge, on the plant floor | reads each controller's clock once a second, corrects each value's time to master time, says how sure that time is, and keeps the original time and the correction on the record |
+| Forge, when a plant-floor clock jumps | keeps every value, marks the ones whose order cannot be told for certain, raises an alarm and says why; nothing stops |
+| Forge, when a clock cannot be read | cuts that plant-floor connection off after three readings in a row bring no time, says why, and reconnects it after three good readings; the hub does the same to a whole connected system whose clock is wrong |
 
-- "Cut off" means nothing is collected from that connection, or accepted from that system, and nothing is written to it until its clock is right. A value with a time that cannot be trusted is worse than no value.
+- The aim is never to lose data, and always to know when its order cannot be told. A clock that is off but steady, by a second or by an hour, is simply corrected. A clock that jumps leaves its data kept and marked until it is fixed. Only a clock that cannot be read at all leaves nothing to correct by.
+- "Cut off" means nothing is collected from that connection, or accepted from that system, and nothing is written to it until its clock can be read again.
 
 note:
 - `docs/decisions/one-clock-ot-source-time.md` (signed 2026-11-03) in plain words; the site requirement and a checklist for a new site are `forge-hub/docs/clock-discipline.md`.
@@ -2977,17 +2988,23 @@ note:
 
 ## What Is Seen and What Is Done
 
-What follows is what happens today. On 2026-12-01 the owner changed the rule: a controller whose clock differs will no longer be cut off; its values will keep arriving, corrected, and be marked not reliable for sequence while its clock is in fault, which is alarmed until fixed. Only a clock that cannot be read at all will still stop a connection. The change is being built (FB-389); until it is in place, the rule below holds.
+A controller whose clock is simply off, by a second or by an hour, is not a fault. Its difference is noted, every time is corrected, and its data is reliable.
 
-When a plant-floor connection is cut off for its clock:
+When a controller's clock is set, or jumps, while it runs:
 
-- **The operator is told at once.** The connection shows `CLOCK_UNREADABLE` (its clock could not be read) or `CLOCK_OUT_OF_TOLERANCE` (it is too far off), with the measured difference, the limit and since when. The plant-floor module's health turns degraded and names the connection.
-- **Its values stop arriving and writes to it are refused.** Every other connection carries on.
+- **The operator is told at once.** The connection shows `WIDE` with how far the clock moved and since when, a high-priority alarm is raised, and the plant-floor module's health turns degraded and names the connection.
+- **Nothing stops.** Values keep arriving, corrected. The ones made around the jump, whose order against other machines cannot be told for certain, are marked so. Writes go through, and their record notes the state of the clock. Interlocks protect as usual.
+- **It clears by itself** when two readings agree again, usually a second later. A clock that keeps jumping, a failing time service for example, stays in fault until the time service is fixed.
+
+When a controller's clock cannot be read at all:
+
+- **The operator is told at once.** The connection shows `UNREADABLE` with the reason, a high-priority alarm is raised, and the plant-floor module's health turns degraded and names the connection.
+- **Its values stop arriving and writes to it are refused.** Every other connection carries on. The values that were already waiting are kept and marked. A safety check that depends on a value from that controller refuses the writes it protects, wherever they go.
 - **Fix the clock, not Forge.** Ask whoever looks after that server or PLC to restore its time service. Restarting the connection does not help and is refused, with the reason.
-- **It comes back by itself.** After three good checks in a row (90 seconds at the usual pace) the connection resumes and the health returns to normal.
-- An engineer can change how often a connection's clock is checked while it runs, from once a second upward. The check cannot be switched off.
+- **It comes back by itself.** After three readings in a row with a time the connection resumes and the health returns to normal.
+- An engineer can change how often a connection's clock is read while it runs, from once a second upward. The reading cannot be switched off.
 
-When a whole connected system (the MES, for example) is cut off for its clock, the same holds. The hub shows the system as degraded with `CLOCK_OUT_OF_TOLERANCE`, or `CLOCK_UNREADABLE` when the system stopped reporting its clock, and it accepts nothing from it. Restarting the system does not bring it back. Its server's clock has to be put right, and after three good checks the hub takes its data again.
+A whole connected system (the MES, for example) is held by the hub to the rule of three: three checks in a row outside its class, or with no report of its clock, cut it off. The hub shows the system as degraded with `CLOCK_OUT_OF_TOLERANCE`, or `CLOCK_UNREADABLE` when the system stopped reporting its clock, and it accepts nothing from it. Restarting the system does not bring it back. Its server's clock has to be put right, and after three good checks the hub takes its data again.
 
 Where it is seen today: the hub's status pages and command line (U3). On the site's screens when forge-display exists (U8).
 
@@ -3042,7 +3059,7 @@ How a site is run, upgraded and, in time, backed up.
 | Health | `/v1/health` probes every component; `/readyz` | service-level objectives and alerts (FOTS) |
 | Upgrades | `forge migrate up` applies versioned database migrations; a migration is never edited after it is applied | an upgrade procedure per hub |
 | Backups | none | scheduled backups of every store and a restore procedure |
-| Clock | offsets measured and warned; device time corrected on OPC UA; every connected system declares how it keeps time (2026-11-13); a plant-floor connection with an unreadable or out-of-tolerance clock is refused, the hub gives time to and checks every connected system both ways (2026-11-15) and refuses one whose clock is wrong (2026-11-17) | Forge checks its own server's clock (FB-119); the chain of clocks between sites (FB-118) |
+| Clock | offsets measured and warned; device time corrected on OPC UA; every connected system declares how it keeps time (2026-11-13); a plant-floor clock that is off is corrected, one that jumps is alarmed and its values marked, one that cannot be read is refused (FB-389), the hub gives time to and checks every connected system both ways (2026-11-15) and refuses one whose clock is wrong (2026-11-17) | Forge checks its own server's clock (FB-119); the chain of clocks between sites (FB-118) |
 | Multi-site | one hub | hub of hubs with upward audit and offline operation (M6) |
 | A dropped link | the plant-floor module keeps unsent data; the others do not | every module keeps and re-sends its records; commands are never kept (U2) |
 | Skipped checks | every skipped test and every check that was not run is listed with its reason | the same, as the checks grow |

@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from forge_core.broker.broker import BrokerConfig, ForgeMqttBroker
 from forge_core.clock import ClockRefusedError
+from forge_core.clock_judgement import Condition
 from forge_ot.control.audit import (
     ContextualRecordAuditSink,
     LogAuditSink,
@@ -57,7 +58,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
     from datetime import datetime
 
-    from forge_core.clock import ClockGateTransition
     from forge_core.models.adapter import TimeGovernance
     from forge_ot.control.config import OTControlConfig
     from forge_ot.tag_engine.registry import TagRegistry
@@ -81,11 +81,13 @@ class RegistryTagIO:
             ``get_provider(connection_name)`` when ``providers`` has no entry.
         live_reads: Read Standard tags from the PLC (``read_current``) instead
             of the registry's last value.
-        refusal_for: ``refusal_for(connection_name)`` → why the connection is refused
-            for its clock, or None (``PlcConnectionManager.clock_refusal_cause``). A
-            refused connection is neither read nor written (FB-093): its last value
-            is stale and its clock cannot be trusted, so both raise
-            :class:`~forge_core.clock.ClockRefusedError` with the cause.
+        refusal_for: ``refusal_for(connection_name)`` → why the connection is neither
+            read nor written for its clock, or None (``PlcConnectionManager
+            .clock_refusal_cause``): a clock never read, or one that cannot be read, gives
+            nothing to act on (FB-389, the signed O-4), so both raise
+            :class:`~forge_core.clock.ClockRefusedError` with the cause. A clock in fault
+            (``WIDE``) is read and written as usual (O-7). An interlock whose check tag is
+            refused blocks the write it guards, as it does for any read it cannot make.
     """
 
     def __init__(
@@ -219,7 +221,10 @@ class ControlRuntime:
         *,
         registry: TagRegistry | None = None,
         time_governance: TimeGovernance | None = None,
+        origins: Mapping[str, str] | None = None,
     ) -> None:
+        #: The tag registry, when the runtime reads tags through it (to name a tag's clock).
+        self._registry = registry
         if deps.tag_io is None and registry is None:
             msg = "ControlRuntime needs either deps.tag_io or a TagRegistry"
             raise ValueError(msg)
@@ -245,8 +250,9 @@ class ControlRuntime:
                 poll_interval=config.connection_poll_seconds,
                 now=deps.now,
                 time_governance=time_governance,
+                origins=origins,
             )
-        #: connection name -> the alarm raised for its clock refusal (FB-093).
+        #: connection name -> the alarm raised for its clock's fault or refusal (FB-389).
         self._clock_alarms: dict[str, str] = {}
         if self.connections is not None and deps.alarm_engine is not None:
             self.connections.add_clock_listener(self._on_clock_state)
@@ -295,7 +301,10 @@ class ControlRuntime:
         self.record_audit: ContextualRecordAuditSink | None = None
         if deps.record_sink is not None:
             self.record_audit = ContextualRecordAuditSink(
-                deps.record_sink, site=config.site, now=deps.now
+                deps.record_sink,
+                site=config.site,
+                now=deps.now,
+                clock_of=self._clock_of_tag if self.connections is not None else None,
             )
             self.audit.add_sink(self.record_audit)
         # Own publisher for ``mqtt.mode == "external"`` (FB-067); local mode publishes
@@ -457,21 +466,41 @@ class ControlRuntime:
 
     # -- feeding and publishing -----------------------------------------------
 
-    async def _on_clock_state(self, name: str, transition: ClockGateTransition) -> None:
-        """Raise, replace or clear the alarm of a connection's clock refusal (FB-093)."""
+    async def _clock_of_tag(self, tag_path: str) -> tuple[str, str | None] | None:
+        """The condition of the clock of the controller a tag is on, and why, as it stands
+        now: for a write's audit record (O-7). Asked when the record is made, so that no
+        write carries another's mark."""
+        if self.connections is None or self._registry is None:
+            return None
+        tag = await self._registry.get_definition(tag_path)
+        connection = getattr(tag, "connection_name", None)
+        judge = self.connections.judge(connection) if connection else None
+        if judge is None:
+            return None
+        said = judge.describe()
+        return said["condition"], said["cause"]
+
+    async def _on_clock_state(
+        self, name: str, previous: Condition, condition: Condition, cause: str | None
+    ) -> None:
+        """Raise, replace or clear the alarm of a connection's clock (FB-389).
+
+        A clock in fault (``WIDE``) and a clock that cannot be read each raise a HIGH alarm
+        at once, with the measured cause (L-4); a steady clock clears it.
+        """
         from forge_ot.alarming.models import AlarmType
 
         engine = self._deps.alarm_engine
         if engine is None:
             return
-        previous = self._clock_alarms.pop(name, None)
-        if previous is not None:
-            await engine.clear_alarm(previous)
-        if transition.refused:
+        raised = self._clock_alarms.pop(name, None)
+        if raised is not None:
+            await engine.clear_alarm(raised)
+        if condition in (Condition.WIDE, Condition.UNREADABLE):
             self._clock_alarms[name] = await engine.trigger_alarm(
-                name=f"{transition.state} {name}",
+                name=f"CLOCK_{condition.value} {name}",
                 priority="HIGH",
-                description=transition.cause,
+                description=cause or condition.value,
                 alarm_type=AlarmType.COMMUNICATION,
             )
 

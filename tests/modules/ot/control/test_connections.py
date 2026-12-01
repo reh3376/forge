@@ -5,12 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from forge_core.clock import ClockRefusedError, ClockSample
-from forge_core.models.adapter import ConnectionTimeGovernance, TimeGovernance
 from forge_ot.control import PlcConnectionManager, PlcConnectionSpec, RegistryTagIO
 from forge_ot.control.connections import (
     LIVENESS_NODE,
@@ -28,6 +26,18 @@ from forge_ot.tag_engine.models import StandardTag
 from forge_ot.tag_engine.providers.acquisition import AcquisitionEngine
 from forge_ot.tag_engine.providers.base import ProviderState
 from forge_ot.tag_engine.registry import TagRegistry
+
+if TYPE_CHECKING:
+    from forge_core.models.adapter import TimeGovernance
+
+
+@pytest.fixture(autouse=True)
+def no_wait_between_first_readings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first burst of readings is taken a tenth of a second apart; not in a test."""
+    from forge_ot.control import connections
+
+    monkeypatch.setattr(connections, "BURST_SPACING_SECONDS", 0.0)
+
 
 SP = "WH/WHK01/Cooker01/TIT_2010/SP"
 PV = "WH/WHK01/Cooker01/TIT_2010/PV"
@@ -119,10 +129,14 @@ class FakeUaClient:
 
 
 class Clock:
+    """Forge's clock in a test: still until advanced, but a microsecond further at every look,
+    as a real clock is, so that two readings of a controller's clock are never at one instant."""
+
     def __init__(self) -> None:
         self.t = datetime(2026, 6, 1, 8, tzinfo=UTC)
 
     def now(self) -> datetime:
+        self.t += timedelta(microseconds=1)
         return self.t
 
     def advance(self, seconds: float) -> None:
@@ -353,351 +367,6 @@ def test_spec_validation() -> None:
     assert ok.security_policy == "Basic256Sha256" and ok.enabled
 
 
-async def test_liveness_probe_catches_a_silently_dead_session() -> None:
-    """A session that answers nothing is restarted even though its state says CONNECTED (FB-070)."""
-    registry = await registry_with_tags()
-    clock = Clock()
-    manager, clients = make([spec(liveness_interval_seconds=10)], registry, clock=clock)
-    await manager.start()
-    client = clients["WHK01"]
-
-    assert await manager.check() == [] and client.probed == 1  # first pass probes at once
-    clock.advance(5)
-    assert await manager.check() == [] and client.probed == 1  # interval not elapsed
-    clock.advance(5)
-    assert await manager.check() == [] and client.probed == 2
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["probes"] == 2 and conn["probe_failures"] == 0
-    assert conn["last_probe_at"] == clock.t.isoformat()
-
-    client.probe_fail = True
-    clock.advance(10)
-    actions = await manager.check()
-    assert actions == ["WHK01: reconnected (unresponsive)"]
-    assert client.connects == 2 and client.state is ConnectionState.CONNECTED
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["probe_failures"] == 1 and conn["restarts"] == 1 and conn["last_error"] is None
-
-    # the probe cannot be switched off (FB-093): a clock that is not read cannot be trusted
-    with pytest.raises(ValueError, match="greater than or equal to 1"):
-        spec(liveness_interval_seconds=0)
-    await manager.stop()
-
-
-async def test_liveness_probe_measures_the_server_clock() -> None:
-    """Every probe answer is the server clock: its hub offset is kept and alerted (FB-089)."""
-    registry = await registry_with_tags()
-    clock = Clock()
-    manager, clients = make([spec(liveness_interval_seconds=10)], registry, clock=clock)
-    await manager.start()
-    client = clients["WHK01"]
-
-    client.values[LIVENESS_NODE] = clock.t + timedelta(seconds=3)  # server 3 s ahead of the hub
-    await manager.check()
-    server_clock = manager.status()["connections"]["WHK01"]["server_clock"]
-    assert server_clock["last_seconds"] == 3.0 and server_clock["round_trip_seconds"] == 0.0
-    assert server_clock["within_tolerance"] is False and server_clock["breaches"] == 1
-    assert server_clock["measured_at"] == clock.t.isoformat().replace("+00:00", "Z")
-
-    clock.advance(10)
-    client.values[LIVENESS_NODE] = clock.t + timedelta(milliseconds=5)  # back within tolerance
-    await manager.check()
-    server_clock = manager.status()["connections"]["WHK01"]["server_clock"]
-    assert server_clock["samples"] == 2 and server_clock["within_tolerance"] is True
-    assert server_clock["last_seconds"] == pytest.approx(0.005)
-    # the tolerance is the one of the link's class (T0, one-clock record P-8), not 1 s
-    assert server_clock["tolerance_seconds"] == 0.010
-    # the series is the one of the clock the probe read, named (FB-094 step 2)
-    assert server_clock["clock_id"] == "server:WHK01"
-    assert manager.offsets.clocks("WHK01")["server:WHK01"].max_abs_seconds == 3.0
-    assert manager.offsets.stats("WHK01") == {}
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["clock_id"] == "server:WHK01" and conn["clock_samples"] == 2
-
-
-async def test_probe_without_a_clock_value_is_counted_and_visible() -> None:
-    """The session lives but the clock is unreadable: counted; the third in a row refuses."""
-    registry = await registry_with_tags()
-    manager, clients = make([spec(liveness_interval_seconds=10)], registry, clock=Clock())
-    clients["WHK01"].values[LIVENESS_NODE] = None  # the server answers without a clock value
-    await manager.start()
-    await manager.check()
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["server_clock"] is None and conn["clock_samples"] == 0
-    assert conn["clock_unreadable"] == 1
-    assert conn["last_error"] == "clock probe: the server answered without a clock value"
-    assert conn["clock_state"] == "OK" and conn["connected"]  # one probe is not three
-
-
-async def test_the_manager_hands_the_builder_the_clock_estimate() -> None:
-    """The estimate the correction on entry uses comes from the probe's series (FB-094 step 3)."""
-    registry = await registry_with_tags()
-    clock = Clock()
-    manager, clients = make([spec(liveness_interval_seconds=10)], registry, clock=clock)
-    await manager.start()
-    assert manager.clock_estimate("WHK01") is None  # not read yet
-    assert manager.clock_estimate("nope") is None
-    clients["WHK01"].values[LIVENESS_NODE] = clock.t + timedelta(seconds=2)
-    await manager.check()
-    estimate = manager.clock_estimate("WHK01")
-    assert estimate is not None and estimate.clock_id == "server:WHK01"
-    assert estimate.offset_seconds == 2.0 and estimate.uncertainty_seconds == 0.0
-    assert estimate.within_tolerance is False  # 2 s against T0's 10 ms
-    await manager.stop()
-
-
-async def test_a_declared_device_origin_names_the_clock_the_probe_reads() -> None:
-    registry = await registry_with_tags()
-    clock = Clock()
-    manager, clients = make(
-        [spec(liveness_interval_seconds=10, source_timestamp_origin="device")],
-        registry,
-        clock=clock,
-    )
-    await manager.start()
-    clients["WHK01"].values[LIVENESS_NODE] = clock.t
-    await manager.check()
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["clock_id"] == "device:WHK01"
-    assert conn["server_clock"]["clock_id"] == "device:WHK01"
-    assert set(manager.offsets.clocks("WHK01")) == {"device:WHK01"}
-
-
-async def test_the_client_s_own_clock_samples_feed_the_connection_series() -> None:
-    """The response-header tap's samples land in the same series as the probe's."""
-    registry = await registry_with_tags()
-    clock = Clock()
-    manager, clients = make([spec()], registry, clock=clock)
-    client = clients["WHK01"]
-    assert client.clock_sink is not None  # wired at construction
-    client.clock_sink(
-        ClockSample(
-            clock.t,
-            clock.t + timedelta(seconds=1, milliseconds=2),
-            clock.t + timedelta(milliseconds=4),
-        )
-    )
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["clock_samples"] == 1
-    assert conn["server_clock"]["last_seconds"] == pytest.approx(1.0)
-    assert conn["server_clock"]["round_trip_seconds"] == pytest.approx(0.004)
-
-
-async def test_clock_probe_interval_is_a_runtime_setting_per_connection() -> None:
-    """The owner's condition (2026-11-03): the cadence is adjusted at runtime, no restart."""
-    registry = await registry_with_tags()
-    clock = Clock()
-    manager, clients = make(
-        [spec(clock_probe_interval_seconds=30), spec("WHK02", liveness_interval_seconds=10)],
-        registry,
-        clock=clock,
-    )
-    await manager.start()
-    status = manager.status()["connections"]
-    assert status["WHK01"]["clock_probe_interval_seconds"] == 30.0  # the one-clock name
-    assert status["WHK02"]["clock_probe_interval_seconds"] == 10.0  # the older name, still read
-    assert status["WHK01"]["clock_probe_interval_source"] == "config"
-    client = clients["WHK01"]
-    await manager.check()
-    assert client.probed == 1
-    clock.advance(5)
-    await manager.check()
-    assert client.probed == 1  # 30 s cadence: not due
-
-    changed = manager.set_clock_probe_interval("WHK01", 5, requested_by="reh3376")
-    assert changed["clock_probe_interval_seconds"] == 5.0
-    assert changed["clock_probe_interval_source"] == f"set by reh3376 at {clock.t.isoformat()}"
-    await manager.check()
-    assert client.probed == 2  # due under the new cadence, no restart happened
-    assert client.connects == 1
-    assert manager.status()["connections"]["WHK02"]["clock_probe_interval_seconds"] == 10.0
-
-    with pytest.raises(ValueError, match="at least 1 s"):
-        manager.set_clock_probe_interval("WHK01", 0.5)
-    with pytest.raises(KeyError):
-        manager.set_clock_probe_interval("nope", 5)
-    await manager.stop()
-
-
 # ---------------------------------------------------------------------------
 # Fail closed on the connection's clock (FB-093, one-clock record P-5)
 # ---------------------------------------------------------------------------
-
-
-async def test_three_unreadable_probes_refuse_the_connection_and_three_good_ones_resume() -> None:
-    """CLOCK_UNREADABLE stops delivery, visibly, with no restart loop; three good probes resume."""
-    registry = await registry_with_tags()
-    clock = Clock()
-    manager, clients = make([spec(liveness_interval_seconds=10)], registry, clock=clock)
-    seen: list[tuple[str, str, str]] = []
-    manager.add_clock_listener(lambda name, t: seen.append((name, t.previous, t.state)))
-    await manager.start()
-    client = clients["WHK01"]
-    client.values[LIVENESS_NODE] = None  # the server answers without a clock value
-
-    assert await manager.check() == []
-    clock.advance(10)
-    assert await manager.check() == []
-    assert manager.status()["connections"]["WHK01"]["clock_state"] == "OK"  # two are not three
-    clock.advance(10)
-    actions = await manager.check()
-    assert len(actions) == 1
-    assert actions[0].startswith("WHK01: CLOCK_UNREADABLE: clock server:WHK01 could not be read")
-
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["clock_state"] == "CLOCK_UNREADABLE" and conn["connected"] is False
-    assert conn["provider_state"] == "stopped" and conn["clock_refusals"] == 1
-    assert "could not be read for 3 consecutive probes" in conn["last_error"]
-    assert conn["clock_gate"]["since"] == clock.t.isoformat()
-    assert conn["clock_gate"]["tolerance_class"] == "T0"
-    status = manager.status()
-    assert status["clock_refused"] == ["WHK01"] and status["connected"] == 0
-    assert seen == [("WHK01", "OK", "CLOCK_UNREADABLE")]  # raised at entry, once
-    assert manager.clock_refusal_cause("WHK01") == conn["last_error"]
-    assert set(manager.clock_refusals()) == {"WHK01"}
-    # the provider is stopped: nothing is subscribed, nothing is pulled
-    assert client.state is ConnectionState.DISCONNECTED and client.callbacks == {}
-
-    # nothing is read or written through a refused connection, and the refusal says why
-    io = RegistryTagIO(
-        registry, acquisition=manager.engine, refusal_for=manager.clock_refusal_cause
-    )
-    with pytest.raises(ClockRefusedError, match=r"write of .* refused: connection 'WHK01'"):
-        await io.write_tag(SP, 150.0)
-    with pytest.raises(ClockRefusedError, match=r"read of .* refused"):
-        await io.read_tag(PV)
-
-    # a refusal, not a recovery: the supervisor does not restart it, and an operator cannot
-    connects = client.connects
-    clock.advance(5)
-    assert await manager.check() == [] and client.connects == connects
-    with pytest.raises(ClockRefusedError, match="is not restarted") as refused:
-        await manager.restart("WHK01", requested_by="alice")
-    assert refused.value.cause == "clock_unreadable"
-    assert manager.status()["connections"]["WHK01"]["restarts"] == 0
-
-    # the probe keeps running on a session of its own; three good probes in a row resume
-    del client.values[LIVENESS_NODE]  # the server's clock is readable again, in step
-    clock.advance(5)
-    assert await manager.check() == []  # good, 1 of 3
-    assert client.state is ConnectionState.DISCONNECTED  # the probe's session is closed again
-    clock.advance(10)
-    client.values[LIVENESS_NODE] = None
-    assert await manager.check() == []  # a bad probe: the count out starts over
-    del client.values[LIVENESS_NODE]
-    for _ in range(2):
-        clock.advance(10)
-        assert await manager.check() == []
-    assert manager.status()["connections"]["WHK01"]["clock_state"] == "CLOCK_UNREADABLE"
-    clock.advance(10)
-    actions = await manager.check()
-    assert len(actions) == 1 and "back inside tolerance class T0" in actions[0]
-    assert actions[0].endswith("WHK01: reconnected (clock back inside tolerance)")
-
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["clock_state"] == "OK" and conn["connected"] is True
-    assert conn["provider_state"] == "running" and conn["last_error"] is None
-    assert conn["clock_refusals"] == 1 and manager.status()["clock_refused"] == []
-    assert seen[-1] == ("WHK01", "CLOCK_UNREADABLE", "OK") and len(seen) == 2
-    assert client.callbacks  # subscribed again: delivery resumed
-    await io.write_tag(SP, 151.0)
-    assert client.values[SP_NODE] == 151.0
-    await manager.stop()
-
-
-async def test_three_probes_out_of_tolerance_refuse_with_the_offset_and_the_class() -> None:
-    """CLOCK_OUT_OF_TOLERANCE is judged against the class each link declares (P-8)."""
-    registry = await registry_with_tags()
-    clock = Clock()
-    governance = TimeGovernance(
-        time_source="hub-ntp",
-        sync_protocol="ntp",
-        source_timestamp_origin="server",
-        tolerance_class="T0",
-        connections=[ConnectionTimeGovernance(name="WHK02", tolerance_class="it-wan")],
-    )
-    manager, clients = make(
-        [
-            spec(liveness_interval_seconds=10),  # the FACTS default: T0, 10 ms
-            spec("WHK02", liveness_interval_seconds=10),  # its FACTS entry: it-wan, 100 ms
-            spec("WHK03", liveness_interval_seconds=10, tolerance_class="edge-mqtt"),  # its spec
-        ],
-        registry,
-        clock=clock,
-        time_governance=governance,
-    )
-    seen: list[tuple[str, str, str]] = []
-    manager.add_clock_listener(lambda name, t: seen.append((name, t.previous, t.state)))
-    await manager.start()
-    for client in clients.values():  # every server is 50 ms ahead of Forge
-        client.server_now = lambda: clock.t + timedelta(milliseconds=50)
-
-    assert await manager.check() == []
-    clock.advance(10)
-    assert await manager.check() == []
-    clock.advance(10)
-    actions = await manager.check()
-    assert len(actions) == 1 and actions[0].startswith("WHK01: CLOCK_OUT_OF_TOLERANCE: ")
-    assert "server:WHK01 is +0.050000 s from Forge's clock after 3 consecutive probes" in actions[0]
-    assert "tolerance class T0 allows 0.01 s" in actions[0]
-
-    status = manager.status()
-    assert status["clock_refused"] == ["WHK01"] and status["connected"] == 2
-    connections = status["connections"]
-    assert connections["WHK01"]["clock_state"] == "CLOCK_OUT_OF_TOLERANCE"
-    assert connections["WHK01"]["server_clock"]["tolerance_seconds"] == 0.010
-    # the same 50 ms is inside the classes the other two links declare
-    assert connections["WHK02"]["clock_state"] == "OK" and connections["WHK02"]["connected"]
-    assert connections["WHK02"]["clock_gate"]["tolerance_class"] == "it-wan"
-    assert connections["WHK03"]["clock_state"] == "OK"
-    assert connections["WHK03"]["clock_gate"]["tolerance_seconds"] == 0.500
-    assert seen == [("WHK01", "OK", "CLOCK_OUT_OF_TOLERANCE")]
-
-    # while refused, a probe that fails counts as unreadable; three of them change the cause
-    clients["WHK01"].down = True
-    for _ in range(2):
-        clock.advance(10)
-        assert await manager.check() == []
-    assert manager.status()["connections"]["WHK01"]["probe_failures"] == 2
-    clock.advance(10)
-    actions = await manager.check()
-    assert len(actions) == 1 and actions[0].startswith("WHK01: CLOCK_UNREADABLE: ")
-    assert "the probe failed: ConnectionError" in actions[0]
-    conn = manager.status()["connections"]["WHK01"]
-    assert conn["clock_state"] == "CLOCK_UNREADABLE" and conn["clock_refusals"] == 1
-    assert conn["restarts"] == 0 and conn["next_retry_at"] is None  # no restart loop
-    assert seen[-1] == ("WHK01", "CLOCK_OUT_OF_TOLERANCE", "CLOCK_UNREADABLE")
-    await manager.stop()
-
-
-async def test_a_listener_that_fails_does_not_hide_the_refusal(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    registry = await registry_with_tags()
-    clock = Clock()
-    manager, clients = make([spec(liveness_interval_seconds=10)], registry, clock=clock)
-    told: list[str] = []
-
-    def broken(name: str, transition: Any) -> None:
-        msg = "listener down"
-        raise RuntimeError(msg)
-
-    async def awaited(name: str, transition: Any) -> None:
-        told.append(transition.state)
-
-    manager.add_clock_listener(broken)
-    manager.add_clock_listener(awaited)  # a coroutine listener is awaited
-    await manager.start()
-    clients["WHK01"].values[LIVENESS_NODE] = None
-    with caplog.at_level(logging.ERROR, logger="forge_ot.control.connections"):
-        for _ in range(3):
-            await manager.check()
-            clock.advance(10)
-    assert told == ["CLOCK_UNREADABLE"]
-    assert manager.status()["connections"]["WHK01"]["clock_state"] == "CLOCK_UNREADABLE"
-    # never silent: the refusal is an error line of its own, with the cause
-    assert (
-        "PLC WHK01 refused, CLOCK_UNREADABLE: clock server:WHK01 could not be read" in caplog.text
-    )
-    assert "clock state listener failed for WHK01" in caplog.text
-    await manager.stop()

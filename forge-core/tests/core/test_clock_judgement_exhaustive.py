@@ -136,6 +136,19 @@ def play(
             judged.append((occurred, answer))
         waiting = still
 
+    # What no reading after it will judge: released as a clock that could no longer be read
+    # leaves it. Its margin holds the truth for a clock that kept within the drift bound
+    # after its last reading, L-2's own precondition; it is never reliable.
+    last_steady = behaviours[-1] not in ("set forward", "set back")
+    for occurred, stamp, arrived in waiting:
+        answer = judge.judge_without_next(at(stamp), at(arrived), "the clock was not read again")
+        if answer is None:
+            return "a value waiting on a clock that was read could not be released"
+        if answer.reliable:
+            return "a value released without a reading after it was marked reliable"
+        if last_steady and occurred > last_reading:
+            judged.append((occurred, answer))
+
     for occurred, answer in judged:
         stored = (answer.source_time - EPOCH).total_seconds()
         if abs(stored - occurred) > answer.margin_seconds + SLACK:

@@ -32,6 +32,7 @@ is given readings of.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -153,6 +154,12 @@ class ClockJudge:
         self.drift_bound = drift_bound
         self.keep_seconds = keep_seconds
         self._points: list[_Point] = []
+        #: The Forge time of each reading, for finding the one before a value's arrival.
+        self._ats: list[float] = []
+        #: For each pair of readings (j, j + 1): the latest clock time any pair up to it can
+        #: have stamped. A search back stops where this falls below a stamp: no earlier pair
+        #: can hold it. Dropping old readings keeps it high, which only searches more.
+        self._reach: list[float] = []
         self._missed = 0
         self._good = 0
         self._unreadable = False
@@ -169,10 +176,17 @@ class ClockJudge:
         if self._points and point.at <= self._points[-1].at:
             msg = "readings are taken in order of Forge's time"
             raise ValueError(msg)
+        if self._points:
+            a = self._points[-1]
+            high = point.at + max(a.offset, point.offset) + point.uncertainty
+            self._reach.append(max(high, self._reach[-1]) if self._reach else high)
         self._points.append(point)
+        self._ats.append(point.at)
         cutoff = point.at - self.keep_seconds
         while len(self._points) > 2 and self._points[1].at < cutoff:
             del self._points[0]
+            del self._ats[0]
+            del self._reach[0]
         self._missed = 0
         self._good += 1
         if self._unreadable and self._good >= UNREADABLE_AFTER:
@@ -196,20 +210,65 @@ class ClockJudge:
         s, arrived = _seconds(stamp), _seconds(received)
         if not self._points or self._points[-1].at < arrived:
             return None
+        found = self._candidates(s, arrived)
+        if not found:
+            return self._older_than_kept(stamp, s)
+        return self._verdict(stamp, found)
+
+    def judge_without_next(
+        self, stamp: datetime, received: datetime, cause: str
+    ) -> Judgement | None:
+        """The time of a value no reading after it will judge, or None if the clock was
+        never read.
+
+        For a value that waited when the clock could no longer be read, when its waiting
+        room was full, or that was asked for before the next reading. It is never reliable
+        and ``cause`` says why. Its margin reaches from the readings before it by the drift
+        bound: it holds the truth for a clock that kept within the bound, which is all
+        Forge can know without a reading after the value (L-2's own precondition).
+        """
+        s, arrived = _seconds(stamp), _seconds(received)
+        if not self._points:
+            return None
+        found = self._candidates(s, arrived)
+        last = self._points[max(0, bisect_right(self._ats, arrived) - 1)]
+        if s >= last.at + last.offset - last.uncertainty:
+            after = max(0.0, s - last.offset - last.at) + last.uncertainty
+            found.append(
+                _Bracket(
+                    last.offset - last.uncertainty - self.drift_bound * after,
+                    last.offset + last.uncertainty + self.drift_bound * after,
+                    True,
+                    0.0,
+                    0.0,
+                )
+            )
+        if not found:
+            return self._older_than_kept(stamp, s)
+        judged = self._verdict(stamp, found)
+        return Judgement(
+            judged.source_time, judged.offset_seconds, judged.margin_seconds, False, cause
+        )
+
+    def _candidates(self, s: float, arrived: float) -> list[_Bracket]:
+        """Every pair of readings, the first taken no later than the value arrived, whose
+        clock times can hold the stamp, whichever offset held: after a step back a pair's
+        span repeats times the clock had already used."""
         found: list[_Bracket] = []
-        for a, b in zip(self._points, self._points[1:], strict=False):
-            if a.at > arrived:
-                break  # a value occurred no later than it arrived
-            # the clock times this pair of readings can have stamped, whichever offset held:
-            # after a step back the span repeats times the clock had already used
+        last = min(bisect_right(self._ats, arrived) - 1, len(self._points) - 2)
+        for j in range(last, -1, -1):
+            if self._reach[j] < s:
+                break  # no pair up to here can have stamped it
+            a, b = self._points[j], self._points[j + 1]
             if (
                 a.at + min(a.offset, b.offset) - a.uncertainty
                 <= s
                 <= b.at + max(a.offset, b.offset) + b.uncertainty
             ):
                 found.append(self._bracket(s, a, b))
-        if not found:
-            return self._older_than_kept(stamp, s)
+        return found
+
+    def _verdict(self, stamp: datetime, found: list[_Bracket]) -> Judgement:
         low = min(one.low for one in found)
         high = max(one.high for one in found)
         offset, margin = (low + high) / 2, (high - low) / 2
