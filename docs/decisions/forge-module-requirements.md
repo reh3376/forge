@@ -170,3 +170,11 @@ The integration fields were settled in the integration builder record (D-13, B-1
 In the module spec: `module_identity.function`; an `integration` section, required for kind `integration` and absent otherwise; in `transport`, the data classes, and the buffer, the last will and the keepalive limit. A module that waives M-13 or M-14 need not declare the buffer or the last will yet.
 
 Debt check: four lists can now grow without a schema version, which is what kept the first two schema steps of this week from being four. A list is trusted only while its hash verifies and the owner has approved it; a module spec fails otherwise.
+
+## 11. Amendment of 2026-12-01: an entry whose clock differs is corrected, not refused (FB-389)
+
+**Status:** approved by reh3376 on 2026-12-01, with `ordering-events-across-clocks.md`, whose answers the owner declared the signature. Everything above this section stands as signed except what follows.
+
+P-3's "Every entry fails closed" and M-5 hold for a counterpart whose clock **cannot be read**: nothing of it is delivered. A plant-floor device or server whose clock **can be read and differs** is not refused: each value is corrected by its measured offset, judged between the readings around it, and marked not reliable for sequence while the clock cannot keep it reliable at its class, which is a fault shown and alarmed until fixed. The measured part of each entry (offset, margin, drift, condition, last step) travels to the hub in the module's health report. **[OWNER]**
+
+The hub's own entry (the hub's link, `fail_closed` on `hub`) is unchanged: a module whose clock is outside the link's class is refused at the hub as before (FB-390).
