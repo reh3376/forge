@@ -129,7 +129,7 @@ services:
     restart: unless-stopped
 
   rabbitmq:
-    image: rabbitmq:3-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69
+    image: rabbitmq:4-management@sha256:1c70aa901955dff9c3c86975cf77a9498a6e3448336a2e049dde888b44f9b977
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-forge}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-changeme}
