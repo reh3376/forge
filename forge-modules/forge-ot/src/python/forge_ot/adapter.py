@@ -154,6 +154,8 @@ class OTModuleAdapter(
         self._next_sub_id: int = 0
         self._started_at: datetime | None = None
         self._hub_connected: bool = True
+        # Where every record this module builds goes: its link to the hub (FB-373).
+        self._outbound: Callable[[ContextualRecord], None] | None = None
         # connection name -> declared source_timestamp_origin ("*" applies to every
         # connection); the FACTS time_governance section takes this over with FB-090.
         self._source_timestamp_origins: dict[str, str] = {}
@@ -577,6 +579,10 @@ class OTModuleAdapter(
                 except Exception:
                     logger.warning("Subscription %s callback failed", sub.id)
 
+        # To the hub, over the module's link (FB-373). The link holds what it cannot send.
+        if self._outbound is not None:
+            self._outbound(record)
+
         # Store-and-forward if hub disconnected
         if not self._hub_connected and self._buffer and self._buffer.is_open:
             self._buffer.enqueue(record)
@@ -584,6 +590,14 @@ class OTModuleAdapter(
     # ------------------------------------------------------------------
     # Hub connectivity management
     # ------------------------------------------------------------------
+
+    def send_records_to(self, take: Callable[[ContextualRecord], None] | None) -> None:
+        """Hand every record this module builds to ``take``: the module link's ``offer``.
+
+        One taker, set by whoever runs the module. ``take`` must not wait: the link's does
+        not. None stops the hand-over.
+        """
+        self._outbound = take
 
     def set_hub_connected(self, connected: bool) -> None:
         """Update hub connectivity state.

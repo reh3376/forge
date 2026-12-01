@@ -346,7 +346,11 @@ def create_app(
                 grpc_server = None
 
         if ot_host is not None:
-            await ot_host.start()
+            # The hosted module speaks the module contract to this hub over its own link
+            # server, as every module does (FB-373): the hub hands it the address, and says
+            # whether that link is TLS. The settings for calling modules back are not its.
+            hub_target = f"localhost:{actual_port}" if grpc_server is not None else None
+            await ot_host.start(hub_target=hub_target, hub_link_tls=grpc_tls is not None)
             logger.info("OT module hosted in-process (config %s)", ot_host.config_path)
 
         logger.info(
