@@ -11,7 +11,7 @@ description: "Check a change to how a value's time is judged between the reading
 
 1. **L-2.** The true time of a value lies within its stored time plus or minus its margin, for every clock whose rate stays within the drift bound (500 ppm), and whether or not the clock was set between two readings.
 2. **L-1.** Forge orders two values only when their margins do not overlap, and is then never wrong.
-3. **L-3, the waiting half.** No value is judged before a reading of its clock taken after the value arrived, in Forge's time; never in the clock's own, since after a clock is set back a new stamp can look old.
+3. **L-3, the waiting half.** No value is judged before a reading of its clock taken after the value arrived, in Forge's time: a reading whose request left after the arrival, since the server can read its clock anywhere in the exchange (a reading in flight when the value arrived may have read it before the value was stamped); never in the clock's own time, since after a clock is set back a new stamp can look old.
 4. A value is marked reliable for sequence only when one pair of readings could hold its stamp, those readings agree within the drift bound, and its margin is within the clock's class.
 
 And in forge-ot, where the judge is wired (FB-389 part 2), the waiting room's laws:
@@ -50,9 +50,9 @@ uv run pytest tests/modules/ot/context/test_waiting_room_exhaustive.py tests/mod
 uv run pytest tests/sample_site/test_a_machines_own_clock.py -q
 ```
 
-About two, three and ten seconds; expected `23 passed`, `27 passed` and `1 passed`. They need nothing beyond the locked dependencies; the last runs a simulated machine on a free local port.
+About ten, three and ten seconds; expected `28 passed`, `38 passed` and `1 passed`. They need nothing beyond the locked dependencies; the last runs a simulated machine on a free local port.
 
-The deeper runs, about half a minute and four seconds, for a change to the judgement or the waiting room:
+The deeper runs, about three minutes and four seconds, for a change to the judgement or the waiting room:
 
 ```bash
 FORGE_CLOCK_JUDGEMENT_DEPTH=5 uv run pytest forge-core/tests/core/test_clock_judgement_exhaustive.py -q
@@ -61,10 +61,10 @@ FORGE_WAITING_ROOM_DEPTH=7 uv run pytest tests/modules/ot/context/test_waiting_r
 
 ## What it does
 
-- **Every sequence** of four intervals between readings (248,832 at depth 5): in each interval the clock holds steady, drifts fast or slow at exactly the bound, is set 0.4 s forward or back in the middle of the interval, or the reading that ends the interval is missing; and that reading errs to one side or the other by nine tenths of its own uncertainty. Readings come once a second, the signed default (O-8). Values occur early and late in every interval and arrive at once or two and a half intervals late. A truth model knows the clock's offset at every instant.
+- **Every sequence** of four intervals between readings (55,648; 839,392 at depth 5): in each interval the clock holds steady, drifts fast or slow at exactly the bound, is set 0.4 s forward or back in the middle of the interval or late in it, inside the exchange of the reading that ends it, or the reading that ends the interval is missing; and the server reads its clock for that reading at nine tenths of the way to one end of the exchange or the other, so a late step can fall after it. Readings come once a second, the signed default (O-8). Values occur early and late in every interval and inside the exchange that ends it, and arrive at once or two and a half intervals late. A truth model knows the clock's offset at every instant. Left out: a clock set twice between two readings (see below).
 - **After the run:** every value judged is held to L-2, every pair to L-1, every value to the wait, and no value is reliable with a margin wider than the class.
 - **A coarse world:** the same at depth 3 with a server whose time is good only to 0.2 s, a reading up to that stale.
-- **Able to fail:** five broken judges must each be caught: one that waits in the clock's own time; one that takes the first pair of readings that could hold a stamp; the first design, a live estimate (B); one that takes where two agreeing readings overlap instead of their span; and a coarse server taken as fine.
+- **Able to fail:** six broken judges must each be caught: one that waits in the clock's own time; one that waits for a reading whose middle came after the value arrived (the rule part 1 shipped, found by the attack on part 2); one that takes the first pair of readings that could hold a stamp; the first design, a live estimate (B); one that takes where two agreeing readings overlap instead of their span; and a coarse server taken as fine.
 - **Not only honest, useful:** a steady clock five minutes off is reliable with a margin under 3 ms; a clock slewed by NTP is reliable at the 500 ppm bound, and a 100 ppm bound raises a false fault on it when readings are 30 s apart.
 - **The waiting room** (`test_waiting_room_exhaustive.py`): every sequence of six steps (16,384 of seven at depth 7) over four actions, each ending in a last reading and again in the module stopping, on the real adapter, its connection manager and the real judge: a value with a stamp arrives, a value with none arrives, the clock is read, a reading brings no time (three make the clock unreadable and release what waits). The room holds two, so a third value fills it. Four broken rooms must each be caught: stampless values that wait (the first wiring of part 2, found by this check), a full room that drops, a release newest first, and values judged as they arrive (shape B). A scratch removal of the release at stop is caught too (`'vvvvvvs': W-1 ... lost [5.0, 6.0]`).
 - **On the real wire** (`test_a_machines_own_clock.py`): the simulated machine's clock 300 s ahead of Forge's, then set 0.4 s forward while it makes parts; every stored record is held to the truth (L-2), the step is said at once on the status (L-4) and nothing stops; the values around the step and the first values, stamped before the clock was first read, are marked not reliable (L-6).
@@ -95,5 +95,6 @@ A finding is reported with its counterexample and written to `BACKLOG.md`. The c
 - **Where readings come from**, exhaustively. The probe, the response header and the burst that finds a server's granularity are held by example (`test_connection_clocks.py`) and on the real wire, not over every sequence.
 - **More than one connection** in the waiting room's check: each connection has a room of its own, so W-2 holds per connection; values of two connections are ordered by their margins (L-1), not by the room.
 - **The sampling bound** of a polled value (FB-415): added to the margin after the judgement, not by it; a gateway's own scan is declared per connection (`server_scan_ms`), and checking it against the spacing of the stamps it sends is written to the backlog.
-- **Clocks that wander faster than the bound** inside one interval, and steps at other points of an interval than its middle.
+- **Clocks that wander faster than the bound** inside one interval, and steps at other points of an interval than its middle or its end.
+- **A clock set twice between two readings**, out and back, a second apart: both readings show the same offset, no reader can see it, and the design does not claim to (the record's "an unseen step", singular). Such sequences are left out of the proof (`one_step_between_readings`); the owner, 2026-12-01: only conditions that could exist are explored.
 - **Reading records back in order** (the read routes, views and data products, L-1 and L-6 there): FB-389's fourth part.

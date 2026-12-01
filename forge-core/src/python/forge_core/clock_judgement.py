@@ -32,7 +32,7 @@ is given readings of.
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -62,6 +62,28 @@ class Condition(StrEnum):
     WIDE = "WIDE"
     #: Three readings in a row without a time: its values are not delivered (O-4).
     UNREADABLE = "UNREADABLE"
+
+
+class Doubt(StrEnum):
+    """Why a value's time is not reliable for sequence: a closed list, so that values stored
+    as not reliable can be counted, alarmed and followed up by cause (FB-420)."""
+
+    #: Two readings either side of it disagree: the clock was set, slewed or misread.
+    MOVED = "the clock moved between two readings"
+    #: The clock repeated the stamp's time after it was set back: more than one stretch could
+    #: hold it.
+    REPEATED = "the clock repeated a time after it was set back"
+    #: The readings agree, but the margin is wider than the clock's class.
+    TOO_WIDE = "the margin is wider than the class"
+    #: Stamped before the oldest reading kept: whether the clock was set before is not known.
+    BEFORE_READINGS = "stamped before the clock's oldest kept reading"
+    #: The stamp puts the value after it reached Forge: not the clock read.
+    AFTER_ARRIVAL = "the stamp puts the value after its arrival"
+    #: Let go before a reading after it came (the clock could not be read, a full room, a
+    #: module that stopped, a collect).
+    NO_READING_AFTER = "judged without a reading after it"
+    #: The value's other stamp shows another clock stamped it than the one read.
+    OTHER_CLOCK = "stamped by another clock than the one read"
 
 
 @dataclass(frozen=True)
@@ -108,6 +130,7 @@ class Judgement:
     margin_seconds: float  # the true time is within source_time plus or minus this
     reliable: bool  # reliable for sequence: one pair of readings, agreeing, within the class
     cause: str | None = None  # why it is not reliable
+    doubt: Doubt | None = None  # the same, as one of a closed list
 
 
 @dataclass(frozen=True)
@@ -115,6 +138,7 @@ class _Point:
     at: float  # Forge's time, seconds since the epoch
     offset: float
     uncertainty: float
+    sent: float  # Forge's time when its request left: the server read its clock after this
 
 
 @dataclass(frozen=True)
@@ -156,6 +180,11 @@ class ClockJudge:
         self._points: list[_Point] = []
         #: The Forge time of each reading, for finding the one before a value's arrival.
         self._ats: list[float] = []
+        #: The Forge time each reading's request left. Only a reading whose request left after
+        #: a value arrived was surely taken after it: the server can read its clock anywhere in
+        #: the exchange, so a reading in flight when the value arrived may have read it before
+        #: the value was stamped (found by the attack on FB-389 part 2).
+        self._sents: list[float] = []
         #: For each pair of readings (j, j + 1): the latest clock time any pair up to it can
         #: have stamped. A search back stops where this falls below a stamp: no earlier pair
         #: can hold it. Dropping old readings keeps it high, which only searches more.
@@ -172,20 +201,26 @@ class ClockJudge:
 
     def observe(self, reading: Reading) -> Condition:
         """Take one reading of the clock. Returns the clock's condition after it."""
-        point = _Point(reading.at, reading.offset_seconds, reading.uncertainty_seconds)
+        point = _Point(
+            reading.at,
+            reading.offset_seconds,
+            reading.uncertainty_seconds,
+            reading.sent.timestamp(),
+        )
         if self._points and point.at <= self._points[-1].at:
             msg = "readings are taken in order of Forge's time"
             raise ValueError(msg)
         if self._points:
-            a = self._points[-1]
-            high = point.at + max(a.offset, point.offset) + point.uncertainty
+            high = self._span(self._points[-1], point)[1]
             self._reach.append(max(high, self._reach[-1]) if self._reach else high)
         self._points.append(point)
         self._ats.append(point.at)
+        self._sents.append(point.sent)
         cutoff = point.at - self.keep_seconds
         while len(self._points) > 2 and self._points[1].at < cutoff:
             del self._points[0]
             del self._ats[0]
+            del self._sents[0]
             del self._reach[0]
         self._missed = 0
         self._good += 1
@@ -206,14 +241,15 @@ class ClockJudge:
 
     def judge(self, stamp: datetime, received: datetime) -> Judgement | None:
         """The time of a value the clock stamped ``stamp`` and that reached Forge at
-        ``received``, or None while no reading taken after it exists (it waits)."""
+        ``received``, or None while no reading taken after it exists (it waits): a reading
+        whose request left after the value arrived."""
         s, arrived = _seconds(stamp), _seconds(received)
-        if not self._points or self._points[-1].at < arrived:
+        if not self._points or self._points[-1].sent < arrived:
             return None
         found = self._candidates(s, arrived)
         if not found:
-            return self._older_than_kept(stamp, s)
-        return self._verdict(stamp, found)
+            return self._no_later_than(self._older_than_kept(stamp, s), received)
+        return self._no_later_than(self._verdict(stamp, found), received)
 
     def judge_without_next(
         self, stamp: datetime, received: datetime, cause: str
@@ -243,11 +279,38 @@ class ClockJudge:
                     0.0,
                 )
             )
-        if not found:
-            return self._older_than_kept(stamp, s)
-        judged = self._verdict(stamp, found)
+        judged = self._older_than_kept(stamp, s) if not found else self._verdict(stamp, found)
+        judged = self._no_later_than(judged, received)
+        # Never reliable, and the caller's cause first: it says why it went without a reading
+        # after it (the clock could not be read, the room was full, the module stopped).
+        said = cause if judged.cause is None else f"{cause}; {judged.cause}"
         return Judgement(
-            judged.source_time, judged.offset_seconds, judged.margin_seconds, False, cause
+            judged.source_time,
+            judged.offset_seconds,
+            judged.margin_seconds,
+            False,
+            said,
+            Doubt.NO_READING_AFTER,
+        )
+
+    def _no_later_than(self, judged: Judgement, received: datetime) -> Judgement:
+        """A value cannot have happened after it reached Forge. A judged time whose whole
+        margin lies after the arrival was not stamped by the clock read, or by one within the
+        drift bound (a clock set back before the value, a stamp from another clock): it is
+        not reliable, and its margin reaches back to the arrival (found by the attack on
+        FB-389 part 2: a stamp an hour ahead was stored an hour after it arrived, its margin
+        near zero and its cause "older than kept")."""
+        late = (judged.source_time - received).total_seconds() - judged.margin_seconds
+        if late <= 0:
+            return judged
+        return Judgement(
+            judged.source_time,
+            judged.offset_seconds,
+            judged.margin_seconds + late,
+            False,
+            f"the stamp puts the value {late:.3f} s after it reached Forge: it was not made by "
+            "the clock read",
+            Doubt.AFTER_ARRIVAL,
         )
 
     def _candidates(self, s: float, arrived: float) -> list[_Bracket]:
@@ -255,36 +318,49 @@ class ClockJudge:
         clock times can hold the stamp, whichever offset held: after a step back a pair's
         span repeats times the clock had already used."""
         found: list[_Bracket] = []
-        last = min(bisect_right(self._ats, arrived) - 1, len(self._points) - 2)
+        # The pairs up to the first reading whose request left after the value arrived: the
+        # readings in flight when it arrived pair with it too (L-3, the waiting half).
+        last = min(bisect_left(self._sents, arrived) - 1, len(self._points) - 2)
         for j in range(last, -1, -1):
             if self._reach[j] < s:
                 break  # no pair up to here can have stamped it
             a, b = self._points[j], self._points[j + 1]
-            if (
-                a.at + min(a.offset, b.offset) - a.uncertainty
-                <= s
-                <= b.at + max(a.offset, b.offset) + b.uncertainty
-            ):
+            low, high = self._span(a, b)
+            if low <= s <= high:
                 found.append(self._bracket(s, a, b))
         return found
+
+    def _span(self, a: _Point, b: _Point) -> tuple[float, float]:
+        """The clock times the clock can have shown between readings ``a`` and ``b``: from the
+        start of ``a``'s exchange to the end of ``b``'s, at any offset either reading allows,
+        widened by the drift across the pair. Each offset is taken with its own uncertainty:
+        a clock set just after the server read it for ``a`` shows ``b``'s offset from inside
+        ``a``'s exchange (found when the proof gained steps inside an exchange, FB-389 part 2)."""
+        drift = self.drift_bound * (b.at - a.at)
+        low = (a.at - a.uncertainty) + min(a.offset - a.uncertainty, b.offset - b.uncertainty)
+        high = (b.at + b.uncertainty) + max(a.offset + a.uncertainty, b.offset + b.uncertainty)
+        return low - drift, high + drift
 
     def _verdict(self, stamp: datetime, found: list[_Bracket]) -> Judgement:
         low = min(one.low for one in found)
         high = max(one.high for one in found)
         offset, margin = (low + high) / 2, (high - low) / 2
-        cause = None
+        cause, doubt = None, None
         if len(found) > 1:
+            doubt = Doubt.REPEATED
             cause = (
                 f"the clock repeated this time: it was set back, and the stamp could belong to "
                 f"{len(found)} stretches of its readings"
             )
         elif not found[0].agree:
+            doubt = Doubt.MOVED
             cause = (
                 f"the clock moved {found[0].moved:+.6f} s between two readings "
                 f"{found[0].apart:.3f} s apart, more than it can drift: it was set, slewed "
                 "or misread"
             )
         elif margin > self.tolerance_seconds:
+            doubt = Doubt.TOO_WIDE
             cause = (
                 f"the margin is {margin * 1000:.3f} ms, wider than the class's "
                 f"{self.tolerance_seconds * 1000:g} ms"
@@ -295,6 +371,7 @@ class ClockJudge:
             margin_seconds=margin,
             reliable=cause is None,
             cause=cause,
+            doubt=doubt,
         )
 
     def _bracket(self, s: float, a: _Point, b: _Point) -> _Bracket:
@@ -309,13 +386,20 @@ class ClockJudge:
         """
         moved, apart = b.offset - a.offset, b.at - a.at
         agree = abs(moved) <= a.uncertainty + b.uncertainty + self.drift_bound * apart
-        # Where the value lies in Forge's time, about: the stamp less reading a's offset. The
-        # true offset can differ from that by a's uncertainty and the drift across the pair,
-        # so each distance is taken at its longest.
-        guess = s - a.offset
-        slack = a.uncertainty + self.drift_bound * apart
-        from_a = max(0.0, guess - a.at + slack)
-        from_b = max(0.0, b.at - guess + slack)
+        if agree:
+            # Where the value lies in Forge's time, about: the stamp less reading a's offset.
+            # The true offset can differ from that by an unseen step (up to both readings'
+            # uncertainty) and the drift across the pair, so each distance is taken at its
+            # longest.
+            guess = s - a.offset
+            slack = a.uncertainty + b.uncertainty + self.drift_bound * apart
+            from_a = max(0.0, guess - a.at + slack)
+            from_b = max(0.0, b.at - guess + slack)
+        else:
+            # A step between them: the stamp says nothing sure of where the value lies in the
+            # pair, so it can be anywhere in it (found when the proof gained steps inside an
+            # exchange, FB-389 part 2: a guess by a's offset put it a step's length wrong).
+            from_a = from_b = apart + a.uncertainty + b.uncertainty
         low = min(
             a.offset - a.uncertainty - self.drift_bound * from_a,
             b.offset - b.uncertainty - self.drift_bound * from_b,
@@ -336,6 +420,7 @@ class ClockJudge:
             offset_seconds=oldest.offset,
             margin_seconds=margin,
             reliable=False,
+            doubt=Doubt.BEFORE_READINGS,
             cause=(
                 f"the stamp is {back:.3f} s older than the clock's oldest kept reading: whether "
                 "the clock was set before it is not known"

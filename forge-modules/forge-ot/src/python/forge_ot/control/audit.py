@@ -38,7 +38,7 @@ from forge_core.models.contextual_record import (
 from forge_ot.control.models import WriteOrigin, WriteResult, WriteStatus
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Callable
 
 OT_ADAPTER_ID = "forge-ot"
 OT_ADAPTER_VERSION = "0.1.0"
@@ -124,8 +124,8 @@ def write_result_to_record(
         "reason_code",
         "staged_at",
         "stage_attempt",
-        # the condition of the target controller's clock when the write was recorded:
-        # a write to a controller whose clock is in fault goes through, marked (FB-389, O-7)
+        # the condition of the target controller's clock when the write was sent, carried on
+        # the write's own result: a write to a clock in fault goes through, marked (FB-389, O-7)
         "clock_condition",
         "clock_cause",
     ):
@@ -185,13 +185,8 @@ class ContextualRecordAuditSink:
         system: str = "forge-ot",
         site: str | None = None,
         now: Callable[[], datetime] | None = None,
-        clock_of: Callable[[str], Awaitable[tuple[str, str | None] | None]] | None = None,
     ) -> None:
         self._sink = record_sink
-        #: ``await clock_of(tag_path)`` -> (the condition of the clock of the tag's
-        #: controller as it stands, and why when it is not steady), or None for a tag with no
-        #: controller (FB-389, O-7).
-        self._clock_of = clock_of
         self._adapter_id = adapter_id
         self._adapter_version = adapter_version
         self._schema_ref = schema_ref
@@ -212,10 +207,6 @@ class ContextualRecordAuditSink:
         )
 
     async def write_audit_record(self, record: dict[str, Any]) -> None:
-        if self._clock_of is not None and record.get("tag_path"):
-            clock = await self._clock_of(str(record["tag_path"]))
-            if clock is not None:
-                record = {**record, "clock_condition": clock[0], "clock_cause": clock[1]}
         await self._sink.write_batch([self.to_record(record)])
         self.records_written += 1
 

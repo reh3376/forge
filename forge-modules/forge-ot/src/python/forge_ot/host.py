@@ -201,6 +201,10 @@ class OTModuleHost:
             "tags_dir": str(self.tags_dir) if self.tags_dir else None,
             "tags_loaded": self.tags_loaded,
             "adapter_state": self.adapter.state.value,
+            # values stored as not reliable for sequence, and values let go before the next
+            # reading of their clock, by cause (FB-389; the alert and the issue are FB-420)
+            "not_reliable": dict(self.adapter.not_reliable),
+            "released_early": dict(self.adapter.released_early),
             "control": runtime.status() if runtime is not None else None,
             "hub_link": self._link_status(),
         }

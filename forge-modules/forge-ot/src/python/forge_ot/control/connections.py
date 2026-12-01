@@ -34,10 +34,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import itertools
 import logging
+import math
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 from forge_core.clock import (
@@ -46,7 +50,7 @@ from forge_core.clock import (
     source_clock_name,
     tolerance_for_class,
 )
-from forge_core.clock_judgement import ClockJudge, Condition, Reading
+from forge_core.clock_judgement import UNREADABLE_AFTER, ClockJudge, Condition, Reading
 from forge_ot.opcua_client.paths import PathNormalizer
 from forge_ot.opcua_client.types import ConnectionState
 from forge_ot.tag_engine.providers.acquisition import AcquisitionEngine
@@ -74,11 +78,14 @@ MIN_CLOCK_PROBE_INTERVAL_SECONDS = 1.0
 #: The class an OT link is held to when neither its spec nor the module's FACTS section
 #: declares one (one-clock record P-8: polled values from NTP-synced devices and servers).
 DEFAULT_OT_TOLERANCE_CLASS = "T0"
-#: Readings taken when a connection is first made, and how far apart: they measure how
-#: coarse the server's time is (a ``CurrentTime`` refreshed once a second, FB-401) and give
-#: the judge its first readings before anything is subscribed (FB-412).
+#: Readings taken when a connection is first made, before anything is subscribed (FB-412):
+#: the first ``BURST_READINGS`` back to back, to see whether the server's time is new at every
+#: reading; then, a little apart, until it has changed twice, for a server that refreshes it
+#: only so often (FB-401), for no longer than ``BURST_LIMIT_SECONDS``. Three readings in a
+#: row with no time end it at once (FB-411).
 BURST_READINGS = 12
-BURST_SPACING_SECONDS = 0.1
+BURST_SPACING_SECONDS = 0.05
+BURST_LIMIT_SECONDS = 3.0
 #: A clock that could not be read is read again over a session of its own, no more often
 #: than this: a session a second to a server that does not answer helps no one.
 UNREADABLE_PROBE_SECONDS = 5.0
@@ -149,6 +156,11 @@ def default_client_factory(spec: PlcConnectionSpec) -> Any:
     return OpcUaClient(endpoint, name=spec.name, security=security)
 
 
+def _seconds_of(sample: ClockSample) -> float:
+    """The middle of an exchange, in Forge's time (seconds since the epoch)."""
+    return (sample.sent_at.timestamp() + sample.received_at.timestamp()) / 2
+
+
 def client_health(client: Any) -> Any:
     """``client.health``, a property on ``OpcUaClient`` and a method on the test doubles."""
     health = getattr(client, "health", None)
@@ -163,22 +175,53 @@ def default_provider_factory(
     return OpcUaProvider(name=name, registry=registry, client=client, path_normalizer=normalizer)
 
 
-def granularity_of(readings: list[tuple[float, datetime]]) -> float:
-    """How coarse a server's time is, from readings taken a short way apart.
+def period_of(readings: list[tuple[float, datetime]]) -> float | None:
+    """How often a server refreshes its time, from readings taken close together: the
+    longest it stayed the same between two changes, plus the spacing of the readings. A
+    time new at every reading is refreshed at least that often. None when it did not change
+    twice: then nothing was seen of its period (found by the attack on FB-389 part 2: a burst
+    a tenth of a second apart took a time refreshed every twentieth as fine, and one
+    refreshed every five seconds as good to one)."""
+    if len(readings) < 2:
+        return None
+    spacing = max(b[0] - a[0] for a, b in pairwise(readings))
+    changes = [i for i in range(1, len(readings)) if readings[i][1] != readings[i - 1][1]]
+    if len(changes) == len(readings) - 1:
+        return spacing
+    if len(changes) < 2:
+        return None
+    return max(readings[j][0] - readings[i][0] for i, j in pairwise(changes)) + spacing
 
-    ``readings`` are (Forge's time, the server's time). A time that stays the same across
-    readings while Forge's moves on is refreshed only so often: the longest such stretch
-    is how stale a reading of it can be. A server whose time moves at every reading is
-    taken as fine (0).
+
+@dataclass
+class _Freshness:
+    """How stale a server's time can be at each reading, from what its readings show.
+
+    A time that changed since the reading before is no staler than the gap between the two,
+    nor than the period the server was seen to refresh it in. A time that did not change is
+    no staler than the time since the reading before it first appeared; a stretch longer than
+    the period seen shows the period was longer. None: nothing bounds it yet.
     """
-    longest, start = 0.0, 0
-    for i in range(1, len(readings) + 1):
-        if i == len(readings) or readings[i][1] != readings[start][1]:
-            if i - start > 1:
-                spacing = (readings[i - 1][0] - readings[start][0]) / (i - 1 - start)
-                longest = max(longest, readings[i - 1][0] - readings[start][0] + spacing)
-            start = i
-    return longest
+
+    period: float | None = None
+    shown: datetime | None = None
+    at: float | None = None
+    #: The reading before the time now shown first appeared.
+    since: float | None = None
+
+    def bound(self, shown: datetime, at: float) -> float | None:
+        if self.shown is None or self.at is None:
+            bound = self.period
+        elif shown != self.shown:
+            self.since = self.at
+            gap = at - self.at
+            bound = gap if self.period is None else min(gap, self.period)
+        else:
+            bound = None if self.since is None else at - self.since
+            if bound is not None and self.period is not None and bound > self.period:
+                self.period = bound
+        self.shown, self.at = shown, at
+        return bound
 
 
 @dataclass(frozen=True)
@@ -225,10 +268,24 @@ class _Entry:
     clock_refusals: int = 0
     #: Readings no later than the one before, in Forge's own time: not counted either way.
     readings_set_aside: int = 0
-    #: How coarse the server's ``CurrentTime`` and its response header times are, and which
-    #: of the two the readings use (the finer), measured when the connection was made.
-    granularity: dict[str, float] = field(default_factory=dict)
+    #: Answers with a time nothing yet bounds the staleness of (a server's time not seen to
+    #: change since it was first read): not counted either way.
+    readings_unbounded: int = 0
+    #: How stale each of the server's times (``current_time``, ``header``) can be at a
+    #: reading, and which of the two the readings use: the header only when it is finer and
+    #: agrees with ``CurrentTime`` (found by the attack on FB-389 part 2: a header from
+    #: another clock was taken and a 300 s offset disappeared).
+    freshness: dict[str, _Freshness] = field(default_factory=dict)
     reading_source: str = "current_time"
+    reading_source_cause: str | None = None
+    #: The condition the clock listeners were last told, and the lock that keeps the telling
+    #: in order: each change told once, the last one told the one that holds.
+    told: Condition = Condition.UNREAD
+    telling: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: A restart is under way: its own first reading reads the clock, nothing else does.
+    restarting: bool = False
+    #: Set when an operator changes the reading interval: the reader wakes at once.
+    interval_changed: asyncio.Event = field(default_factory=asyncio.Event)
     #: The last Read response's header, seen by the client's tap: the probe's own exchange.
     last_header: ClockSample | None = None
     reader: asyncio.Task[None] | None = None
@@ -466,7 +523,11 @@ class PlcConnectionManager:
             interval = entry.clock_probe_interval
             if entry.judge.condition is Condition.UNREADABLE:
                 interval = max(interval, UNREADABLE_PROBE_SECONDS)
-            await asyncio.sleep(interval)
+            entry.interval_changed.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(entry.interval_changed.wait(), timeout=interval)
+            if entry.interval_changed.is_set():
+                continue  # a new interval: it counts from now
             try:
                 await self.read_clock(entry.spec.name)
             except asyncio.CancelledError:
@@ -534,6 +595,8 @@ class PlcConnectionManager:
         """
         entry = self._entry(name)
         condition = entry.judge.condition
+        if entry.restarting:
+            return condition  # the restart reads the clock itself
         if condition is Condition.UNREADABLE:
             await self._read_unreadable(entry)
         elif (
@@ -543,11 +606,12 @@ class PlcConnectionManager:
             await self._read_once(entry)
         else:
             return condition
-        await self._after_reading(entry, condition)
+        await self._after_reading(entry)
         return entry.judge.condition
 
-    async def _probe(self, entry: _Entry) -> Reading | str:
-        """One exchange with the clock: a reading, or why it brought no time."""
+    async def _exchange(self, entry: _Entry) -> tuple[ClockSample, ClockSample | None] | str:
+        """One exchange with the clock: its ``CurrentTime`` and, when the client's tap saw
+        it, the same exchange's response header; or why it brought no time."""
         entry.probes += 1
         entry.last_probe_at = self._now()
         timeout = max(entry.spec.request_timeout_ms / 1000.0, 0.1)
@@ -561,28 +625,38 @@ class PlcConnectionManager:
             return f"the probe failed: {type(exc).__name__}: {exc}"
         if sample is None:
             return "the server answered without a time"
-        current = Reading(
-            sample.sent_at,
-            sample.server_time,
-            sample.received_at,
-            entry.granularity.get("current_time", 0.0),
-        )
         header = entry.last_header
-        if (
-            entry.reading_source == "header"
-            and header is not None
-            and sample.sent_at - timedelta(seconds=SAME_EXCHANGE_SECONDS) <= header.sent_at
-            and header.received_at <= sample.received_at + timedelta(seconds=SAME_EXCHANGE_SECONDS)
+        same = timedelta(seconds=SAME_EXCHANGE_SECONDS)
+        if header is not None and not (
+            sample.sent_at - same <= header.sent_at
+            and header.received_at <= sample.received_at + same
         ):
-            return Reading(
-                header.sent_at,
-                header.server_time,
-                header.received_at,
-                entry.granularity.get("header", 0.0),
-            )
-        return current
+            header = None  # not this exchange's
+        return sample, header
 
-    def _take(self, entry: _Entry, got: Reading | str) -> None:
+    def _reading(
+        self, entry: _Entry, sample: ClockSample, header: ClockSample | None
+    ) -> Reading | None:
+        """The reading of the chosen source, with how stale its time can be."""
+        source = entry.reading_source if header is not None else "current_time"
+        taken = header if source == "header" and header is not None else sample
+        fresh = entry.freshness.setdefault(source, _Freshness())
+        bound = fresh.bound(taken.server_time, _seconds_of(taken))
+        if bound is None:
+            return None  # nothing yet bounds how stale it is: neither a reading nor a miss
+        return Reading(taken.sent_at, taken.server_time, taken.received_at, bound)
+
+    async def _probe(self, entry: _Entry) -> Reading | str | None:
+        """One exchange with the clock: a reading, or why it brought no time."""
+        got = await self._exchange(entry)
+        if isinstance(got, str):
+            return got
+        return self._reading(entry, *got)
+
+    def _take(self, entry: _Entry, got: Reading | str | None) -> None:
+        if got is None:
+            entry.readings_unbounded += 1
+            return
         if isinstance(got, Reading):
             try:
                 entry.judge.observe(got)
@@ -599,11 +673,35 @@ class PlcConnectionManager:
         entry.last_error = f"clock: {got}"
         entry.judge.missed(got, self._now())
 
+    def _period_known(self, entry: _Entry) -> bool:
+        fresh = entry.freshness.get(entry.reading_source)
+        return fresh is not None and fresh.period is not None
+
+    async def _read_burst(self, entry: _Entry) -> None:
+        """A reading taken as a burst: when the server's period is not known, a single
+        reading can only be bounded by the gap since the one before, and a clock that was
+        never measured would stay in fault however fine its server."""
+        events = await self._burst(entry)
+        self._choose_source(entry, [e for e in events if not isinstance(e, str)])
+        for event in events:
+            self._take(entry, event if isinstance(event, str) else self._reading(entry, *event))
+
     async def _read_once(self, entry: _Entry) -> None:
+        if not self._period_known(entry):
+            try:
+                await self._read_burst(entry)
+            except ConnectionError as exc:
+                entry.last_error = f"liveness: {exc}"  # the supervisor restarts it (FB-411)
+            return
+        restarts = entry.restarts
         got = await self._probe(entry)
-        if isinstance(got, str) and self._connection_state(entry) != ConnectionState.CONNECTED:
-            # The session is gone (FB-070): the supervisor restarts it. That is not a clock
-            # that will not answer, and it does not count as one (FB-411).
+        replaced = entry.restarting or entry.restarts != restarts
+        if isinstance(got, str) and (
+            replaced or self._connection_state(entry) != ConnectionState.CONNECTED
+        ):
+            # The session is gone (FB-070), or a restart replaced it while the probe was out:
+            # the supervisor restarts it. That is not a clock that will not answer, and it does
+            # not count as one (FB-411).
             entry.last_error = f"liveness: {got}"
             return
         self._take(entry, got)
@@ -621,7 +719,13 @@ class PlcConnectionManager:
             self._take(entry, f"the probe could not connect: {type(exc).__name__}: {exc}")
             return
         try:
-            self._take(entry, await self._probe(entry))
+            if self._period_known(entry):
+                self._take(entry, await self._probe(entry))
+            else:
+                try:
+                    await self._read_burst(entry)
+                except ConnectionError as exc:
+                    self._take(entry, f"the session of its own ended: {exc}")
         finally:
             with contextlib.suppress(Exception):
                 await entry.client.disconnect()
@@ -629,52 +733,25 @@ class PlcConnectionManager:
     async def _first_readings(self, entry: _Entry) -> None:
         """Read the clock before anything is subscribed (FB-412), on every start.
 
-        The first time, a short burst also measures how coarse the server's time is, from
-        its ``CurrentTime`` and from its response headers, and the finer is used. Raises
-        when no reading came: the provider does not start, and the supervisor tries again.
+        The first time, a burst also finds how stale each of the server's times can be, and
+        the readings use the finer, if it agrees with ``CurrentTime``. Every reading and every
+        probe that brought no time reaches the judge in the order it was taken, and three of
+        those in a row end the burst (FB-411). A session that ends meanwhile is not the
+        clock's fault: the start fails as a connection failure, and nothing is counted.
+        Raises when no reading came: the provider does not start, and the supervisor tries
+        again.
         """
-        before = entry.judge.condition
-        if before is Condition.UNREAD:
-            current: list[tuple[float, datetime]] = []
-            headers: list[tuple[float, datetime]] = []
-            taken: list[tuple[Reading, ClockSample | None]] = []
-            for n in range(BURST_READINGS):
-                if n:
-                    await asyncio.sleep(BURST_SPACING_SECONDS)
-                got = await self._probe(entry)
-                if isinstance(got, str):
-                    self._take(entry, got)  # a probe with no time counts, here too (FB-411)
-                    continue
-                header = entry.last_header
-                if header is None or not got.sent <= header.received_at <= got.received:
-                    header = None  # not this exchange's
-                current.append((got.at, got.clock))
-                if header is not None:
-                    headers.append((got.at, header.server_time))
-                taken.append((got, header))
-            entry.granularity["current_time"] = granularity_of(current)
-            if headers and len(headers) == len(current):
-                entry.granularity["header"] = granularity_of(headers)
-                if entry.granularity["header"] < entry.granularity["current_time"]:
-                    entry.reading_source = "header"
-            for got, header in taken:
-                if entry.reading_source == "header" and header is not None:
-                    reading = Reading(
-                        header.sent_at,
-                        header.server_time,
-                        header.received_at,
-                        entry.granularity["header"],
-                    )
-                else:
-                    reading = Reading(
-                        got.sent, got.clock, got.received, entry.granularity["current_time"]
-                    )
-                self._take(entry, reading)
+        if entry.judge.condition is Condition.UNREAD or not self._period_known(entry):
+            await self._read_burst(entry)
         else:
-            self._take(entry, await self._probe(entry))
+            got = await self._exchange(entry)
+            if isinstance(got, str) and self._connection_state(entry) != ConnectionState.CONNECTED:
+                msg = f"the session ended while the clock of '{entry.spec.name}' was read: {got}"
+                raise ConnectionError(msg)
+            self._take(entry, got if isinstance(got, str) else self._reading(entry, *got))
         # Inside the provider's own start: a clock found unreadable here fails the start,
         # which is the stop; the provider is not stopped from within it.
-        await self._after_reading(entry, before, starting=True)
+        await self._after_reading(entry, starting=True)
         if entry.judge.condition in (Condition.UNREAD, Condition.UNREADABLE):
             cause = self.clock_refusal_cause(entry.spec.name) or "no reading"
             raise ClockRefusedError(
@@ -682,38 +759,135 @@ class PlcConnectionManager:
                 cause=entry.judge.condition.value.lower(),
             )
 
-    async def _after_reading(
-        self, entry: _Entry, before: Condition, *, starting: bool = False
+    async def _burst(self, entry: _Entry) -> list[tuple[ClockSample, ClockSample | None] | str]:
+        events: list[tuple[ClockSample, ClockSample | None] | str] = []
+        times: list[tuple[float, datetime]] = []
+        headers: list[tuple[float, datetime]] = []
+        missed = 0
+        began = time.monotonic()
+        for n in itertools.count():
+            if n >= BURST_READINGS and BURST_SPACING_SECONDS:
+                await asyncio.sleep(BURST_SPACING_SECONDS)
+            got = await self._exchange(entry)
+            if isinstance(got, str):
+                if self._connection_state(entry) != ConnectionState.CONNECTED:
+                    msg = (
+                        f"the session ended while the clock of '{entry.spec.name}' was first "
+                        f"read: {got}"
+                    )
+                    raise ConnectionError(msg)
+                events.append(got)
+                missed += 1
+                if missed >= UNREADABLE_AFTER:
+                    break
+                continue
+            missed = 0
+            events.append(got)
+            sample, header = got
+            times.append((_seconds_of(sample), sample.server_time))
+            if header is not None:
+                headers.append((_seconds_of(header), header.server_time))
+            # until CurrentTime's own period is seen: the header is used only when it agrees
+            # with CurrentTime, and that needs CurrentTime bounded
+            if len(times) >= BURST_READINGS and period_of(times) is not None:
+                break
+            if time.monotonic() - began >= BURST_LIMIT_SECONDS:
+                break
+        if times and period_of(times) is None:
+            entry.last_error = (
+                f"clock: the server's CurrentTime did not change twice in {len(times)} readings "
+                f"over {time.monotonic() - began:.1f} s: how stale it is cannot be known"
+            )
+        return events
+
+    def _choose_source(
+        self, entry: _Entry, taken: list[tuple[ClockSample, ClockSample | None]]
     ) -> None:
-        """Tell the values waiting on the clock, then act on a change of its condition."""
+        """Use the response header only when it is finer than ``CurrentTime`` and the two
+        agree within what each can be stale by: otherwise ``CurrentTime``, the clock node."""
+        times = [(_seconds_of(s), s.server_time) for s, _ in taken]
+        entry.freshness = {"current_time": _Freshness(period=period_of(times))}
+        entry.reading_source, entry.reading_source_cause = "current_time", None
+        if not taken or any(header is None for _, header in taken):
+            return
+        headers = [(_seconds_of(h), h.server_time) for _, h in taken if h is not None]
+        header_period = period_of(headers)
+        current_period = entry.freshness["current_time"].period
+        entry.freshness["header"] = _Freshness(period=header_period)
+        if header_period is None or (
+            current_period is not None and header_period >= current_period
+        ):
+            return
+        trial_current, trial_header = (
+            _Freshness(period=current_period),
+            _Freshness(period=header_period),
+        )
+        compared = 0
+        for sample, header in taken:
+            assert header is not None
+            b_current = trial_current.bound(sample.server_time, _seconds_of(sample))
+            b_header = trial_header.bound(header.server_time, _seconds_of(header))
+            if b_current is None or b_header is None:
+                continue
+            current = Reading(sample.sent_at, sample.server_time, sample.received_at, b_current)
+            other = Reading(header.sent_at, header.server_time, header.received_at, b_header)
+            apart = abs(current.offset_seconds - other.offset_seconds)
+            if apart > current.uncertainty_seconds + other.uncertainty_seconds:
+                entry.reading_source_cause = (
+                    "the response header's clock is "
+                    f"{other.offset_seconds - current.offset_seconds:+.6f} s from CurrentTime: "
+                    "another clock stamps it, so CurrentTime is read"
+                )
+                logger.warning("PLC %s: %s", entry.spec.name, entry.reading_source_cause)
+                return
+            compared += 1
+        if compared >= 2:
+            entry.reading_source = "header"
+
+    async def _after_reading(self, entry: _Entry, *, starting: bool = False) -> None:
+        """Tell the values waiting on the clock, then act on a change of its condition.
+
+        The listeners hear each change once and in order, the last one told being the one
+        that holds: what was last told is kept, not what a reading saw before it began (found
+        by the attack on FB-389 part 2: a reading that began before a restart told a stale
+        change, and a clock in fault was hidden from the module's health). A restart after
+        the clock is readable again comes after the telling, so whatever its own reading
+        finds is told after it.
+        """
         for listener in list(self._reading_listeners):
             await self._call(listener, entry.spec.name)
-        condition = entry.judge.condition
-        if condition is before:
-            return
-        name = entry.spec.name
-        cause = entry.judge.describe()["cause"]
-        if condition is Condition.UNREADABLE:
-            entry.clock_refusals += 1
-            entry.last_error = cause
-            entry.next_retry_at = None
-            # No reading to act on (the signed O-4): stop pulling. A refusal, not a recovery.
-            if not starting:
-                with contextlib.suppress(Exception):
-                    await entry.provider.stop()
-            logger.error("PLC %s clock unreadable: %s", name, cause)
-        elif before is Condition.UNREADABLE and not starting:
-            logger.warning("PLC %s clock readable again (%s)", name, condition.value)
-            entry.last_error = None
+        restart = False
+        async with entry.telling:
+            condition, previous = entry.judge.condition, entry.told
+            if condition is previous:
+                return
+            entry.told = condition
+            name = entry.spec.name
+            cause = entry.judge.describe()["cause"]
+            if condition is Condition.UNREADABLE:
+                entry.clock_refusals += 1
+                entry.last_error = cause
+                entry.next_retry_at = None
+                # No reading to act on (the signed O-4): stop pulling. A refusal, not a
+                # recovery.
+                if not starting:
+                    with contextlib.suppress(Exception):
+                        await entry.provider.stop()
+                logger.error("PLC %s clock unreadable: %s", name, cause)
+            elif previous is Condition.UNREADABLE and not starting:
+                logger.warning("PLC %s clock readable again (%s)", name, condition.value)
+                entry.last_error = None
+                restart = True
+            elif condition is Condition.WIDE:
+                logger.error("PLC %s clock in fault: %s", name, cause)
+            elif previous is Condition.WIDE:
+                logger.warning("PLC %s clock steady again", name)
+            for listener in list(self._clock_listeners):
+                await self._call(listener, name, previous, condition, cause)
+        if restart:
             logger.info(
                 "PLC supervisor: %s", await self._restart(entry, reason="clock readable again")
             )
-        elif condition is Condition.WIDE:
-            logger.error("PLC %s clock in fault: %s", name, cause)
-        elif before is Condition.WIDE:
-            logger.warning("PLC %s clock steady again", name)
-        for listener in list(self._clock_listeners):
-            await self._call(listener, name, before, condition, cause)
 
     @staticmethod
     async def _call(listener: Callable[..., Any], *args: Any) -> None:
@@ -736,7 +910,7 @@ class PlcConnectionManager:
         ``ValueError`` below the 1 s minimum.
         """
         entry = self._entry(name)
-        if seconds < MIN_CLOCK_PROBE_INTERVAL_SECONDS:
+        if not math.isfinite(seconds) or seconds < MIN_CLOCK_PROBE_INTERVAL_SECONDS:
             msg = (
                 f"clock probe interval for '{name}' must be at least "
                 f"{MIN_CLOCK_PROBE_INTERVAL_SECONDS:g} s; got {seconds!r}"
@@ -746,6 +920,7 @@ class PlcConnectionManager:
         entry.clock_probe_interval = float(seconds)
         entry.clock_probe_set_by = requested_by or "anonymous"
         entry.clock_probe_set_at = self._now()
+        entry.interval_changed.set()  # in force now, not after the old interval
         logger.info(
             "PLC %s: clock probe interval %gs -> %gs (by %s)",
             name,
@@ -783,6 +958,7 @@ class PlcConnectionManager:
     async def _restart(self, entry: _Entry, *, reason: str) -> str:
         name = entry.spec.name
         entry.restarts += 1
+        entry.restarting = True
         try:
             await self.engine.restart_provider(name)
         except Exception as exc:
@@ -794,6 +970,8 @@ class PlcConnectionManager:
                 f"{name}: restart ({reason}) failed: {entry.last_error}; "
                 f"retry at {entry.next_retry_at:%H:%M:%S}"
             )
+        finally:
+            entry.restarting = False
         entry.backoff = max(entry.spec.reconnect_interval_ms / 1000.0, 0.1)
         entry.next_retry_at = None
         entry.last_error = None
@@ -881,12 +1059,17 @@ class PlcConnectionManager:
             "clock_samples": entry.clock_samples,
             "clock_unreadable": entry.clock_unreadable,
             "clock_readings_set_aside": entry.readings_set_aside,
+            "clock_readings_unbounded": entry.readings_unbounded,
             "clock_state": judged["condition"],
             "clock_refusals": entry.clock_refusals,
             "clock": judged
             | {
-                "granularity_seconds": dict(entry.granularity),
+                # how often each of the server's times was seen to change (None: not seen)
+                "granularity_seconds": {
+                    source: fresh.period for source, fresh in entry.freshness.items()
+                },
                 "reading_source": entry.reading_source,
+                "reading_source_cause": entry.reading_source_cause,
                 "server_scan_seconds": entry.clock.server_scan_seconds,
             },
             "last_error": entry.last_error,

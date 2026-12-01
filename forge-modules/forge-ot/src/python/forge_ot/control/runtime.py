@@ -98,8 +98,11 @@ class RegistryTagIO:
         acquisition: Any | None = None,
         live_reads: bool = True,
         refusal_for: Callable[[str], str | None] | None = None,
+        clock_of: Callable[[str], tuple[str, str | None] | None] | None = None,
     ) -> None:
         self._registry = registry
+        #: ``clock_of(connection_name)`` -> the condition of its clock and why (FB-389).
+        self._clock_of = clock_of
         self._providers: dict[str, Any] = dict(providers or {})
         self._acquisition = acquisition
         self._live_reads = live_reads
@@ -145,7 +148,7 @@ class RegistryTagIO:
         tag_value = await self._registry.get_value(tag_path)
         return None if tag_value is None else tag_value.value
 
-    async def write_tag(self, tag_path: str, value: Any) -> None:
+    async def write_tag(self, tag_path: str, value: Any) -> dict[str, Any] | None:
         tag = await self._registry.get_definition(tag_path)
         if tag is None:
             msg = f"unknown tag '{tag_path}'"
@@ -155,6 +158,10 @@ class RegistryTagIO:
             return
         if isinstance(tag, StandardTag):
             self._refuse_if_clock_refused(tag, tag_path, "write")
+            # The clock as it stood when the write passed its check, with nothing awaited in
+            # between: handed back with the write and carried on its own result, so its audit
+            # record says it (O-7), never another write's mark nor a later reading's.
+            clock = self._clock_of(tag.connection_name) if self._clock_of else None
             provider = self._provider_for(tag)
             if provider is None:
                 msg = f"no OPC-UA provider for connection '{tag.connection_name}' ({tag_path})"
@@ -163,7 +170,9 @@ class RegistryTagIO:
             if not ok:
                 msg = f"OPC-UA provider refused write to {tag_path}"
                 raise RuntimeError(msg)
-            return
+            if clock is None:
+                return None
+            return {"clock_condition": clock[0], "clock_cause": clock[1]}
         msg = f"tag '{tag_path}' ({type(tag).__name__}) is not writable"
         raise TypeError(msg)
 
@@ -266,6 +275,7 @@ class ControlRuntime:
                 refusal_for=(
                     self.connections.clock_refusal_cause if self.connections is not None else None
                 ),
+                clock_of=self._clock_of if self.connections is not None else None,
             )
         )
 
@@ -304,7 +314,6 @@ class ControlRuntime:
                 deps.record_sink,
                 site=config.site,
                 now=deps.now,
-                clock_of=self._clock_of_tag if self.connections is not None else None,
             )
             self.audit.add_sink(self.record_audit)
         # Own publisher for ``mqtt.mode == "external"`` (FB-067); local mode publishes
@@ -466,15 +475,9 @@ class ControlRuntime:
 
     # -- feeding and publishing -----------------------------------------------
 
-    async def _clock_of_tag(self, tag_path: str) -> tuple[str, str | None] | None:
-        """The condition of the clock of the controller a tag is on, and why, as it stands
-        now: for a write's audit record (O-7). Asked when the record is made, so that no
-        write carries another's mark."""
-        if self.connections is None or self._registry is None:
-            return None
-        tag = await self._registry.get_definition(tag_path)
-        connection = getattr(tag, "connection_name", None)
-        judge = self.connections.judge(connection) if connection else None
+    def _clock_of(self, connection: str) -> tuple[str, str | None] | None:
+        """The condition of a connection's clock and why, as it stands (FB-389)."""
+        judge = self.connections.judge(connection) if self.connections is not None else None
         if judge is None:
             return None
         said = judge.describe()
@@ -499,6 +502,10 @@ class ControlRuntime:
         if condition in (Condition.WIDE, Condition.UNREADABLE):
             self._clock_alarms[name] = await engine.trigger_alarm(
                 name=f"CLOCK_{condition.value} {name}",
+                # The engine keeps one alarm per tag path and type: one per connection and
+                # condition, so two controllers never share one (found by the attack on
+                # FB-389 part 2).
+                tag_path=f"clock/{name}/{condition.value}",
                 priority="HIGH",
                 description=cause or condition.value,
                 alarm_type=AlarmType.COMMUNICATION,

@@ -30,6 +30,7 @@ from tests.modules.ot.control.test_connections import (
     make,
     registry_with_tags,
     spec,
+    wait_for,
 )
 
 
@@ -113,7 +114,7 @@ async def test_how_coarse_a_servers_time_is_is_measured_and_the_finer_reading_us
     read = client.read
 
     async def reading(node_ids, **kw):
-        clock.advance(0.1)  # the burst's readings are a tenth of a second apart
+        clock.advance(0.001)  # the burst reads back to back, a millisecond a round trip
         sent = clock.now()
         values = await read(node_ids, **kw)
         received = clock.now()
@@ -123,9 +124,11 @@ async def test_how_coarse_a_servers_time_is_is_measured_and_the_finer_reading_us
     client.read = reading
     await manager.start()
     said = manager.status()["connections"]["WHK01"]["clock"]
-    assert said["granularity_seconds"]["current_time"] >= 0.9
-    assert said["granularity_seconds"]["header"] == 0.0
-    assert said["reading_source"] == "header"
+    # The burst read until CurrentTime had changed twice: refreshed once a second. The header
+    # is new at every reading and agrees with it: it is used.
+    assert said["granularity_seconds"]["current_time"] == pytest.approx(1.0, abs=0.01)
+    assert said["granularity_seconds"]["header"] == pytest.approx(0.001, abs=0.0005)
+    assert said["reading_source"] == "header" and said["reading_source_cause"] is None
     assert manager.clock_condition("WHK01") is Condition.STEADY
     await manager.stop()
 
@@ -313,4 +316,176 @@ async def test_what_the_status_says_of_a_clock() -> None:
     assert said["clock"]["reading_source"] == "current_time"
     assert said["clock_refusals"] == 0
     assert datetime.fromisoformat(said["clock"]["last_reading_at"]).tzinfo is UTC
+    await manager.stop()
+
+
+# ---- found by the attack on FB-389 part 2 ----------------------------------------------------
+
+
+def stamped_reads(client, clock, *, step: float = 0.001, server=None, header=None):
+    """Every read takes ``step`` of Forge's time, as a round trip does; the server's
+    ``CurrentTime`` is ``server(t)`` and its response header, when given, ``header(t)``."""
+    read = client.read
+
+    async def reading(node_ids, **kw):
+        clock.advance(step)
+        sent = clock.now()
+        if server is not None:
+            client.server_now = lambda: server(sent)
+        values = await read(node_ids, **kw)
+        received = clock.now()
+        if header is not None:
+            client.clock_sink(ClockSample(sent, header(sent), received, service="ReadRequest"))
+        return values
+
+    client.read = reading
+
+
+async def test_a_clock_that_stops_answering_at_the_end_of_the_first_readings_is_unreadable():
+    """The burst's readings and misses reach the judge in the order taken: three probes in a
+    row with no time at its end make the clock unreadable, and nothing is subscribed."""
+    registry = await registry_with_tags()
+    clock = Clock()
+    manager, clients = make([spec()], registry, clock=clock)
+    client = clients["WHK01"]
+    read, probes = client.read, [0]
+
+    async def reading(node_ids, **kw):
+        if list(node_ids) == [connections_module.LIVENESS_NODE]:
+            probes[0] += 1
+            if probes[0] > connections_module.BURST_READINGS - 3:
+                raise TimeoutError("no answer")
+        return await read(node_ids, **kw)
+
+    client.read = reading
+    await manager.start()
+    assert manager.clock_condition("WHK01") is Condition.UNREADABLE
+    assert client.subscriptions == []
+    await manager.stop()
+
+
+async def test_a_silent_clock_ends_the_first_readings_after_three_probes() -> None:
+    """A PLC that answers nothing must not hold the start of the others for a whole burst."""
+    registry = await registry_with_tags()
+    manager, clients = make([spec()], registry, clock=Clock())
+    clients["WHK01"].probe_fail = True
+    await manager.start()
+    assert manager.clock_condition("WHK01") is Condition.UNREADABLE
+    assert manager.status()["connections"]["WHK01"]["probes"] == 3
+    await manager.stop()
+
+
+async def test_a_session_lost_during_the_first_readings_is_not_the_clocks_fault() -> None:
+    registry = await registry_with_tags()
+    manager, clients = make([spec()], registry, clock=Clock())
+    client = clients["WHK01"]
+    read, probes = client.read, [0]
+
+    async def reading(node_ids, **kw):
+        if list(node_ids) == [connections_module.LIVENESS_NODE]:
+            probes[0] += 1
+            if probes[0] == 4:
+                client.state = ConnectionState.DISCONNECTED
+        return await read(node_ids, **kw)
+
+    client.read = reading
+    await manager.start()
+    said = manager.status()["connections"]["WHK01"]
+    assert manager.clock_condition("WHK01") is not Condition.UNREADABLE
+    assert said["clock_unreadable"] == 0 and said["clock_refusals"] == 0
+    assert "session ended" in said["last_error"]
+    await manager.stop()
+
+
+async def test_listeners_hear_each_change_once_ending_on_the_one_that_holds() -> None:
+    """The restart after a clock is readable again comes after the telling: a fault its own
+    reading finds is told last, never hidden behind the older change."""
+    manager, client, clock, listener, _ = await started()
+    client.probe_fail = True
+    for _ in range(3):
+        clock.advance(1)
+        await manager.read_clock("WHK01")
+    client.probe_fail = False
+    good, ahead = [0], [0.0]
+    client.server_now = lambda: clock.now() + timedelta(seconds=ahead[0])
+    read = client.read
+
+    async def reading(node_ids, **kw):
+        if list(node_ids) == [connections_module.LIVENESS_NODE]:
+            good[0] += 1
+            if good[0] > 3:  # the restart's own reading finds the clock set an hour on
+                ahead[0] = 3600.0
+        return await read(node_ids, **kw)
+
+    client.read = reading
+    for _ in range(3):
+        clock.advance(5)
+        await manager.read_clock("WHK01")
+    heard = [(previous, condition) for _, previous, condition, _ in listener.heard]
+    assert heard[-3:] == [
+        (Condition.STEADY, Condition.UNREADABLE),
+        (Condition.UNREADABLE, Condition.STEADY),
+        (Condition.STEADY, Condition.WIDE),
+    ]
+    assert manager.clock_condition("WHK01") is Condition.WIDE
+    await manager.stop()
+
+
+async def test_a_new_reading_interval_is_in_force_at_once_and_is_a_number_of_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(connections_module, "MIN_CLOCK_PROBE_INTERVAL_SECONDS", 0.01)
+    registry = await registry_with_tags()
+    manager, clients = make([spec(clock_probe_interval_seconds=30)], registry, poll=30)
+    await manager.start()
+    probed = clients["WHK01"].probed
+    manager.set_clock_probe_interval("WHK01", 0.02)
+    await wait_for(lambda: clients["WHK01"].probed > probed, timeout=1.0)
+    for nothing in (float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="must be at least"):
+            manager.set_clock_probe_interval("WHK01", nothing)
+    with pytest.raises(ValueError, match="finite"):
+        spec(clock_probe_interval_seconds=float("inf"))
+    await manager.stop()
+
+
+async def test_a_response_header_from_another_clock_is_not_used() -> None:
+    """Found on the real wire: a header stamped by the host's clock, a CurrentTime by the
+    machine's, 300 s apart; the header was taken for being finer and the offset was lost."""
+    registry = await registry_with_tags()
+    clock = Clock()
+    manager, clients = make([spec()], registry, clock=clock)
+    ahead = timedelta(seconds=300)
+    stamped_reads(
+        clients["WHK01"],
+        clock,
+        server=lambda t: (t + ahead).replace(microsecond=0),  # refreshed once a second
+        header=lambda t: t,  # the host's clock, fine
+    )
+    await manager.start()
+    said = manager.status()["connections"]["WHK01"]["clock"]
+    assert said["reading_source"] == "current_time"
+    assert "another clock stamps it" in said["reading_source_cause"]
+    assert said["offset_seconds"] == pytest.approx(300.0, abs=1.0)
+    await manager.stop()
+
+
+async def test_a_server_time_refreshed_every_fifty_milliseconds_is_bounded_honestly() -> None:
+    """Found by the attack: readings a tenth of a second apart took it as fine, and a value
+    30 ms off was marked reliable to a quarter of a millisecond. Read back to back, its
+    period shows, and a T0 class (10 ms) cannot be met."""
+    registry = await registry_with_tags()
+    clock = Clock()
+    manager, clients = make([spec()], registry, clock=clock)
+    start = clock.t
+
+    def refreshed(t):
+        steps = int((t - start).total_seconds() / 0.05)
+        return start + timedelta(seconds=steps * 0.05)
+
+    stamped_reads(clients["WHK01"], clock, server=refreshed)
+    await manager.start()
+    said = manager.status()["connections"]["WHK01"]["clock"]
+    assert said["granularity_seconds"]["current_time"] == pytest.approx(0.051, abs=0.002)
+    assert manager.clock_condition("WHK01") is Condition.WIDE
     await manager.stop()

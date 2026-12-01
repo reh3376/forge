@@ -338,6 +338,15 @@ def test_a_restart_just_before_an_outage_is_not_taken_for_the_outages_hole() -> 
         _stage_3(lost, outage=outage, session_began=began)
 
 
+def test_a_session_that_began_after_the_database_stopped_cannot_hold_the_outage() -> None:
+    """Found by the attack on FB-389 part 2: counts read before such a session were left
+    out and the pass still said "with no hole". It says it cannot hold the outage."""
+    outage = (NOW - timedelta(seconds=40), NOW - timedelta(seconds=20))
+    for began_back in (30, 15):  # during the outage, and after it
+        with pytest.raises(line_check.LineBroken, match="the outage cannot be held"):
+            _stage_3(_good(), outage=outage, session_began=NOW - timedelta(seconds=began_back))
+
+
 def test_an_outage_in_which_the_machine_made_nothing_is_said_to_prove_little() -> None:
     held = _good()
     idle = (NOW - timedelta(seconds=30), NOW - timedelta(seconds=30))

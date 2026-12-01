@@ -223,3 +223,69 @@ async def test_a_live_value_says_what_its_time_is_worth() -> None:
     assert judged.source_time == at(0.4) and judged.reliable is True
     assert judged.as_sent == at(0.4) + AHEAD
     assert adapter.released_early == {}  # a look releases nothing and counts nothing
+
+
+async def test_a_server_that_relays_another_clocks_stamps_is_not_reliable() -> None:
+    """Found by the attack on FB-389 part 2: the check of FB-414 ran only for ``device``;
+    a gateway declared ``server`` that relays a PLC's stamps was stored 300 ms wrong, marked
+    reliable. Every origin a controller stamps is checked."""
+    adapter, registry, sent = await configured(origin="server")
+    read_clock(adapter, 0)
+    await arrives(
+        adapter,
+        registry,
+        1.0,
+        made=0.4,
+        received=0.5,
+        server=at(0.4) + AHEAD - timedelta(seconds=0.3),
+    )
+    read_clock(adapter, 1)
+    await adapter._release("WHK01")
+    (record,) = sent
+    assert record.timestamp.time_quality.synchronized is False
+    assert adapter.not_reliable == {"stamped by another clock than the one read": 1}
+
+
+async def test_a_collect_is_a_look_not_a_release() -> None:
+    """Found by the attack on FB-389 part 2: each collect counted the value as released."""
+    adapter, registry, sent = await configured()
+    read_clock(adapter, 0)
+    await arrives(adapter, registry, 1.0, made=0.4, received=0.5)
+    for _ in range(3):
+        assert len([r async for r in adapter.collect()]) == 1
+    assert adapter.released_early == {}
+    assert adapter.not_reliable == {adapter_module.COLLECTED_EARLY: 3}
+    read_clock(adapter, 1)
+    await adapter._release("WHK01")
+    assert len(sent) == 1 and sent[0].timestamp.time_quality.synchronized is True
+
+
+async def test_a_value_released_unreadable_is_marked_whatever_its_stamps_age() -> None:
+    """Found by the attack on FB-389 part 2: a stamp older than every reading lost the
+    ``clock_failure`` mark, decided by searching the cause's words."""
+    adapter, registry, sent = await configured()
+    read_clock(adapter, 0)
+    await arrives(adapter, registry, 1.0, made=-60.0, received=0.5)
+    await adapter._on_clock_state("WHK01", Condition.STEADY, Condition.UNREADABLE, "no time")
+    (record,) = sent
+    assert record.timestamp.time_quality.clock_failure is True
+    assert adapter.not_reliable == {adapter_module.RELEASED_UNREADABLE: 1}
+
+
+async def test_a_live_value_carries_the_records_margin_and_the_clocks_refusal() -> None:
+    """Found by the attack on FB-389 part 2: the i3X time claimed the judgement's margin
+    without the sampling bound, and called a value of an unreadable clock reliable."""
+    adapter, registry, sent = await configured()
+    tag = await registry.get_definition(PV)
+    read_clock(adapter, 0)
+    await arrives(adapter, registry, 1.0, made=0.4, received=0.5)
+    read_clock(adapter, 1)
+    await adapter._release("WHK01")
+    live = adapter.time_of(tag, await registry.get_value(PV))
+    assert live.margin_seconds == pytest.approx(sent[0].timestamp.source_uncertainty_seconds)
+    judge = adapter.control_runtime.connections.judge("WHK01")
+    for n in range(3):
+        judge.missed("no time", at(2 + n))
+    gone = adapter.time_of(tag, await registry.get_value(PV))
+    assert gone.condition is Condition.UNREADABLE and gone.reliable is False
+    assert "brought no time" in gone.cause

@@ -553,22 +553,29 @@ def stage_3(
                 end = clock()
                 start = end - timedelta(seconds=back)
                 floor = _moment(said["since"]) if said.get("since") else start
-                counts_seen = None
+                across = outage is not None
                 if outage is not None:
                     floor = outage[0] - timedelta(seconds=10)
                     start = min(start, floor - timedelta(seconds=10))
-                    counts_seen = _session_began(get)
+                    began = _session_began(get)
+                    if began is not None and began > outage[0]:
+                        # The module's session began after the database stopped: what it read
+                        # before cannot be told from what a restart missed, so the outage
+                        # cannot be held (found by the attack on FB-389 part 2).
+                        found.append(
+                            f"forge-ot's link registered again at {began.isoformat()}, after "
+                            f"the database stopped at {outage[0].isoformat()}: the outage "
+                            "cannot be held"
+                        )
+                    elif began is not None and began > floor:
+                        # The hub restarted just before: its gap is the restart's, held with
+                        # --kept; every pair read since the session began is the outage's.
+                        floor, across = began, False
                 held = {signal: _history(get, path, start, end) for path, signal in tags.items()}
                 found += history_differences(held, schedule)
                 found += _newest_differences(get, tags, schedule, end)
                 found += _account_differences(info)
-                counts = held["total"]
-                if counts_seen is not None:
-                    # Only the counts read in the module's current session: a hub that restarted
-                    # just before the database stopped read nothing while it was down, and that
-                    # gap is the restart's, which the check holds with --kept, not the outage's.
-                    counts = [r for r in counts if _at(r) >= counts_seen]
-                found += _holes(counts, floor, across=outage is not None)
+                found += _holes(held["total"], floor, across=across)
                 for path, ones in (kept or {}).items():
                     times = [_moment(one["source_time"]) for one in ones]
                     still = _history(get, path, min(times), max(times) + timedelta(seconds=1))

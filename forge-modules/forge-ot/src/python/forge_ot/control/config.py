@@ -123,11 +123,13 @@ class PlcConnectionSpec(BaseModel):
     #: clock may drift between readings. The operator adjusts the value in force at runtime,
     #: without a restart (``PlcConnectionManager.set_clock_probe_interval``, minimum 1 s).
     #: The reading cannot be switched off: a clock that is not read cannot be trusted, so a
-    #: value under 1 s, 0 included, is refused when the configuration is loaded.
+    #: value under 1 s, 0 included, and a value that is not a number of seconds (infinity),
+    #: are refused when the configuration is loaded.
     #: ``liveness_interval_seconds`` is the field's older name and still accepted.
     clock_probe_interval_seconds: float = Field(
         default=1.0,
         ge=1,
+        allow_inf_nan=False,
         validation_alias=AliasChoices("clock_probe_interval_seconds", "liveness_interval_seconds"),
     )
     #: The tolerance class this link is held to (one-clock record P-8): a clock whose margin
