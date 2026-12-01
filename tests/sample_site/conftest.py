@@ -96,7 +96,11 @@ def hosted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def start(endpoint: str, *, site: Path = SITE, link: bool = False) -> TestClient:
         config = json.loads((site / "ot" / "ot-control.json").read_text(encoding="utf-8"))
         (connection,) = config["connections"]
-        connection["endpoint"] = endpoint  # the one thing that differs from the stack
+        # What differs from the stack: where the controller is, and how often its clock is
+        # read, so that a test sees three judgements of it in three seconds and not fifteen.
+        connection["endpoint"] = endpoint
+        connection["clock_probe_interval_seconds"] = 1
+        config["connection_poll_seconds"] = 0.5
         path = tmp_path / "ot-control.json"
         path.write_text(json.dumps(config), encoding="utf-8")
         monkeypatch.setenv("FORGE_OT_CONTROL_CONFIG", str(path))
