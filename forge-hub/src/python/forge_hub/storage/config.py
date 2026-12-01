@@ -4,8 +4,19 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 from forge_core.coerce import env_boolean
+
+
+def _address(scheme: str, user: str, password: str, host: str, port: int, database: str) -> str:
+    """A database address with its user and password escaped.
+
+    Unescaped, a password with a slash, an at sign or a colon in it broke the address
+    apart: the connection failed, and the fault that said so carried a piece of the
+    password into health and the hub's info (found 2026-11-30, FB-374).
+    """
+    return f"{scheme}://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{database}"
 
 
 @dataclass(frozen=True)
@@ -22,11 +33,13 @@ class PostgresConfig:
 
     @property
     def dsn(self) -> str:
-        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.database}"
+        return _address("postgresql", self.user, self.password, self.host, self.port, self.database)
 
     @property
     def async_dsn(self) -> str:
-        return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.database}"
+        return _address(
+            "postgresql+asyncpg", self.user, self.password, self.host, self.port, self.database
+        )
 
 
 @dataclass(frozen=True)
@@ -43,7 +56,7 @@ class TimescaleConfig:
 
     @property
     def dsn(self) -> str:
-        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.database}"
+        return _address("postgresql", self.user, self.password, self.host, self.port, self.database)
 
 
 @dataclass(frozen=True)

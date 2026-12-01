@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from forge_core.models.contextual_record import ContextualRecord
 from forge_core.models.data_product import CurationSpec, DataProduct, DataProductStatus
 from forge_hub.curation.engine import CurationEngine, validate_spec
+from forge_hub.storage.record_store import StoreUnavailableError
 
 if TYPE_CHECKING:
     from forge_hub.curation.lineage import LineageTracker
@@ -190,6 +191,11 @@ def create_curation_app(
             raise HTTPException(404, f"Data product not found: {request.product_id}") from None
         except ValueError as exc:
             raise HTTPException(400, f"Curation spec of {request.product_id}: {exc}") from None
+        except StoreUnavailableError as exc:
+            # the curated records could not be stored, and the answer says so (FB-374)
+            raise HTTPException(
+                503, detail={"cause": "STORAGE_UNAVAILABLE", "message": str(exc)}
+            ) from exc
 
         return CurateResponse(
             input_count=result.input_count,

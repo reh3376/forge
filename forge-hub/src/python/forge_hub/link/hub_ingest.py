@@ -46,6 +46,7 @@ from forge_core.models.adapter import (
 from forge_hub.ingest.facts_check import FactsCheckResult, check_manifest_against_facts
 from forge_hub.ingest.pipeline import IngestOutcome, IngestPipeline, IngestStats
 from forge_hub.link.hub_server import SESSION_REPLACED, AdapterServiceServicer, AdapterSession
+from forge_hub.storage.record_store import StoreUnavailableError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -71,6 +72,10 @@ class SessionIngestState:
     buffer: list[ContextualRecord] = field(default_factory=list)
     stats: IngestStats = field(default_factory=IngestStats)
     stream: IngestOutcome = field(default_factory=IngestOutcome)
+    #: Records of the stream now open. They count as received on the session when the
+    #: stream is answered as taken, and not before: a stream the hub could not store, or
+    #: whose module stopped waiting, will come again whole (FB-374).
+    stream_received: int = 0
     parse_rejected: int = 0
     facts: FactsCheckResult | None = None
     registered_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -194,7 +199,14 @@ class HubIngestServicer(AdapterServiceServicer):
     async def stop(self, adapter_id: str, session_id: str, graceful: bool = True) -> dict[str, Any]:
         flushed = 0
         if graceful and session_id in self._state:
-            outcome = await self._flush(session_id)
+            try:
+                outcome = await self._flush(session_id)
+            except StoreUnavailableError as exc:
+                # What is buffered here belongs to a stream that was never answered: its
+                # module still holds it. A store that is down does not keep a session
+                # from stopping (found by review, FB-374).
+                logger.error("Session %s: buffered records not stored at stop: %s", session_id, exc)
+                outcome = None
             flushed = outcome.persisted if outcome else 0
         result = await super().stop(adapter_id, session_id, graceful)
         result["records_flushed"] = flushed
@@ -387,6 +399,13 @@ class HubIngestServicer(AdapterServiceServicer):
         session = self._sessions.get(session_id)
         if session is None:
             return
+        state = self._state.get(session_id)
+        if state is not None:
+            # A stream that ended without an answer (its module stopped waiting, or the hub
+            # could not store it) is sent again whole: what it left here is not carried over.
+            state.stream_received = 0
+            state.buffer.clear()
+            state.reset_stream()
         adapter_id = session.adapter_id
         now = self.clock()
         refusal = self.gates.refusal(adapter_id)
@@ -425,7 +444,7 @@ class HubIngestServicer(AdapterServiceServicer):
             logger.warning("Session %s: %s", session_id, state.last_error)
             return
 
-        session.records_received += 1
+        state.stream_received += 1
         state.buffer.append(record)
         await self.on_record_received(record)
         if len(state.buffer) >= self._batch_size:
@@ -437,6 +456,10 @@ class HubIngestServicer(AdapterServiceServicer):
         if state is None:
             return "unknown session"
         await self._flush(session_id)
+        session = self._sessions.get(session_id)
+        if session is not None:
+            session.records_received += state.stream_received  # taken: now it counts
+        state.stream_received = 0
         summary = state.stream.summary()
         state.reset_stream()
         return summary
@@ -445,7 +468,14 @@ class HubIngestServicer(AdapterServiceServicer):
         """Flush every session buffer (shutdown). Returns records persisted."""
         total = 0
         for session_id in list(self._state):
-            outcome = await self._flush(session_id)
+            try:
+                outcome = await self._flush(session_id)
+            except StoreUnavailableError as exc:
+                # a stream that had not been answered: its module still holds the records
+                logger.error(
+                    "Session %s: buffered records not stored at shutdown: %s", session_id, exc
+                )
+                continue
             total += outcome.persisted if outcome else 0
         return total
 
@@ -455,9 +485,19 @@ class HubIngestServicer(AdapterServiceServicer):
         if session is None or state is None or not state.buffer:
             return None
         batch, state.buffer = state.buffer, []
-        outcome = await self.pipeline.ingest(
-            batch, adapter_id=session.adapter_id, manifest=session.manifest
-        )
+        try:
+            outcome = await self.pipeline.ingest(
+                batch, adapter_id=session.adapter_id, manifest=session.manifest
+            )
+        except StoreUnavailableError as exc:
+            # Not taken: the module still holds these records and sends the stream again,
+            # so nothing of the stream counts as received (transport contract T-5). It is
+            # not an error of this session's records: the store says what is wrong with
+            # it, and the module's link says what it was refused for. What the store kept
+            # before it failed is stored, and is counted as stored.
+            state.stream_received = 0
+            state.stats.persisted += len(exc.stored)
+            raise
         state.stats.add(outcome)
         self._merge_stream(state.stream, outcome)
         if outcome.errors:
@@ -476,6 +516,7 @@ class HubIngestServicer(AdapterServiceServicer):
         stream.rejected += outcome.rejected
         stream.persisted += outcome.persisted
         stream.failed += outcome.failed
+        stream.already_held += outcome.already_held
         stream.missing_context += outcome.missing_context
         stream.errors.extend(outcome.errors)
         for engine, n in outcome.by_engine.items():

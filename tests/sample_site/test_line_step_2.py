@@ -293,6 +293,6 @@ def test_a_link_that_keeps_failing_fails_the_stage_though_a_record_arrived() -> 
         line_check.stage_2(hub, wait=5, window=0, sleep=_never)
 
 
-def test_the_check_runs_both_stages_in_order() -> None:
-    assert (line_check.stage_1, line_check.stage_2) == line_check.STAGES
+def test_the_check_runs_its_stages_in_order() -> None:
+    assert (line_check.stage_1, line_check.stage_2, line_check.stage_3) == line_check.STAGES
     assert datetime.now(UTC).tzinfo is UTC

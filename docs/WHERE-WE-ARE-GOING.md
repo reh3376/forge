@@ -60,7 +60,7 @@ From [`ROADMAP.md`](ROADMAP.md) §1 and [`docs/decisions/roles.md`](decisions/ro
 |---|---|---|---|
 | 1 | ~~**A simulated machine** in the development stack and in CI~~ done 2026-11-30 | its state code, mode, counts and planned signal are live in forge-ot, and CI compares them with the machine's schedule | FB-372 |
 | 2 | ~~**forge-ot's values reach the hub** over the link~~ done 2026-11-30 | records arrive at the hub, and CI holds the two ends of the link to each other and to the machine's schedule | FB-373 |
-| 3 | **The hub stores what it receives and gives it back** | a tag's latest value and history survive a restart | FB-374 |
+| 3 | ~~**The hub stores what it receives and gives it back**~~ done 2026-11-30 | a tag's latest value and history survive a restart, and a stop of the hub's database loses nothing: CI reads the machine's records back from the database after both | FB-374 |
 | 4 | **The Go module SDK's first part** | a Go module holds a hub session | FB-017, FB-164 (the parts the first screen needs) |
 | 5 | **The view service** | a screen can ask the hub for values and live updates | FB-180 |
 | 6 | **forge-display: the server, the client and one screen** | the machine's state and counts, live | FB-181, FB-186 |

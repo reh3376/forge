@@ -23,11 +23,11 @@ Run the check when a change touches any of these.
 | File | What the check covers in it |
 |---|---|
 | `forge-hub/src/python/forge_hub/api/health.py` | `HealthOrchestrator` (`register`, `register_blocking`, `_run_check`, `_probe_for`, `_answer_within`, `_not_returned`, `_bounded`, `_from_thread`, `_end`), `_InFlight`, `_in_its_own_thread`, `_CHECK_TIMEOUT`, `probe_kafka`, `probe_object_store`; and that the module names no shared pool at all |
-| `forge-hub/src/python/forge_hub/api/main.py` | which components are registered with `register` and which with `register_blocking` (read at the sync commit; not explored) |
+| `forge-hub/src/python/forge_hub/api/main.py` | which components are registered with `register` and which with `register_blocking` (read at the sync commit; not explored). Since FB-374 the hub's record store is one of them (`record-store`, with `register`): its check is async, goes through the store's own pool, and has a limit of its own (two seconds) inside this orchestrator's three, so a database that stalls is answered for with the store's cause and leaves no pool behind (`forge-hub/tests/storage/test_record_store.py`, the two tests of a database that stalls and of a caller who stops waiting) |
 | `forge-hub/src/python/forge_hub/storage/object_store_check.py` | `client_for`: the required limit, one attempt, the library's certificate settings untouched |
 | `uv.lock` (`minio`, `urllib3`) | `client_for` narrows two settings on the connection pool the S3 library builds; a version that moves them is seen by the tests below |
 
-**Sync commit:** `e835b113` (2026-11-27, FB-326, PR 205). See what changed since:
+**Sync commit:** this change (2026-11-30, FB-374; the commit is named here after its pull request merges). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-hub/src/python/forge_hub/api/health.py forge-hub/src/python/forge_hub/api/main.py forge-hub/src/python/forge_hub/storage/object_store_check.py

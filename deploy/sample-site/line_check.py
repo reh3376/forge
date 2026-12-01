@@ -14,6 +14,13 @@ the link holds, what forge-ot says it sent is what the hub says it received, non
 nothing piles up on the link and it does not keep failing; and over a few seconds records
 arrive when the schedule says the machine made parts, and none when it says nothing changed.
 
+Stage 3 (FB-374): the hub keeps what it receives and gives it back. Its store is the one
+named (``--record-store``) and can be reached; each signal's records come back once, in the
+order of the times they were read, each value the schedule's at its own time; and the store
+is as current as the machine. ``--remember`` and ``--kept`` hold a restart of the hub to it:
+what was held before is held after. ``--outage`` holds a stop of the hub's database to it:
+the part count in the store has no hole across the time the database was down.
+
 Standard library only: it runs on a bare CI runner. ``--hub`` is the hub's address.
 """
 
@@ -28,6 +35,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -351,7 +360,282 @@ def stage_2(
     )
 
 
-STAGES = (stage_1, stage_2)
+#: How many parts the count may rise between two records of it that follow each other.
+#: The machine publishes its count twice a second and makes two parts a second, so one
+#: record follows the last by a part, or two or three when publications run together;
+#: more than this and records are missing.
+JUMP = 4
+#: How many of the counts the machine published must be in the store: at least one for
+#: every this many parts made.
+PARTS_A_COUNT = 3
+
+
+def _moment(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _at(record: dict[str, Any]) -> datetime:
+    return _moment(record["timestamp"]["source_time"])
+
+
+def _history(get: Get, path: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
+    """All of a tag's records from ``start`` up to ``end``, as the hub gives them.
+
+    A history cut short names the place to go on from, a time and a record id; following
+    it gives every record once, however many share one time.
+    """
+    records: list[dict[str, Any]] = []
+    query = {"tag_path": path, "start": start.isoformat(), "end": end.isoformat()}
+    while True:
+        page = get("/v1/records", query | {"limit": "5000"})
+        records += page["records"]
+        if not page["more"]:
+            return records
+        onward = page.get("next")
+        if not onward or not page["records"]:
+            raise LineBroken(
+                f"stage 3: the hub's history of {path} is cut short and names no way on"
+            )
+        query = query | {"start": onward["start"], "after": onward["after"]}
+
+
+def history_differences(
+    held: dict[str, list[dict[str, Any]]], schedule: machine_schedule.Schedule
+) -> list[str]:
+    """What differs between the records the hub's store gave back and the schedule.
+
+    ``held`` is each signal's records as read. Each record is in the store once: no id
+    twice, and no two records of one signal read at one time. A signal's records are in
+    the order of the times they were read, and each value is the schedule's at its own time.
+    """
+    found = []
+    for signal, records in held.items():
+        ids = [record["record_id"] for record in records]
+        if len(set(ids)) != len(ids):
+            found.append(f"{signal}: {len(ids) - len(set(ids))} records are in the store twice")
+        times = [_at(record) for record in records]
+        if len(set(times)) != len(times):
+            found.append(
+                f"{signal}: {len(times) - len(set(times))} records share the time of another: "
+                "a value read once is in the store more than once"
+            )
+        if times != sorted(times):
+            found.append(f"{signal}: its history is not in the order of the times read")
+        for record, stamp in zip(records, times, strict=True):
+            value = record["value"]["raw"]
+            around = [getattr(s, signal) for s in _around(schedule, stamp, STAMP_SLACK)]
+            agrees = around[0] <= value <= around[-1] if signal in COUNTS else value in around
+            if record["value"]["quality"] != "GOOD" or not agrees:
+                found.append(
+                    f"{signal}: the store holds {value!r} ({record['value']['quality']}) at "
+                    f"{stamp.isoformat()}; the schedule gives {sorted(set(around))} around then"
+                )
+                break  # one is enough to say what is wrong with a signal
+    return found
+
+
+def _holes(counts: list[dict[str, Any]], since: datetime, *, across: bool) -> list[str]:
+    """Where the part count rose by more than a record or three make: records are missing.
+
+    Every pair of counts that follow each other and were read since ``since``; with
+    ``across``, also the pair that reaches over ``since`` from before it.
+    """
+    found = []
+    for before, after in pairwise(counts):
+        if _at(after) < since or (not across and _at(before) < since):
+            continue
+        rise = after["value"]["raw"] - before["value"]["raw"]
+        if rise > JUMP:
+            found.append(
+                f"the part count rises by {rise} between {before['timestamp']['source_time']} "
+                f"and {after['timestamp']['source_time']}: records read in between are missing"
+            )
+    return found[:3]
+
+
+def _account_differences(info: dict[str, Any]) -> list[str]:
+    """What forge-ot's link says it sent against what the store says it holds."""
+    link = (info.get("ot_module") or {}).get("hub_link")
+    store = info["record_store"]
+    if not link:
+        return [
+            "the hub does not say what forge-ot's link sent: "
+            "its count cannot be held to the store's"
+        ]
+    held = store["stored"] + store["already_held"] + store["refused"]
+    if link["sent"] > held:
+        return [
+            f"forge-ot's link sent {link['sent']} records and the store accounts for {held} "
+            f"({store['stored']} stored, {store['already_held']} held already, "
+            f"{store['refused']} refused): the hub took records it did not store"
+        ]
+    return []
+
+
+def _newest_differences(
+    get: Get, tags: dict[str, str], schedule: machine_schedule.Schedule, now: datetime
+) -> list[str]:
+    """Each signal's newest record in the store is what the machine says now.
+
+    Every signal has one, the six that never change among them, and a store that is
+    behind the machine shows here: stage 1's rule, asked of the store.
+    """
+    rows = []
+    for path in tags:
+        record = get("/v1/records/latest", {"tag_path": path})["record"]
+        if record is not None:
+            rows.append(
+                {
+                    "path": path,
+                    "value": record["value"]["raw"],
+                    "quality": record["value"]["quality"],
+                    "source_timestamp": record["timestamp"]["source_time"],
+                }
+            )
+    return [f"the store's newest record: {one}" for one in differences(rows, tags, schedule, now)]
+
+
+def stage_3(
+    get: Get,
+    *,
+    site: Path = SITE,
+    wait: float = 90.0,
+    back: float = 120.0,
+    store: str | None = None,
+    kept: dict[str, list[dict[str, str]]] | None = None,
+    outage: tuple[datetime, datetime] | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """The hub keeps what it receives, and gives it back. Returns one line saying what it saw.
+
+    ``store`` names where the records must be kept (the stack's hub: ``timescaledb``).
+    ``kept`` is what a run before a restart of the hub remembered: each of those records is
+    still held. ``outage`` is a time during which the hub's database was stopped: the part
+    count the store holds has no hole across it.
+    """
+    schedule = machine_schedule.load(site / "schedule.json")
+    tags = sample_tags(site)
+    deadline = time.monotonic() + wait
+    while True:
+        found: list[str] = []
+        held: dict[str, list[dict[str, Any]]] = {}
+        try:
+            info = get("/v1/info", {})
+            said = info.get("record_store")
+            if said is None:
+                found.append("the hub was built with no record store: its records are in memory")
+            elif store is not None and said["name"] != store:
+                found.append(f"the hub keeps its records in {said['name']}, not in {store}")
+            elif said["state"] != "ready":
+                found.append(f"the hub's record store is {said['state']}: {said['cause']}")
+            if not found:
+                end = clock()
+                start = end - timedelta(seconds=back)
+                floor = _moment(said["since"]) if said.get("since") else start
+                if outage is not None:
+                    floor = outage[0] - timedelta(seconds=10)
+                    start = min(start, floor - timedelta(seconds=10))
+                held = {signal: _history(get, path, start, end) for path, signal in tags.items()}
+                found += history_differences(held, schedule)
+                found += _newest_differences(get, tags, schedule, end)
+                found += _account_differences(info)
+                found += _holes(held["total"], floor, across=outage is not None)
+                for path, ones in (kept or {}).items():
+                    times = [_moment(one["source_time"]) for one in ones]
+                    still = _history(get, path, min(times), max(times) + timedelta(seconds=1))
+                    gone = {one["record_id"] for one in ones} - {r["record_id"] for r in still}
+                    if gone:
+                        found.append(
+                            f"{len(gone)} of the {len(ones)} records of "
+                            f"{path.rsplit('/', 1)[-1]} held before the hub restarted are gone"
+                        )
+                if outage is not None:
+                    made = (
+                        machine_schedule.signals_at(schedule, outage[1]).total
+                        - machine_schedule.signals_at(schedule, outage[0]).total
+                    )
+                    read = [r for r in held["total"] if outage[0] <= _at(r) <= outage[1]]
+                    if made >= PARTS_A_COUNT and len(read) * PARTS_A_COUNT < made:
+                        found.append(
+                            f"the machine made {made} parts while the database was down, and "
+                            f"the store holds {len(read)} counts read in that time"
+                        )
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            found.append(f"the hub did not answer: {type(error).__name__}: {error}")
+        if not found:
+            break
+        if time.monotonic() >= deadline:
+            raise LineBroken(
+                "stage 3: the hub does not keep its records and give them back:\n  "
+                + "\n  ".join(found)
+            )
+        sleep(2.0)
+    count = sum(len(records) for records in held.values())
+    line = (
+        f"stage 3 holds: the hub keeps its records in {said['name']} and gives them back as the "
+        f"schedule has them: {count} records of {len(held)} signals read in the last "
+        f"{int((end - start).total_seconds())} s, each once and in the order of the times read, "
+        "the newest of each signal what the machine says now, and none sent that is not stored"
+    )
+    if kept:
+        line += (
+            f"; the {sum(len(ones) for ones in kept.values())} records remembered before the "
+            "hub restarted are still held"
+        )
+    if outage is not None:
+        down = int((outage[1] - outage[0]).total_seconds())
+        line += f"; the database was down for {down} s while the machine made {made} parts: " + (
+            f"the {len(read)} counts read in that time are in the store, with no hole"
+            if made >= PARTS_A_COUNT
+            else "it made too few for this run to show more than that the hub recovered"
+        )
+    return line
+
+
+def remembered(
+    get: Get,
+    site: Path = SITE,
+    *,
+    seconds: float = 60.0,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> dict[str, list[dict[str, str]]]:
+    """What the store holds of each signal now, to ask for again after a restart: its
+    records of the last minute, and its newest whenever that was read."""
+    now = clock()
+    found = {}
+    for path in sample_tags(site):
+        records = _history(get, path, now - timedelta(seconds=seconds), now)
+        newest = get("/v1/records/latest", {"tag_path": path})["record"]
+        if newest is not None and newest["record_id"] not in {r["record_id"] for r in records}:
+            records.append(newest)
+        if records:
+            found[path] = [
+                {"record_id": r["record_id"], "source_time": r["timestamp"]["source_time"]}
+                for r in records
+            ]
+    return found
+
+
+def until_making(seconds: int, site: Path = SITE, *, limit: int = 900) -> int:
+    """How long from now until the machine makes parts for ``seconds`` without a stop."""
+    schedule = machine_schedule.load(site / "schedule.json")
+    now = datetime.now(UTC)
+
+    def makes(at: datetime) -> bool:
+        return (
+            machine_schedule.signals_at(schedule, at + timedelta(seconds=1)).total
+            > machine_schedule.signals_at(schedule, at).total
+        )
+
+    for delay in range(limit):
+        begin = now + timedelta(seconds=delay + 2)
+        if all(makes(begin + timedelta(seconds=second)) for second in range(seconds)):
+            return delay
+    raise LineBroken(f"the schedule has no {seconds} s of making parts in the next {limit} s")
+
+
+STAGES = (stage_1, stage_2, stage_3)
 
 
 def over_http(hub: str) -> Get:
@@ -367,11 +651,37 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--hub", default="http://localhost:8000", help="the hub's address")
     parser.add_argument("--wait", type=float, default=90.0, help="seconds to wait for a stage")
+    parser.add_argument("--record-store", help="where the hub must keep its records")
+    parser.add_argument("--remember", help="write the newest record of each signal to this file")
+    parser.add_argument("--kept", help="a file --remember wrote: those records are still held")
+    parser.add_argument("--outage", help="FROM,TO: when the hub's database was stopped")
+    parser.add_argument(
+        "--until-making",
+        type=int,
+        help="only wait until the machine makes parts for this many seconds, then stop",
+    )
     options = parser.parse_args(arguments)
+    if options.until_making is not None:
+        delay = until_making(options.until_making)
+        print(f"the machine makes parts for {options.until_making} s from {delay} s from now")
+        time.sleep(delay)
+        return 0
     get = over_http(options.hub)
+    kept = json.loads(Path(options.kept).read_text(encoding="utf-8")) if options.kept else None
+    outage = None
+    if options.outage:
+        begin, _, finish = options.outage.partition(",")
+        outage = (_moment(begin), _moment(finish))
+    stages = (
+        stage_1,
+        stage_2,
+        partial(stage_3, store=options.record_store, kept=kept, outage=outage),
+    )
     try:
-        for stage in STAGES:
+        for stage in stages:
             print(stage(get, wait=options.wait), flush=True)
+        if options.remember:
+            Path(options.remember).write_text(json.dumps(remembered(get)), encoding="utf-8")
     except LineBroken as broken:
         print(f"the line is broken: {broken}", file=sys.stderr)
         return 1
