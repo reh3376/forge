@@ -32,7 +32,7 @@ description: "Check a change to how the hub stores records and gives them back (
 | `forge-core/src/python/forge_core/models/contextual_record.py` | a field added to the record: the walk fails by name until the table and the store carry it |
 | `deploy/sample-site/line_check.py`, `.github/workflows/ci.yml` | stage 3, and the hub restart and database stop CI holds it to |
 
-**Sync commit:** this change (2026-11-30, FB-374; the commit is named here after its pull request merges). See what changed since:
+**Sync commit:** `9b6d3f10` (2026-11-30, FB-374, PR 221). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-hub/src/python/forge_hub/storage/record_store.py forge-hub/src/python/forge_hub/storage/migrations/ forge-hub/src/python/forge_hub/ingest/pipeline.py forge-hub/src/python/forge_hub/link/ forge-hub/src/python/forge_hub/api/main.py forge-core/src/python/forge_core/models/contextual_record.py deploy/sample-site/line_check.py

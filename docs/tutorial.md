@@ -8,7 +8,7 @@ title: Forge Platform Tutorial
 
 Onboarding tutorial · two tracks from one landing fork · software-dev / contributor onboarding and an end-user overview of the framework.
 
-`Last verified: 2026-11-30` against the repository `reh3376/forge` at the merge of PR 220 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
+`Last verified: 2026-12-01` against the repository `reh3376/forge` at the merge of PR 221 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
 
 **Companions**: [`README.md`](https://github.com/reh3376/forge/blob/main/README.md) · [`docs/VISION.md`](https://github.com/reh3376/forge/blob/main/docs/VISION.md) · [`docs/WHERE-WE-ARE-GOING.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE-GOING.md) · [`docs/WHERE-WE-ARE.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE.md) · [`docs/ROADMAP.md`](https://github.com/reh3376/forge/blob/main/docs/ROADMAP.md) · [`docs/PRINCIPLES.md`](https://github.com/reh3376/forge/blob/main/docs/PRINCIPLES.md) · [`BACKLOG.md`](https://github.com/reh3376/forge/blob/main/BACKLOG.md)
 
@@ -1923,12 +1923,14 @@ flowchart LR
   T -- "3 good probes in a row" --> OK
 ```
 
-Every PLC connection has a `ClockGate` (D-9's P-5; three in and three out is the owner's answer Q-4). While a connection is refused:
+Every PLC connection has a `ClockGate` (D-9's P-5; three in and three out is the owner's answer Q-4). This is the rule the code follows today; the owner amended it on 2026-12-01, and the amendment is being built (FB-389, below). While a connection is refused:
 
 - its provider is stopped: nothing is subscribed and nothing is pulled;
 - reads and writes through it are refused with `ClockRefusedError`, and `collect` skips its tags, its last values included;
 - the supervisor's restart loop does not apply, and an operator restart is answered 409 with the cause: this is a refusal, not a recovery;
 - only the probe goes on, over a session it opens and closes itself.
+
+**Amended 2026-12-01, being built (FB-389, `docs/decisions/ordering-events-across-clocks.md`).** The purpose of a time contract, in the owner's words: events from every system can be reliably sequenced. A refusal throws away times Forge can correct, and today's correction is not honest about what it knows: after a controller's clock is set, it stores times wrong by the whole step while claiming a margin of a tenth of a second. The signed design judges each value between the reading of its clock before it and the first reading taken after it arrived (`forge_core.clock_judgement.ClockJudge`, built and proved exhaustively, not yet used by forge-ot). Readings that agree give an honest margin; readings that disagree mean the clock was set or misread between them, and the value is kept with a margin wide enough to hold the truth and marked not reliable. Four conditions replace the two: `UNREAD` (nothing delivered or written), `STEADY`, `WIDE` (a fault, alarmed until fixed; values kept and marked not reliable), `UNREADABLE` (nothing delivered). A controller's clock is read once a second by default. Until forge-ot is wired to the judge, the refusal above stands.
 
 The hub holds every spoke to the same rule (`SpokeClockGates`). It cannot open a call to a spoke, so the spoke's own requests are the probes: each Register, Health and Ingest carries the spoke's last two-way measurement, or none. After three measurements outside the declared class, or three requests with no measurement, the hub refuses the spoke's Register (`accepted=false`) and its Ingest (`FAILED_PRECONDITION`), each with the cause in the message and in the `x-forge-refusal-cause` trailer. Health is still answered, so the spoke goes on measuring, and three good probes readmit it. At most one probe a second is counted.
 
@@ -2974,6 +2976,8 @@ note:
 ---
 
 ## What Is Seen and What Is Done
+
+What follows is what happens today. On 2026-12-01 the owner changed the rule: a controller whose clock differs will no longer be cut off; its values will keep arriving, corrected, and be marked not reliable for sequence while its clock is in fault, which is alarmed until fixed. Only a clock that cannot be read at all will still stop a connection. The change is being built (FB-389); until it is in place, the rule below holds.
 
 When a plant-floor connection is cut off for its clock:
 

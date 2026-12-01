@@ -193,6 +193,25 @@ Asked and answered one at a time; the owner declared the answers the signature. 
 | Q-5 | Where a device supports PTP (CIP Sync, PTCP), is PTP required or is NTP-synced acceptable with class T0 declared? | **NTP is acceptable with class T0 declared**; T1 only where the device reports PTP synchronisation. | No: a device moving to PTP changes its declared class, nothing else. |
 | Q-6 | The exchange of P-9 changes `forge.v1.AdapterService`; the re-stamped FATS/FACTS specs return to you for approval. Proceed in that order (fields first, exchange second), or exchange first? | **Fields first, exchange second.** | No: the specs are re-stamped once, at the end. |
 
+## 10. Amendment of 2026-12-01: a clock that differs is corrected and marked, not refused (FB-389)
+
+**Status:** approved by reh3376 on 2026-12-01, with `ordering-events-across-clocks.md`, whose answers the owner declared the signature. Everything above this section stands as signed except what follows, which replaces it where they differ.
+
+The owner, on PR 219 (2026-11-30): "It shouldnt fail the connection, it should note the offset and add it to the time contract." The purpose, in the owner's words: "As long as time remains consistent and an offset is used to store the data events can be reliably sequenced." The design and its proof are in `ordering-events-across-clocks.md`. **[OWNER]**
+
+| What | As signed | As amended |
+|---|---|---|
+| P-5, out of tolerance | `CLOCK_OUT_OF_TOLERANCE` after three probes: the connection delivers no data | No refusal for a clock that differs. Each value is judged between the reading of its clock before it and the first reading after it arrived; a clock whose readings disagree, or whose margin is wider than its class, is `WIDE`: a fault, shown and alarmed at once until it is fixed, its values still collected, corrected, stored with their true margin and marked not reliable for sequence (O-5, O-6 there) |
+| P-5, unreadable | `CLOCK_UNREADABLE` after three probes with no value | Unchanged in effect, wider in cause: three probes in a row without a time, whatever kept it from coming (no value, a timeout, an error), and no value is delivered or written before the clock's first reading |
+| P-5, writes | no writes in either state | A write to a `WIDE` controller goes through, its audit record marked; an interlock reading such a controller guards as usual; no write while the clock is unread or unreadable (O-7 there) |
+| P-2, cadence | 30 s by default, the operator's runtime setting | 1 s by default, the operator's runtime setting (O-8 there) |
+| P-3, the margin | half the probe round trip plus the sampling bound | the margin between the two readings around the value (each reading's half round trip and the granularity of the server's time, widened by a drift bound of 500 ppm), plus the sampling bound; `synchronized` means reliable for sequence |
+| P-7, `fail_closed: true` | a clock unreadable or out of tolerance stops the connection's data | a clock that cannot be read stops the connection's data |
+| Q-4, "no data in either state" | both states | the unreadable state only |
+| §6 step 4 | `docs/deployment/clock-discipline.md` | the file is `forge-hub/docs/clock-discipline.md` (FB-409) |
+
+The hub's gate on a module's clock (P-5 applied to the hub's link, FB-093's hub half) is unchanged by this amendment (FB-390).
+
 ## 9. Sources
 
 - RFC 5905, Network Time Protocol Version 4: https://www.rfc-editor.org/rfc/rfc5905.html (stratum §3 and Figure 11, four timestamps §7.3, offset and delay §8, poll intervals §5 and §7.3)
