@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from forge_ot.alarming.models import (
+from forge_core.alarming.models import (
     AlarmAction,
     AlarmConfig,
     AlarmEvent,
@@ -31,7 +31,7 @@ from forge_ot.alarming.models import (
     Shelve,
     ThresholdConfig,
 )
-from forge_ot.alarming.state_machine import (
+from forge_core.alarming.state_machine import (
     AlarmStateMachine,
     InvalidTransitionError,
     TransitionResult,
@@ -231,6 +231,18 @@ class AlarmEngine:
             )
         )
         return results[:limit]
+
+    async def get_alarm(self, alarm_id: str) -> dict[str, Any] | None:
+        """One alarm the engine holds, as a dict, or None when it holds none by that id (it
+        never existed, or it returned to NORMAL and was removed). A read: it changes nothing."""
+        inst = self._instances.get(alarm_id)
+        if inst is None:
+            return None
+        entry = inst.to_dict()
+        shelve = self._shelves.get(inst.alarm_id)
+        entry["shelved_until"] = shelve.until.isoformat() if shelve else None
+        entry["shelve_reason"] = shelve.reason if shelve else ""
+        return entry
 
     async def acknowledge_alarm(self, alarm_id: str, *, operator: str = "") -> bool:
         """Acknowledge an alarm. Returns True on success."""

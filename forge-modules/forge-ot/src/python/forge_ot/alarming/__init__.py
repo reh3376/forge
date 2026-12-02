@@ -1,54 +1,11 @@
-"""forge_ot.alarming — ISA-18.2 Alarm Engine.
+"""forge_ot.alarming: what turns a plant floor's tag values into alarms, and carries them on.
 
-Implements the ISA-18.2 (IEC 62682) alarm management standard with:
-- 7-state alarm lifecycle: NORMAL → ACTIVE_UNACK → ACTIVE_ACK → CLEAR_UNACK → NORMAL
-  plus SUPPRESSED, SHELVED, OUT_OF_SERVICE administrative states
-- Table-driven state transitions (auditable, serializable)
-- Event-sourced persistence (append-only alarm journal)
-- Alarm detection: threshold (HI/HIHI/LO/LOLO), digital, rate-of-change, quality
-- Flood suppression (per-area max active alarms)
-- Cross-module integration (MQTT, RabbitMQ, CMMS, scripting hooks)
+The ISA-18.2 engine, its state machine and its models live in forge-core
+(``forge_core.alarming``), shared with the hub (FB-420 part 1). Here:
 
-Architecture::
-
-    ┌──────────────┐     ┌──────────────┐     ┌────────────────┐
-    │ Tag Engine   │────▶│ AlarmDetector │────▶│  AlarmEngine   │
-    │ (tag values) │     │ (thresholds)  │     │ (state machine)│
-    └──────────────┘     └──────────────┘     └────────┬───────┘
-                                                       │
-                              ┌─────────────────┬──────┴──────┐
-                              ▼                 ▼             ▼
-                         ┌─────────┐     ┌──────────┐  ┌──────────┐
-                         │  MQTT   │     │ Journal  │  │ Scripts  │
-                         │ publish │     │ (events) │  │ dispatch │
-                         └─────────┘     └──────────┘  └──────────┘
+- ``detector``: thresholds (HI, HIHI, LO, LOLO), digital, rate of change and quality, from
+  tag values, into the engine;
+- ``api``: the dict-based alarm API handler a module can serve;
+- ``integrations``: MQTT, RabbitMQ, CMMS work requests, historian notes and scripting hooks,
+  as listeners of an engine.
 """
-
-from forge_ot.alarming.engine import AlarmEngine, ShelveRefusedError
-from forge_ot.alarming.models import (
-    AlarmAction,
-    AlarmConfig,
-    AlarmEvent,
-    AlarmInstance,
-    AlarmPriority,
-    AlarmState,
-    AlarmType,
-    Shelve,
-    ThresholdConfig,
-)
-from forge_ot.alarming.state_machine import AlarmStateMachine
-
-__all__ = [
-    "AlarmAction",
-    "AlarmConfig",
-    "AlarmEngine",
-    "AlarmEvent",
-    "AlarmInstance",
-    "AlarmPriority",
-    "AlarmState",
-    "AlarmStateMachine",
-    "AlarmType",
-    "Shelve",
-    "ShelveRefusedError",
-    "ThresholdConfig",
-]

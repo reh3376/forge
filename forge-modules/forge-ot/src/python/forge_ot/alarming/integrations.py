@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
-from forge_ot.alarming.models import (
+from forge_core.alarming.models import (
     AlarmEvent,
     AlarmPriority,
 )
@@ -33,7 +33,7 @@ from forge_ot.alarming.models import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from forge_ot.alarming.engine import AlarmEngine
+    from forge_core.alarming.engine import AlarmEngine
 
 logger = logging.getLogger("forge.alarm.integrations")
 

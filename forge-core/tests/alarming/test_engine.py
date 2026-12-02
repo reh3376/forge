@@ -20,9 +20,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-import forge_ot.alarming.engine as engine_module
-from forge_ot.alarming.engine import SERVICE, SHELVE_ENDED, AlarmEngine, ShelveRefusedError
-from forge_ot.alarming.models import (
+import forge_core.alarming.engine as engine_module
+from forge_core.alarming.engine import SERVICE, SHELVE_ENDED, AlarmEngine, ShelveRefusedError
+from forge_core.alarming.models import (
     AlarmConfig,
     AlarmPriority,
     AlarmState,

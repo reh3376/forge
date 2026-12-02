@@ -1,6 +1,6 @@
 ---
-name: verify-ot-alarm-state-machine
-description: "Check a change to the forge-ot alarm state machine (ISA-18.2 states, transitions, suppress/shelve/out-of-service and the state an alarm returns to) against every configuration it can be in, and a change to the alarm engine around it (one alarm per condition, in the state the machine gives, an event exactly when the alarm changed; a shelve always has an end, is ended by time once and through the machine, and no operation acts on an alarm shelved past its end) against every sequence in a bound. Use when a change touches forge-modules/forge-ot/src/python/forge_ot/alarming/state_machine.py, the AlarmState/AlarmAction enums, or in alarming/engine.py the functions _trigger_internal, _try_clear_by_type, _sample, _holds, _existing, _remove_instance, the operator actions, and what ends a shelve (_turn, _move, _shelve, _shelve_seconds, _end_due_shelves, _time_is_up, _find_next_end, _set_wakeup, end_due_shelves, Shelve); or for 'can an alarm be lost', 'is this transition valid', 'can one condition have two alarms', 'does a shelved alarm come back by itself', 'can a shelve outlast its time', 'verify the alarm states'."
+name: verify-alarm-state-machine
+description: "Check a change to the ISA-18.2 alarm state machine in forge-core, shared by the hub and the modules since FB-420 part 1 (its states, transitions, suppress/shelve/out-of-service and the state an alarm returns to) against every configuration it can be in, and a change to the alarm engine around it (one alarm per condition, in the state the machine gives, an event exactly when the alarm changed; a shelve always has an end, is ended by time once and through the machine, and no operation acts on an alarm shelved past its end) against every sequence in a bound. Use when a change touches forge-core/src/python/forge_core/alarming/state_machine.py, the AlarmState/AlarmAction enums, or in alarming/engine.py the functions _trigger_internal, _try_clear_by_type, _sample, _holds, _existing, _remove_instance, the operator actions, and what ends a shelve (_turn, _move, _shelve, _shelve_seconds, _end_due_shelves, _time_is_up, _find_next_end, _set_wakeup, end_due_shelves, Shelve); or for 'can an alarm be lost', 'is this transition valid', 'can one condition have two alarms', 'does a shelved alarm come back by itself', 'can a shelve outlast its time', 'verify the alarm states'."
 ---
 
 # Verify the alarm state machine
@@ -23,17 +23,17 @@ description: "Check a change to the forge-ot alarm state machine (ISA-18.2 state
 
 | File | What the check covers in it |
 |---|---|
-| `forge-modules/forge-ot/src/python/forge_ot/alarming/state_machine.py` | `AlarmStateMachine.transition`, `can_transition`, `get_accepted_actions`, `get_operator_actions`, `_resolve`, and the tables `_TRANSITIONS`, `_ADMIN_ENTRY_STATES`, `_ADMIN_ACTIONS`, `_ADMIN_RETURN`, `_PROCESS_EVENT_RETURN` |
+| `forge-core/src/python/forge_core/alarming/state_machine.py` | `AlarmStateMachine.transition`, `can_transition`, `get_accepted_actions`, `get_operator_actions`, `_resolve`, and the tables `_TRANSITIONS`, `_ADMIN_ENTRY_STATES`, `_ADMIN_ACTIONS`, `_ADMIN_RETURN`, `_PROCESS_EVENT_RETURN` |
 | `forge-core/src/python/forge_core/models/alarm.py` | `AlarmState`, `AlarmAction` (a new state or action changes the enumeration), `SYSTEM_ALARM_ACTIONS`, `OPERATOR_ALARM_ACTIONS` |
-| `forge-modules/forge-ot/src/python/forge_ot/alarming/models.py` | `AlarmInstance.state`, `AlarmInstance._state_before_admin`, and that no other field affects a transition; `Shelve` (the reason and the end on each clock) |
-| `forge-modules/forge-ot/src/python/forge_ot/alarming/engine.py` | how a sample reaches an alarm (`process_tag_value`, `_evaluate_threshold`, `_trigger_internal`, `_try_clear_by_type`, `_sample`, `_holds`, `_existing`), when an alarm is removed (`_remove_instance`), what is recorded (`_record_event`), the operator actions (`acknowledge_alarm`, `shelve_alarm`, `unshelve_alarm`, `suppress_alarm`, `disable_alarm`, `enable_alarm`, `reset_alarm`), and the end of a shelve: the turn every operation takes (`_turn`), the one place the machine is asked (`_move`), `_shelve`, `_shelve_seconds`, `_end_due_shelves`, `_time_is_up`, `_find_next_end`, the wake-up (`_set_wakeup`, `_wake`, `_on_wakeup`, `end_due_shelves`, `close`) |
+| `forge-core/src/python/forge_core/alarming/models.py` | `AlarmInstance.state`, `AlarmInstance._state_before_admin`, and that no other field affects a transition; `Shelve` (the reason and the end on each clock) |
+| `forge-core/src/python/forge_core/alarming/engine.py` | how a sample reaches an alarm (`process_tag_value`, `_evaluate_threshold`, `_trigger_internal`, `_try_clear_by_type`, `_sample`, `_holds`, `_existing`), when an alarm is removed (`_remove_instance`), what is recorded (`_record_event`), the operator actions (`acknowledge_alarm`, `shelve_alarm`, `unshelve_alarm`, `suppress_alarm`, `disable_alarm`, `enable_alarm`, `reset_alarm`), and the end of a shelve: the turn every operation takes (`_turn`), the one place the machine is asked (`_move`), `_shelve`, `_shelve_seconds`, `_end_due_shelves`, `_time_is_up`, `_find_next_end`, the wake-up (`_set_wakeup`, `_wake`, `_on_wakeup`, `end_due_shelves`, `close`) |
 
-The code moved to `forge-modules/forge-ot/` on 2026-11-23 (BACKLOG FB-201, from `src/forge/modules/ot`); the covered files changed only in their import lines, and the check passed unchanged.
+The code moved to `forge-modules/forge-ot/` on 2026-11-23 (BACKLOG FB-201, from `src/forge/modules/ot`); the covered files changed only in their import lines, and the check passed unchanged. It moved again on 2026-12-01 into forge-core (`forge_core.alarming`, FB-420 part 1), so the hub can raise alarms of its own; the covered files changed only in their import lines, and the check passed unchanged (`101 passed`).
 
 **Sync commit:** `6955c1df` (2026-11-29, FB-330, PR 214, which added the end of a shelve). The sync commit before it was `30bb923b` (FB-335, PR 213, which added the engine). The machine's own three files had not changed since the sync commit before it, `7b2ebff9` (2026-11-23). See what changed since:
 
 ```bash
-git log --oneline <sync>..HEAD -- forge-modules/forge-ot/src/python/forge_ot/alarming/state_machine.py forge-modules/forge-ot/src/python/forge_ot/alarming/models.py forge-modules/forge-ot/src/python/forge_ot/alarming/engine.py forge-core/src/python/forge_core/models/alarm.py
+git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/alarming/state_machine.py forge-core/src/python/forge_core/alarming/models.py forge-core/src/python/forge_core/alarming/engine.py forge-core/src/python/forge_core/models/alarm.py
 ```
 
 If that prints commits you did not check, look before you trust a pass. Move the sync commit forward only after you have confirmed the check still describes the code.
@@ -41,7 +41,7 @@ If that prints commits you did not check, look before you trust a pass. Move the
 ## Run it
 
 ```bash
-uv run pytest tests/modules/ot/alarming/test_state_machine_exhaustive.py tests/modules/ot/alarming/test_engine_exhaustive.py tests/modules/ot/alarming/test_engine.py -q
+uv run pytest forge-core/tests/alarming/test_state_machine_exhaustive.py forge-core/tests/alarming/test_engine_exhaustive.py forge-core/tests/alarming/test_engine.py -q
 ```
 
 About four seconds. The expected result at the sync commit is `101 passed`: 20 for the machine, 15 for the engine's exhaustive check, the rest by example and on the real clock.
@@ -50,7 +50,7 @@ The deeper run of the engine's check, one step longer in each of its three runs,
 
 ```bash
 export FORGE_OT_ALARM_ENGINE_EXTRA_DEPTH=1
-uv run pytest tests/modules/ot/alarming/test_engine_exhaustive.py -q
+uv run pytest forge-core/tests/alarming/test_engine_exhaustive.py -q
 ```
 
 ## What it does, and why a pass is a proof here

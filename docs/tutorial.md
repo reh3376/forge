@@ -8,7 +8,7 @@ title: Forge Platform Tutorial
 
 Onboarding tutorial · two tracks from one landing fork · software-dev / contributor onboarding and an end-user overview of the framework.
 
-`Last verified: 2026-12-01` against the repository `reh3376/forge` at the merge of PR 222 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
+`Last verified: 2026-12-01` against the repository `reh3376/forge` at the merge of PR 223 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-11-19 (FB-170).
 
 **Companions**: [`README.md`](https://github.com/reh3376/forge/blob/main/README.md) · [`docs/VISION.md`](https://github.com/reh3376/forge/blob/main/docs/VISION.md) · [`docs/WHERE-WE-ARE-GOING.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE-GOING.md) · [`docs/WHERE-WE-ARE.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE.md) · [`docs/ROADMAP.md`](https://github.com/reh3376/forge/blob/main/docs/ROADMAP.md) · [`docs/PRINCIPLES.md`](https://github.com/reh3376/forge/blob/main/docs/PRINCIPLES.md) · [`BACKLOG.md`](https://github.com/reh3376/forge/blob/main/BACKLOG.md)
 
@@ -962,7 +962,7 @@ forge archive list                           # what was retired from the tree, a
 forge archive show <id>                      # read a retired file from the history
 scripts/tla/tlc.sh <Model.tla>               # the TLA+ model checker, pinned by checksum, fetched on first use
 uv run pytest tests/modules/ot/control/test_review_gate_exhaustive.py -q    # the write review gate: every sequence and interleaving in a bound
-uv run pytest tests/modules/ot/alarming/test_state_machine_exhaustive.py -q # the alarm state machine: every configuration, no bound
+uv run pytest forge-core/tests/alarming/test_state_machine_exhaustive.py -q # the alarm state machine: every configuration, no bound
 forge governance validate-spec <spec.json>   # against the schema version it declares
 forge governance schemas                     # every schema version, its step, hash and approval
 forge governance index                       # rewrite the generated indexes (forge-core/fxts, forge-hub/fxts); --check fails when one is stale
@@ -1010,7 +1010,7 @@ note:
 
 **Nav**: [← F4](#f4--governance-fxts) · [⇤ TOC](#table-of-contents) · [⇅ Landing fork](#landing-fork) · [F6 →](#f6--modules-the-sdk-and-forge-display)
 
-forge-ot is the most mature module: the one that talks to PLCs and OPC UA servers. Its module id is `forge-ot` everywhere since 2026-11-18 (it had carried three different ids). This section covers the tag engine, ISA-18.2 alarming, the control-write defense chain, the MES changeover, the scripting SDK, the Ignition bridge, the one-clock principle, and the three-layer process control framework the owner decided on 2026-11-13 (D-11). A subscribed value travels from the OPC UA library through one ordered delivery per subscription (`opcua_client/delivery.py`): the callback gets each value once, in the order it arrived, or the value is counted as dropped with its cause on the connection's health. That promise is checked on the real code over every sequence in a bound (`.claude/skills/verify-ot-subscription-delivery`) and on the library's own server (FB-329). The alarm engine holds one alarm for a condition and takes every state decision from the alarm state machine: it turns readings of the condition into the machine's events and decides no state itself. Both are checked on the real code, the machine over every configuration and the engine against the machine over every sequence in a bound (`.claude/skills/verify-ot-alarm-state-machine`, FB-335). A shelve is the engine's own record and not the machine's: an end on two clocks, the wall clock people are shown and a steady clock for the duration asked, and it is over when either is reached. Every operation that changes an alarm takes its turn (`_turn`), which first ends each shelve whose time is up through the machine's UNSHELVE; and the engine sets its own wake-up for the earliest end on the loop the operation ran on, so nothing has to be started for a shelve to end (FB-330). Nothing in forge-ot's runtime constructs the alarm engine yet (FB-115).
+forge-ot is the most mature module: the one that talks to PLCs and OPC UA servers. Its module id is `forge-ot` everywhere since 2026-11-18 (it had carried three different ids). This section covers the tag engine, ISA-18.2 alarming, the control-write defense chain, the MES changeover, the scripting SDK, the Ignition bridge, the one-clock principle, and the three-layer process control framework the owner decided on 2026-11-13 (D-11). A subscribed value travels from the OPC UA library through one ordered delivery per subscription (`opcua_client/delivery.py`): the callback gets each value once, in the order it arrived, or the value is counted as dropped with its cause on the connection's health. That promise is checked on the real code over every sequence in a bound (`.claude/skills/verify-ot-subscription-delivery`) and on the library's own server (FB-329). The alarm engine holds one alarm for a condition and takes every state decision from the alarm state machine: it turns readings of the condition into the machine's events and decides no state itself. Both are checked on the real code, the machine over every configuration and the engine against the machine over every sequence in a bound (`.claude/skills/verify-alarm-state-machine`, FB-335). A shelve is the engine's own record and not the machine's: an end on two clocks, the wall clock people are shown and a steady clock for the duration asked, and it is over when either is reached. Every operation that changes an alarm takes its turn (`_turn`), which first ends each shelve whose time is up through the machine's UNSHELVE; and the engine sets its own wake-up for the earliest end on the loop the operation ran on, so nothing has to be started for a shelve to end (FB-330). Nothing in forge-ot's runtime constructs the alarm engine yet (FB-115).
 
 note:
 - Source: `docs/VISION.md` P-4 and P-6, `docs/WHERE-WE-ARE.md` §3.5, `README.md` "OT Module", `forge-modules/forge-ot/src/python/forge_ot`, `docs/PRINCIPLES.md` §2 (one clock), `docs/decisions/process-control-framework.md` (D-11).
@@ -1078,8 +1078,8 @@ stateDiagram-v2
 ```
 
 - Seven-state ISA-18.2 machine, nine alarm types (HI, HIHI, LO, LOLO, digital, rate-of-change, quality, communication, custom).
-- Event-sourced journal; REST under `/alarms` (active, history, config, ack, shelve).
-- Integrations: MQTT publish, RabbitMQ fan-out, CMMS auto work orders.
+- The engine, its machine and its models are forge-core's (`forge_core.alarming`), shared by the hub and the modules since FB-420; forge-ot keeps the detector that turns tag values into alarms, a dict-based API handler that no route serves yet, and the integrations (MQTT publish, RabbitMQ fan-out, CMMS work requests, historian notes, scripting hooks), none composed in the running hub yet (FB-115).
+- The hub runs an engine of its own, for the alarms of unreliable data (FB-420): `GET /v1/alarms` lists what is not NORMAL, most severe first (permission `alarms:read`); `POST /v1/alarms/{id}/acknowledge` acknowledges as the signed-in person, who is recorded on the alarm (permission `alarms:acknowledge`). Its alarms are held in memory until FB-420's second part keeps each one with its episode.
 
 note:
 - Alarm presentation (annunciation, priority colours, staleness) is forge-display's job from the FVTS spec, not the module's.
@@ -1244,7 +1244,7 @@ note:
 |---|---|
 | Source time is corrected to master on OPC UA only; the Logix, S7 and Modbus readers follow their drivers; the FACTS declaration is in place | FB-094 and FB-090 done 2026-11-13; FB-093 enforces on OPC UA since 2026-11-15 |
 | The manifest's data contract still differs from the approved FACTS spec in tier vocabulary, output format and context fields; the hub warns | FB-158 |
-| The ISA-18.2 alarm package exists but the host does not compose it | FB-115 |
+| forge-ot's host composes no alarm engine of its own and serves no alarm route; the hub runs one for the alarms of unreliable data (FB-420) | FB-115 |
 | Not built from an SDK template (waived in its module spec) | FB-146 |
 | Batch context resolver wired to MES | FB-020 |
 | OT FACTS vocabulary | D-8 |
@@ -2662,7 +2662,7 @@ stateDiagram-v2
 - How alarms look (colours, sounds, priority) is the screen layer's job from a declared contract, the same on every screen.
 
 note:
-- `forge-modules/forge-ot/src/python/forge_ot/alarming`; presentation follows ISA-101 in forge-display when it exists.
+- The engine, its state machine and models are `forge-core/src/python/forge_core/alarming` (shared by the hub and the modules since FB-420); the detector and the integrations are `forge-modules/forge-ot/src/python/forge_ot/alarming`; presentation follows ISA-101 in forge-display when it exists.
 
 ---
 

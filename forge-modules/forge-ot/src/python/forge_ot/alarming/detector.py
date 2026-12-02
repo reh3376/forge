@@ -18,7 +18,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from forge_ot.alarming.models import (
+from forge_core.alarming.models import (
     AlarmConfig,
     AlarmEvent,
     AlarmType,
@@ -26,7 +26,7 @@ from forge_ot.alarming.models import (
 )
 
 if TYPE_CHECKING:
-    from forge_ot.alarming.engine import AlarmEngine
+    from forge_core.alarming.engine import AlarmEngine
 
 logger = logging.getLogger("forge.alarm.detector")
 
