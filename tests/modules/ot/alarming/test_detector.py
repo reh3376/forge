@@ -13,14 +13,14 @@ import time
 
 import pytest
 
-from forge_ot.alarming.detector import AlarmDetector
-from forge_ot.alarming.engine import AlarmEngine
-from forge_ot.alarming.models import (
+from forge_core.alarming.engine import AlarmEngine
+from forge_core.alarming.models import (
     AlarmConfig,
     AlarmPriority,
     AlarmType,
     ThresholdConfig,
 )
+from forge_ot.alarming.detector import AlarmDetector
 
 
 @pytest.fixture

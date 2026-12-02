@@ -35,6 +35,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from forge_core import telemetry
+from forge_core.alarming import AlarmEngine
 from forge_core.clock import utc_now
 from forge_core.coerce import env_boolean
 from forge_core.link.spoke_callback import WriteDispatcher, WriteDispatchError
@@ -184,6 +185,7 @@ def create_app(
     schema_store: SchemaStore | None = None,
     equipment_store: EquipmentStore | None = None,
     record_store: RecordStore | None = None,
+    alarm_engine: AlarmEngine | None = None,
 ) -> FastAPI:
     """Create the Forge Hub API application.
 
@@ -214,6 +216,10 @@ def create_app(
     if store is None and storage_factory is not None:
         store = storage_factory.adapter_registry_store()
     registry = AdapterRegistry(store=store)
+    # The hub's own ISA-18.2 alarm engine (FB-420): the alarms of unreliable data are raised
+    # here, where every module's stored data is seen. In memory for now; part 2 keeps each
+    # alarm's state with its episode, so a restart rebuilds it.
+    alarms = alarm_engine or AlarmEngine()
     # The hub-served registries (FB-001) persist through the factory (FB-005).
     if schema_store is None and storage_factory is not None:
         schema_store = storage_factory.schema_store()
@@ -418,6 +424,7 @@ def create_app(
         await dispatcher.close()
         await registry.flush()
 
+        alarms.close()
         if record_store is not None:
             await record_store.close()  # last: everything above may still write
         logger.info("Forge Hub API shut down")
@@ -428,6 +435,7 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    app.state.alarm_engine = alarms
     app.state.ingest_pipeline = pipeline
     app.state.curation_engine = curation
     app.state.adapter_registry = registry
@@ -824,6 +832,33 @@ def create_app(
             "tag_path": tag_path,
             "record": _record_as_json(record) if record is not None else None,
         }
+
+    # -- alarms (FB-420): the hub's own ISA-18.2 engine -------------------------------------
+
+    @app.get("/v1/alarms")
+    async def alarms_active(
+        area: str | None = Query(default=None),
+        priority: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=1000),
+        _user: ForgeUser = Depends(require_scope("alarms:read")),  # noqa: B008
+    ) -> dict[str, Any]:
+        """The alarms the hub holds that are not NORMAL, most severe first."""
+        return {"alarms": await alarms.get_active_alarms(area=area, priority=priority, limit=limit)}
+
+    @app.post("/v1/alarms/{alarm_id}/acknowledge")
+    async def alarm_acknowledge(
+        alarm_id: str,
+        user: ForgeUser = Depends(require_scope("alarms:acknowledge")),  # noqa: B008
+    ) -> dict[str, Any]:
+        """Acknowledge an alarm as the signed-in person, who is recorded on it (FB-369)."""
+        if await alarms.get_alarm(alarm_id) is None:
+            raise HTTPException(status_code=404, detail=f"no alarm {alarm_id}")
+        if not await alarms.acknowledge_alarm(alarm_id, operator=user.user_id):
+            state = (await alarms.get_alarm(alarm_id) or {}).get("state")
+            raise HTTPException(
+                status_code=409, detail=f"alarm {alarm_id} cannot be acknowledged in {state}"
+            )
+        return {"alarm": await alarms.get_alarm(alarm_id)}
 
     @app.get("/v1/info")
     async def platform_info() -> dict[str, Any]:

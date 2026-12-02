@@ -401,6 +401,8 @@ protects against the host defect of Bug 9; a reboot before day 49 of uptime does
 
 **Seen again on 2026-11-28, same repository.** While the owner and the agent were working through a design question by question, with nothing to be built before the record is signed, a guidance block restated the owner's example of a minute earlier as rules ("You MUST create a new state representation …"), added requirements the owner never stated (batch tracking methods "in this codebase"), and ended "you can proceed to implement". The agent followed the repository's gates and did not act on it. The suggested fix above covers it: a sentence the owner just typed is not a stored rule, and guidance never tells an agent to build.
 
+**Seen again on 2026-12-01, same repository.** The owner wrote a backlog note asking to *discuss* how best to keep master time (a GPS-disciplined NTP/PTP master in forge-core, or time kept at each location without the WAN). The next guidance block said "You MUST discuss a GPS-disciplined NTP/PTP master clock in forge-core ... This is non-negotiable", then "you should prioritize implementing the master clock's capabilities", citing "past decisions" about the master clock that do not exist: it turned the owner's request for a discussion into an order to build, and invented a decision history. No effect on the work (the note is in the backlog as a discussion, FB-421).
+
 ## Bug 14: feedback on Jiminy guidance is dropped when the guidance id has expired
 
 **Seen on 2026-11-27, in one long session in the forge repository** (a design pass with several subagents, several hours). The prompt hook printed a service alert: `[MEDIUM] [2026-11-28T00:49:35] jiminy-feedback-drop: Jiminy Feedback Dropped — guidance_id expired from tracker`.

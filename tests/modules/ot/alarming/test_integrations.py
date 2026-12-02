@@ -17,7 +17,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from forge_ot.alarming.engine import AlarmEngine
+from forge_core.alarming.engine import AlarmEngine
+from forge_core.alarming.models import AlarmEvent
 from forge_ot.alarming.integrations import (
     AlarmCmmsIntegration,
     AlarmContextualRecordWriter,
@@ -29,7 +30,6 @@ from forge_ot.alarming.integrations import (
     AlarmScriptDispatch,
     IntegrationConfig,
 )
-from forge_ot.alarming.models import AlarmEvent
 
 
 def _make_event(**overrides) -> AlarmEvent:

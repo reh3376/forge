@@ -491,7 +491,7 @@ class ControlRuntime:
         A clock in fault (``WIDE``) and a clock that cannot be read each raise a HIGH alarm
         at once, with the measured cause (L-4); a steady clock clears it.
         """
-        from forge_ot.alarming.models import AlarmType
+        from forge_core.alarming.models import AlarmType
 
         engine = self._deps.alarm_engine
         if engine is None:

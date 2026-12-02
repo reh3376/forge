@@ -34,7 +34,7 @@ And in forge-ot, where the judge is wired (FB-389 part 2), the waiting room's la
 | `forge-modules/forge-ot/src/python/forge_ot/context/record_builder.py`, `i3x/router.py`, `control/runtime.py`, `control/audit.py` | by example: a record built from a judgement, an i3X value's time (FB-413), writes refused only while the clock is unread or unreadable, marked when it is in fault (O-7), an interlock that cannot read its check tag (FB-408) |
 | `deploy/sample-site/simulated_machine.py` | on the real wire: a machine whose clock is 300 s ahead and is then set 0.4 s forward while it runs |
 
-**Sync commit:** `87c0ccbb` (2026-12-01, FB-389 part 1, PR 222); the wiring of part 2 checked in this change. See what changed since:
+**Sync commit:** `4f4ceaa9` (2026-12-01, FB-389 part 2, PR 223): the judgement of part 1 and the wiring of part 2. See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/clock_judgement.py docs/decisions/ordering-events-across-clocks.md forge-modules/forge-ot/src/python/forge_ot/adapter.py forge-modules/forge-ot/src/python/forge_ot/control/connections.py forge-modules/forge-ot/src/python/forge_ot/context/record_builder.py deploy/sample-site/simulated_machine.py

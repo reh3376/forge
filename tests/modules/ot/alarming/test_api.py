@@ -11,8 +11,8 @@ Covers:
 
 import pytest
 
+from forge_core.alarming.engine import AlarmEngine
 from forge_ot.alarming.api import AlarmApiHandler
-from forge_ot.alarming.engine import AlarmEngine
 
 
 @pytest.fixture

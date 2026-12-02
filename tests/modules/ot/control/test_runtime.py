@@ -1310,7 +1310,7 @@ async def test_each_controller_has_its_own_clock_alarm_in_the_real_alarm_engine(
     """Found by the attack on FB-389 part 2: the real engine keeps one alarm per tag path and
     type, and every clock alarm had none, so two controllers in fault shared one alarm, an
     unreadable clock kept the fault's alarm, and one clearing cleared the other's."""
-    from forge_ot.alarming.engine import AlarmEngine
+    from forge_core.alarming.engine import AlarmEngine
 
     engine = AlarmEngine()
     registry = TagRegistry()

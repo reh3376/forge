@@ -17,7 +17,7 @@ clock that is corrected, and the engine's own wake-up. After every step it compa
 with ``Promise``, which asks the real ``AlarmStateMachine`` (proved on its own by
 ``test_state_machine_exhaustive.py``) and shares no code with the engine. Twelve engines that
 break the promise must each be caught, the faults FB-335 and FB-330 were among them. How to
-read a failure: ``.claude/skills/verify-ot-alarm-state-machine``.
+read a failure: ``.claude/skills/verify-alarm-state-machine``.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from forge_ot.alarming.engine import SERVICE, SHELVE_ENDED, AlarmEngine
-from forge_ot.alarming.models import (
+from forge_core.alarming.engine import SERVICE, SHELVE_ENDED, AlarmEngine
+from forge_core.alarming.models import (
     AlarmAction,
     AlarmConfig,
     AlarmInstance,
@@ -40,12 +40,12 @@ from forge_ot.alarming.models import (
     AlarmType,
     ThresholdConfig,
 )
-from forge_ot.alarming.state_machine import AlarmStateMachine, InvalidTransitionError
+from forge_core.alarming.state_machine import AlarmStateMachine, InvalidTransitionError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
-    from forge_ot.alarming.models import AlarmEvent
+    from forge_core.alarming.models import AlarmEvent
 
 TAG, KEY = "Unit1/Temperature", "Unit1/Temperature:HI"
 OPERATOR = {
