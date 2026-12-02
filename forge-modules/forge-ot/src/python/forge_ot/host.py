@@ -97,9 +97,22 @@ class OTModuleHost:
                 "OT module: %d tag definitions loaded from %s", self.tags_loaded, self.tags_dir
             )
         await self.adapter.configure({"control_config_path": str(self.config_path)})
-        await self.adapter.start()
+        # The link is made before the module starts: every record it builds has a link to be
+        # offered to, the first values of its controllers included (FB-389 part 2).
+        await self._link(hub_target, hub_link_tls)
+        try:
+            await self.adapter.start()
+        except BaseException:
+            await self._unlink()
+            raise
         self.started = True
         logger.info("OT module started from %s", self.config_path)
+        if self.link is None:
+            logger.warning("OT module is not linked to its hub: %s", self._not_linked)
+
+    async def _link(self, hub_target: str | None, hub_link_tls: bool) -> None:
+        """Make the module's link, or say why there is none. A link that cannot be made
+        stops neither the module nor its hub."""
         if not hub_target:
             self._not_linked = "the hub gave no link address: its link server is not running"
         elif hub_link_tls:
@@ -116,8 +129,6 @@ class OTModuleHost:
             except Exception as error:
                 await self._unlink()
                 self._not_linked = f"the link could not be made: {type(error).__name__}: {error}"
-        if self.link is None:
-            logger.warning("OT module is not linked to its hub: %s", self._not_linked)
 
     async def _link_to(self, hub_target: str) -> None:
         self._link_channel = GrpcChannel(hub_target, options=channel_options())
@@ -175,6 +186,7 @@ class OTModuleHost:
                     registry=self.registry,
                     template_registry=create_builtin_registry(),
                     acquisition_engine=self.acquisition,
+                    time_of=self.adapter.time_of,
                 )
             )
         except Exception:  # pragma: no cover — browse API is optional
@@ -189,6 +201,10 @@ class OTModuleHost:
             "tags_dir": str(self.tags_dir) if self.tags_dir else None,
             "tags_loaded": self.tags_loaded,
             "adapter_state": self.adapter.state.value,
+            # values stored as not reliable for sequence, and values let go before the next
+            # reading of their clock, by cause (FB-389; the alert and the issue are FB-420)
+            "not_reliable": dict(self.adapter.not_reliable),
+            "released_early": dict(self.adapter.released_early),
             "control": runtime.status() if runtime is not None else None,
             "hub_link": self._link_status(),
         }

@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections import deque
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +43,7 @@ from forge_core.clock import (
     ClockRefusedError,
     SourceStampMissingError,
 )
+from forge_core.clock_judgement import Condition, Doubt
 from forge_core.models.adapter import (
     AdapterCapabilities,
     AdapterHealth,
@@ -60,9 +63,10 @@ from forge_ot.control.runtime import ControlDependencies, ControlRuntime
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
-    from forge_core.clock import ClockEstimate, ClockGateTransition
+    from forge_core.clock_judgement import Judgement
     from forge_core.models.contextual_record import ContextualRecord
-    from forge_ot.tag_engine.models import BaseTag
+    from forge_ot.control.connections import ConnectionClock
+    from forge_ot.tag_engine.models import BaseTag, TagValue
     from forge_ot.tag_engine.registry import TagRegistry
 
 logger = logging.getLogger(__name__)
@@ -83,6 +87,42 @@ def parse_source_timestamp_origins(declared: Any) -> dict[str, str]:
             )
             raise ValueError(msg)
     return mapping
+
+
+#: The most values one connection's clock may have waiting for its next reading. A full
+#: room releases its oldest early, marked; it never drops one (FB-389, O-6).
+WAITING_LIMIT = 10_000
+#: Why a value waiting when the module stopped was released before its clock's next reading.
+RELEASED_AT_STOP = "released at stop: the module stopped before the next reading of its clock"
+#: Why a value was released when its clock became unreadable: its record is marked
+#: ``clock_failure``.
+RELEASED_UNREADABLE = "the clock could not be read after this value"
+#: Why a value asked for by a collect before its clock's next reading is judged without one.
+COLLECTED_EARLY = "collected before the next reading of its clock"
+
+
+@dataclass(frozen=True)
+class ValueTime:
+    """What a live value's time is worth: its time in Forge's, as a record would carry it."""
+
+    source_time: datetime | None  # in Forge's time; None when nothing is known to judge it by
+    as_sent: datetime | None  # the stamp as the controller sent it
+    margin_seconds: float | None  # the true time is within source_time plus or minus this
+    reliable: bool  # reliable for sequence (O-4)
+    condition: Condition  # the condition of the clock that stamped it
+    cause: str | None  # why it is not reliable
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    """A value its controller's clock stamped, waiting for the next reading of that clock."""
+
+    path: str
+    connection: str
+    tag: BaseTag
+    value: TagValue
+    enrichment: Any
+    clock: ConnectionClock
 
 
 class OTModuleAdapter(
@@ -161,6 +201,15 @@ class OTModuleAdapter(
         self._source_timestamp_origins: dict[str, str] = {}
         # connection name -> the refusal standing on it for its clock (FB-093).
         self._clock_refused: dict[str, str] = {}
+        #: connection -> why its clock is in fault (WIDE): shown, and stops nothing (FB-389)
+        self._clock_faults: dict[str, str] = {}
+        #: connection -> the values waiting for the next reading of its clock, in the order
+        #: they arrived (FB-389). Live values never wait: the registry has them already.
+        self._waiting: dict[str, deque[_Waiting]] = {}
+        #: values released before a reading after them came, by cause (never dropped, O-6)
+        self.released_early: dict[str, int] = {}
+        #: values stored as not reliable for sequence, by cause (until FB-420's alert)
+        self.not_reliable: dict[str, int] = {}
 
     @property
     def control_runtime(self) -> ControlRuntime | None:
@@ -224,10 +273,14 @@ class OTModuleAdapter(
                 self._control_deps,
                 registry=self._registry,
                 time_governance=self.manifest.time_governance,
+                origins=self._source_timestamp_origins,
             )
             self._clock_refused.clear()
+            self._clock_faults.clear()
+            self._waiting.clear()
             if self._control.connections is not None:
                 self._control.connections.add_clock_listener(self._on_clock_state)
+                self._control.connections.add_reading_listener(self._release)
             logger.info("OT control runtime composed: %s", config.describe())
 
     async def start(self) -> None:
@@ -255,6 +308,12 @@ class OTModuleAdapter(
         if self._control is not None:
             await self._control.stop()
 
+        # Nothing more arrives. What still waits for a reading of its clock goes now, judged
+        # by what is known and marked, while the module's link is still open: a module that
+        # stops loses nothing for its clock's sake (O-6).
+        for connection in list(self._waiting):
+            await self._release(connection, without_next=RELEASED_AT_STOP)
+
         # Flush remaining buffered records
         if self._buffer and self._buffer.is_open:
             self._buffer.prune()
@@ -277,33 +336,50 @@ class OTModuleAdapter(
             records_collected=self._records_collected,
             records_failed=self._records_failed,
             uptime_seconds=uptime,
-            **self.refusal_health(),
+            **self.refusal_health(
+                "; ".join(self._clock_faults.values()) if self._clock_faults else None
+            ),
         )
 
-    def _on_clock_state(self, name: str, transition: ClockGateTransition) -> None:
-        """A PLC connection's clock was refused or cleared (FB-093, one-clock record P-5).
+    async def _on_clock_state(
+        self, name: str, previous: Condition, condition: Condition, cause: str | None
+    ) -> None:
+        """A PLC connection's clock changed condition (FB-389).
 
-        A refusal is never silent: it is counted under its cause on ``refusals``, named
-        on ``last_refusal`` and ``error_message``, turns the adapter DEGRADED and counts
-        on the ``forge.ingest.refused`` metric (:meth:`refuse`). The probe-based recovery
-        is here: when the last refused connection clears and no other refusal stands,
-        the adapter is HEALTHY again.
+        Unreadable is a refusal, never silent: counted under its cause on ``refusals``,
+        named on ``last_refusal`` and ``error_message``, the adapter DEGRADED, the
+        ``forge.ingest.refused`` metric (:meth:`refuse`); the values that waited on the clock
+        are released with what is known of them, marked, never dropped. In fault (``WIDE``)
+        is not a refusal: the adapter is DEGRADED with the cause on ``error_message`` and
+        nothing stops. A steady or readable clock clears what it caused.
         """
-        if transition.refused:
-            message = f"connection '{name}': {transition.cause}"
+        if condition is Condition.UNREADABLE:
+            message = f"connection '{name}': {cause}"
+            await self._release(name, without_next=RELEASED_UNREADABLE)
+            self._clock_faults.pop(name, None)
             self._clock_refused[name] = message
-            self.refuse(ClockRefusedError(message, cause=transition.refusal_cause))
+            self.refuse(ClockRefusedError(message, cause="clock_unreadable"))
             return
+        # Readable again, steady or not: the refusal it caused is over (a clock in fault
+        # stops nothing, O-6). Its count stays on ``refusals``.
         cleared = self._clock_refused.pop(name, None)
-        if cleared is None or self._last_refusal != cleared:
-            return  # another refusal is the one the health names; it stands
-        if self._clock_refused:
-            self._last_refusal = next(reversed(self._clock_refused.values()))
+        if cleared is not None and self._last_refusal == cleared:
+            others = list(self._clock_refused.values())
+            self._last_refusal = others[-1] if others else None
+        if condition is Condition.WIDE:
+            self._clock_faults[name] = f"connection '{name}': clock in fault: {cause}"
+            if self._state == AdapterState.HEALTHY:
+                self._state = AdapterState.DEGRADED
             return
-        self._last_refusal = None
-        if self._state == AdapterState.DEGRADED:
+        self._clock_faults.pop(name, None)
+        if (
+            self._state == AdapterState.DEGRADED
+            and not self._clock_refused
+            and not self._clock_faults
+            and self._last_refusal is None
+        ):
             self._state = AdapterState.HEALTHY
-            logger.info("%s: clock refusal on '%s' cleared; healthy again", self.adapter_id, name)
+            logger.info("%s: clock of '%s' %s; healthy again", self.adapter_id, name, condition)
 
     def source_timestamp_origin_for(self, tag: BaseTag) -> str | None:
         """The origin declared for the tag's connection, or None (FB-088).
@@ -316,10 +392,9 @@ class OTModuleAdapter(
         connection = getattr(tag, "connection_name", None)
         if not connection:
             return None
-        if self._control is not None:
-            for spec in self._control.config.connections:
-                if spec.name == connection and spec.source_timestamp_origin:
-                    return spec.source_timestamp_origin
+        clock = self._clock_for(tag)
+        if clock is not None:  # the connection manager names it, once (FB-407)
+            return clock.origin
         origins = self._source_timestamp_origins
         declared = origins.get(connection) or origins.get("*")
         if declared:
@@ -328,17 +403,13 @@ class OTModuleAdapter(
         governance = self.manifest.time_governance
         return governance.origin_for(connection) if governance is not None else None
 
-    def clock_estimate_for(self, tag: BaseTag) -> ClockEstimate | None:
-        """The measured estimate of the clock the tag's connection declared (FB-094 step 3).
-
-        It comes from the control runtime's connection manager, whose probe and
-        response-header tap keep the series; None for a tag without a connection, a
-        connection the manager does not own, or a clock not read yet.
-        """
+    def _clock_for(self, tag: BaseTag) -> ConnectionClock | None:
+        """How the clock of the tag's connection is named and held, from the connection
+        manager, or None for a tag no managed connection reads."""
         connection = getattr(tag, "connection_name", None)
         if not connection or self._control is None or self._control.connections is None:
             return None
-        return self._control.connections.clock_estimate(connection)
+        return self._control.connections.clock(connection)
 
     # ------------------------------------------------------------------
     # AdapterBase.collect() — core read interface
@@ -357,19 +428,32 @@ class OTModuleAdapter(
             if tag is None or tag_value is None:
                 continue
             if getattr(tag, "connection_name", None) in self._clock_refused:
-                # The connection is refused for its clock (FB-093): it delivers nothing,
-                # its last values included. The refusal itself is on the health.
+                # The connection's clock cannot be read: it delivers nothing, its last
+                # values included. The refusal itself is on the health.
                 continue
-
+            waiting = self._snapshot(tag, tag_value)
+            judgement, released = None, None
+            if waiting is not None:
+                # asked for now, before the next reading: judged by what is known, marked. A
+                # look at a value, not its release: it is not counted as released early (found
+                # by the attack on FB-389 part 2: one value counted three times).
+                judgement = self._judge(waiting)
+                if judgement is None:
+                    released = COLLECTED_EARLY
+                    judgement = self._judge(waiting, without_next=released, count=False)
+                if judgement is None:
+                    continue  # its clock has not been read: nothing to deliver (L-3)
             try:
-                enrichment = self._enrichment.enrich(tag.path)
-                record = build_ot_record(
-                    tag=tag,
-                    tag_value=tag_value,
-                    enrichment=enrichment,
-                    source_timestamp_origin=self.source_timestamp_origin_for(tag),
-                    clock=self.clock_estimate_for(tag),
-                )
+                if waiting is not None and judgement is not None:
+                    record = self._build(waiting, judgement, released=released)
+                    self._counted(judgement, released)
+                else:
+                    record = build_ot_record(
+                        tag=tag,
+                        tag_value=tag_value,
+                        enrichment=self._enrichment.enrich(tag.path),
+                        source_timestamp_origin=self.source_timestamp_origin_for(tag),
+                    )
                 self._records_collected += 1
                 yield record
             except SourceStampMissingError as exc:
@@ -544,33 +628,221 @@ class OTModuleAdapter(
         registry's notify loop and no subscription fired (found by the FMTS conformance
         kit, FB-155). The definition and value are read from the registry either way.
 
-        Builds a ContextualRecord and dispatches to:
-            1. Active subscriptions
-            2. Store-and-forward buffer (if hub is disconnected)
+        A value a controller's clock stamped waits for the next reading of that clock and
+        is then judged (FB-389): a copy is taken now, with its context, because the
+        registry changes its value in place. Anything else is built at once. Built records
+        go to the active subscriptions, then to the hub over the module's link.
         """
         tag = await self._registry.get_definition(path)
         tag_value = await self._registry.get_value(path)
         if tag is None or tag_value is None:
             return
-
-        try:
-            enrichment = self._enrichment.enrich(tag.path)
-            record = build_ot_record(
-                tag=tag,
-                tag_value=tag_value,
-                enrichment=enrichment,
-                source_timestamp_origin=self.source_timestamp_origin_for(tag),
-                clock=self.clock_estimate_for(tag),
+        waiting = self._snapshot(tag, tag_value)
+        if waiting is None:
+            try:
+                record = build_ot_record(
+                    tag=tag,
+                    tag_value=tag_value,
+                    enrichment=self._enrichment.enrich(tag.path),
+                    source_timestamp_origin=self.source_timestamp_origin_for(tag),
+                )
+            except SourceStampMissingError as exc:
+                self.refuse(exc)
+                return
+            except Exception:
+                self._records_failed += 1
+                return
+            await self._dispatch(path, record)
+            return
+        room = self._waiting.setdefault(waiting.connection, deque())
+        room.append(waiting)
+        if len(room) > WAITING_LIMIT:
+            # Never dropped (O-6): the oldest goes now, judged by what is known, marked.
+            await self._release_one(
+                room, "released before the next reading: the waiting room was full"
             )
+
+    def _snapshot(self, tag: BaseTag, tag_value: TagValue) -> _Waiting | None:
+        """A copy of a value its controller's clock stamped, or None when no managed clock
+        judges it: a Forge-born tag, a connection whose values Forge stamps itself, or a
+        value that came with no stamp, which nothing can judge and the record builder
+        refuses at once, counted (FB-088). Waiting, it would have held back every value
+        behind it."""
+        clock = self._clock_for(tag)
+        if clock is None or clock.origin == "forge" or tag_value.source_timestamp is None:
+            return None
+        return _Waiting(
+            path=tag.path,
+            connection=clock.connection,
+            tag=tag,
+            value=tag_value.model_copy(),
+            enrichment=self._enrichment.enrich(tag.path),
+            clock=clock,
+        )
+
+    def time_of(self, tag: BaseTag, tag_value: TagValue) -> ValueTime | None:
+        """What a live value's time is worth, as a record of it would say (FB-413).
+
+        Judged between two readings of its clock when the reading after it has come; asked
+        for before that, judged by what is known and marked not reliable. None when no
+        controller's clock stamped the value: a Forge-born tag, or a connection whose values
+        Forge stamps itself. Nothing is counted: a look at a value releases nothing.
+        """
+        clock = self._clock_for(tag)
+        if clock is None or clock.origin == "forge" or self._control is None:
+            return None
+        connections = self._control.connections
+        if connections is None:
+            return None
+        waiting = _Waiting(tag.path, clock.connection, tag, tag_value, None, clock)
+        judgement = self._judge(waiting) or self._judge(
+            waiting, without_next="read before the next reading of its clock", count=False
+        )
+        condition = connections.clock_condition(clock.connection)
+        if judgement is None:
+            return ValueTime(
+                source_time=None,
+                as_sent=tag_value.source_timestamp,
+                margin_seconds=None,
+                reliable=False,
+                condition=condition,
+                cause=connections.clock_refusal_cause(clock.connection)
+                or "no time stamped by the controller",
+            )
+        # As a record of it would carry it: the judgement's margin plus the sampling bound,
+        # and never reliable while its clock cannot be read (found by the attack on FB-389
+        # part 2: the route claimed the judgement's margin alone, and called a value of an
+        # unreadable clock reliable).
+        bound = tag.sampling_bound_ms / 1000.0
+        if clock.server_scan_seconds is not None:
+            bound = max(bound, clock.server_scan_seconds)
+        refused = condition in (Condition.UNREAD, Condition.UNREADABLE)
+        return ValueTime(
+            source_time=judgement.source_time,
+            as_sent=tag_value.source_timestamp,
+            margin_seconds=judgement.margin_seconds + bound,
+            reliable=judgement.reliable and not refused,
+            condition=condition,
+            cause=connections.clock_refusal_cause(clock.connection) if refused else judgement.cause,
+        )
+
+    def _judge(
+        self, waiting: _Waiting, *, without_next: str | None = None, count: bool = True
+    ) -> Judgement | None:
+        connections = self._control.connections if self._control is not None else None
+        judge = connections.judge(waiting.connection) if connections is not None else None
+        stamp = waiting.value.source_timestamp
+        if judge is None or stamp is None:
+            return None
+        received = waiting.value.timestamp
+        if without_next is None:
+            judgement = judge.judge(stamp, received)
+        else:
+            judgement = judge.judge_without_next(stamp, received, without_next)
+            if judgement is not None and count:
+                self.released_early[without_next] = self.released_early.get(without_next, 0) + 1
+        if judgement is None:
+            return judgement
+        # The clock read is the server's, and so is the clock of every stamp it is judged by:
+        # a device declared to be its own server, or a server declared to stamp what it
+        # polls, stamps both of a value's times with one clock, the source no later than the
+        # server and no further before it than the server's scan. Anything else is another
+        # clock than the one read: a server that relays a device's stamps (FB-414; found for
+        # ``server`` and ``edge`` too by the attack on FB-389 part 2).
+        server = waiting.value.server_timestamp
+        if server is not None and judgement.reliable:
+            gap = (server - stamp).total_seconds()
+            slack = judgement.margin_seconds + 0.001
+            scan = waiting.clock.server_scan_seconds or waiting.tag.sampling_bound_ms / 1000.0
+            if gap < -slack or gap > scan + slack:
+                return replace(
+                    judgement,
+                    reliable=False,
+                    cause=(
+                        f"the value's source stamp is {gap:+.3f} s from the server's: another "
+                        "clock stamped it, not the one read (a server that relays a device)"
+                    ),
+                    doubt=Doubt.OTHER_CLOCK,
+                )
+        return judgement
+
+    def _build(
+        self, waiting: _Waiting, judgement: Judgement, *, released: str | None = None
+    ) -> ContextualRecord:
+        return build_ot_record(
+            tag=waiting.tag,
+            tag_value=waiting.value,
+            enrichment=waiting.enrichment,
+            source_timestamp_origin=waiting.clock.origin,
+            judgement=judgement,
+            clock_id=waiting.clock.clock_id,
+            tolerance_class=waiting.clock.tolerance_class,
+            sampling_bound_seconds=waiting.clock.server_scan_seconds,
+            # from why it was let go, not from the words of the judgement (found by the attack
+            # on FB-389 part 2: a stamp older than every reading lost the mark)
+            clock_failure=released == RELEASED_UNREADABLE,
+        )
+
+    def _counted(self, judgement: Judgement, released: str | None) -> None:
+        """Count a value stored as not reliable, by cause, on the module's status, until its
+        alert and its issue exist (the owner, 2026-12-01, FB-420)."""
+        if judgement.reliable:
+            return
+        cause = released or (judgement.doubt.value if judgement.doubt else "not reliable")
+        self.not_reliable[cause] = self.not_reliable.get(cause, 0) + 1
+
+    async def _deliver(
+        self, waiting: _Waiting, judgement: Judgement, *, released: str | None = None
+    ) -> None:
+        try:
+            record = self._build(waiting, judgement, released=released)
         except SourceStampMissingError as exc:
             self.refuse(exc)
             return
         except Exception:
             self._records_failed += 1
+            logger.exception("Failed to build record for %s", waiting.path)
             return
+        self._counted(judgement, released)
+        await self._dispatch(waiting.path, record)
 
+    async def _release(self, connection: str, *, without_next: str | None = None) -> None:
+        """After a reading of ``connection``'s clock: judge what waited on it, oldest first.
+
+        A value that cannot be judged yet (no reading after it) stops the release: every
+        value behind it arrived later. With ``without_next`` every waiting value goes now,
+        judged by what is known and marked.
+        """
+        room = self._waiting.get(connection)
+        while room:
+            if without_next is not None:
+                await self._release_one(room, without_next)
+                continue
+            judgement = self._judge(room[0])
+            if judgement is None:
+                return
+            await self._deliver(room.popleft(), judgement)
+
+    async def _release_one(self, room: deque[_Waiting], cause: str) -> None:
+        """The oldest waiting value goes now, judged by what is known and marked. A value
+        whose clock was never read cannot be judged at all (L-3): it is refused and counted,
+        never dropped in silence. The first readings before a subscription make that case
+        unreachable; it is still never silent."""
+        oldest = room.popleft()
+        judgement = self._judge(oldest, without_next=cause)
+        if judgement is not None:
+            await self._deliver(oldest, judgement, released=cause)
+            return
+        self.refuse(
+            ClockRefusedError(
+                f"connection '{oldest.connection}': a value of {oldest.path} was released "
+                f"({cause}) before its clock had ever been read",
+                cause="clock_unread",
+            )
+        )
+
+    async def _dispatch(self, path: str, record: ContextualRecord) -> None:
         self._records_collected += 1
-
         # Dispatch to subscriptions
         for sub in self._subscriptions.values():
             if path in sub.tags:
@@ -578,11 +850,9 @@ class OTModuleAdapter(
                     await sub.callback(record)
                 except Exception:
                     logger.warning("Subscription %s callback failed", sub.id)
-
         # To the hub, over the module's link (FB-373). The link holds what it cannot send.
         if self._outbound is not None:
             self._outbound(record)
-
         # Store-and-forward if hub disconnected
         if not self._hub_connected and self._buffer and self._buffer.is_open:
             self._buffer.enqueue(record)

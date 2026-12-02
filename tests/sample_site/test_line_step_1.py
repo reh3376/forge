@@ -36,8 +36,8 @@ def test_forge_ot_holds_the_simulated_machines_signals(hosted) -> None:
         assert (link["connection_state"], link["subscribed_tags"]) == ("CONNECTED", 6)
         assert hub.get("/v1/info").json()["ot_module"]["tags_loaded"] == 6
         # the check waited for forge-ot's verdict on the controller's clock, not only for values
-        assert link["probes"] >= 3
-        assert link["clock_gate"]["state"] == "OK"
+        assert link["clock_samples"] >= 3
+        assert link["clock_state"] == "STEADY"
 
 
 def test_a_read_of_the_machines_clock_gives_the_time_of_the_read() -> None:
@@ -69,11 +69,20 @@ def test_a_read_of_the_machines_clock_gives_the_time_of_the_read() -> None:
             )
 
 
-def _controllers(*, refused: bool = False, **link: Any) -> Any:
-    one = {"connected": True, "connection_state": "CONNECTED", "probes": 3} | link
-    one["clock_gate"] = {"cause": "clock device:PACK01 is -0.279583 s from Forge's clock"}
+def _controllers(*, refused: bool = False, cause: str | None = None, **link: Any) -> Any:
+    one = {
+        "connected": True,
+        "connection_state": "CONNECTED",
+        "clock_state": "STEADY",
+        "clock_samples": 3,
+    } | link
+    one["clock"] = {"cause": cause}
     status = {"connections": {"PACK01": one}, "clock_refused": ["PACK01"] if refused else []}
     return lambda _route, _query: {"connections": status}
+
+
+NO_TIME = "3 readings in a row brought no time: the server answered without a time"
+STEP = "the clock moved -0.279583 s between its last two readings 1.000 s apart"
 
 
 @pytest.mark.parametrize(
@@ -81,14 +90,27 @@ def _controllers(*, refused: bool = False, **link: Any) -> Any:
     [
         (_controllers(), []),
         (lambda _route, _query: {"connections": {"connections": {}}}, ["no connection"]),
-        (_controllers(refused=True), ["refuses PACK01 for its clock", "-0.279583 s"]),
+        (
+            _controllers(refused=True, clock_state="UNREADABLE", cause=NO_TIME),
+            ["cannot read PACK01's clock", "brought no time"],
+        ),
         (
             _controllers(connected=False, connection_state="RECONNECTING"),
             ["not connected to PACK01: RECONNECTING"],
         ),
-        (_controllers(probes=2), ["read PACK01's clock 2 time(s)", "judged after 3"]),
+        (_controllers(clock_state="WIDE", cause=STEP), ["PACK01's clock as WIDE", "-0.279583 s"]),
+        (_controllers(clock_state="UNREAD"), ["PACK01's clock as UNREAD"]),
+        (_controllers(clock_samples=2), ["read PACK01's clock 2 time(s)", "judged after 3"]),
     ],
-    ids=["trusted", "no connection", "refused for its clock", "not connected", "not yet judged"],
+    ids=[
+        "steady",
+        "no connection",
+        "unreadable",
+        "not connected",
+        "in fault",
+        "never read",
+        "not yet judged",
+    ],
 )
 def test_stage_1_reads_forge_ots_own_word_on_its_controllers(get: Any, said: list[str]) -> None:
     """Values alone prove nothing: forge-ot's tags keep the last values of a controller it

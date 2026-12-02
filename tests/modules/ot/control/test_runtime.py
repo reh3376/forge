@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from forge_core.clock_judgement import Condition
 from forge_core.link.spoke_callback import WriteDispatchError, WriteOutcome
 from forge_core.models.contextual_record import (
     ContextualRecord,
@@ -588,6 +589,8 @@ class FakeUaClient:
         self.state = UaConnectionState.DISCONNECTED
         self.values: dict[str, Any] = {}
         self.connects = 0
+        #: The server's clock: ServerStatus.CurrentTime answers with it unless a test sets the node.
+        self.server_now = lambda: datetime.now(UTC)
 
     async def connect(self) -> None:
         self.connects += 1
@@ -603,7 +606,9 @@ class FakeUaClient:
         pass
 
     async def read(self, node_ids, *, max_age_ms=0):
-        return [UaDataValue(value=self.values.get(n), quality=UaQuality.GOOD) for n in node_ids]
+        # ServerStatus.CurrentTime answers with the server's clock unless a test set the node
+        values = {"i=2258": self.server_now()} | self.values
+        return [UaDataValue(value=values.get(n), quality=UaQuality.GOOD) for n in node_ids]
 
     async def write(self, node_id, value, *, data_type=None) -> None:
         self.values[node_id] = value
@@ -709,8 +714,9 @@ class FakeAlarmEngine:
         return True
 
 
-async def test_a_refused_clock_raises_the_alarm_refuses_writes_and_is_not_restarted() -> None:
-    """FB-093 end to end in the runtime: the alarm, the write path and the REST answers."""
+async def test_an_unreadable_clock_raises_the_alarm_refuses_writes_and_is_not_restarted() -> None:
+    """A controller whose clock cannot be read, end to end in the runtime (FB-389, O-4): the
+    alarm at once, the write path, the REST answers, and the way back."""
     registry = TagRegistry()
     await registry.register(
         StandardTag(
@@ -729,6 +735,7 @@ async def test_a_refused_clock_raises_the_alarm_refuses_writes_and_is_not_restar
 
     def factory(spec):
         clients[spec.name] = FakeUaClient(spec)
+        clients[spec.name].values["i=2258"] = None  # the server answers its clock with no time
         return clients[spec.name]
 
     clock = Clock()
@@ -749,23 +756,17 @@ async def test_a_refused_clock_raises_the_alarm_refuses_writes_and_is_not_restar
         registry=registry,
     )
     assert rt.connections is not None
-    await rt.start()
+    await rt.start()  # the first readings bring no time: nothing is subscribed
     client = clients["WHK01"]
-
-    # the fake server answers CurrentTime without a value: three probes refuse the connection
-    for _ in range(3):
-        await rt.connections.check()
-        await clock.sleep(5)
     conn = rt.status()["connections"]["connections"]["WHK01"]
-    assert conn["clock_state"] == "CLOCK_UNREADABLE" and conn["connected"] is False
+    assert conn["clock_state"] == "UNREADABLE" and conn["connected"] is False
     assert rt.status()["connections"]["clock_refused"] == ["WHK01"]
-    # the alarm is raised at entry, HIGH, with the cause
+    # the alarm is raised at once, HIGH, with the cause
     assert len(alarms.raised) == 1 and alarms.cleared == []
     assert alarms.raised[0]["name"] == "CLOCK_UNREADABLE WHK01"
     assert alarms.raised[0]["priority"] == "HIGH"
-    assert "could not be read for 3 consecutive probes" in alarms.raised[0]["description"]
-
-    # a control write to the refused connection does not reach the PLC
+    assert "brought no time" in alarms.raised[0]["description"]
+    # a control write to it does not reach the PLC
     result = await rt.engine.execute(
         WriteRequest(tag_path=SP, value=150.0, requestor="test", role=WriteRole.ENGINEER)
     )
@@ -773,24 +774,24 @@ async def test_a_refused_clock_raises_the_alarm_refuses_writes_and_is_not_restar
     assert "refused for its clock" in (
         result.write_error + result.interlock_error + result.readback_error
     )
-
     app = FastAPI()
     app.include_router(create_control_router(rt, require_scope=require_scope))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ot") as c:
         r = await c.get("/api/v1/ot/control/connections")
-        assert r.json()["connections"]["WHK01"]["clock_state"] == "CLOCK_UNREADABLE"
-        assert "could not be read" in r.json()["connections"]["WHK01"]["clock_gate"]["cause"]
+        assert r.json()["connections"]["WHK01"]["clock_state"] == "UNREADABLE"
+        assert "brought no time" in r.json()["connections"]["WHK01"]["clock"]["cause"]
         # an operator restart is refused with the cause, not silently ignored
         r = await c.post("/api/v1/ot/control/connections/WHK01/restart")
         assert r.status_code == 409 and "is not restarted" in r.json()["detail"]
-
-    # the clock comes back in step: three good probes clear the alarm and resume the connection
-    for _ in range(3):
-        client.values["i=2258"] = clock.t + timedelta(milliseconds=2)
-        await rt.connections.check()
-        await clock.sleep(5)
+    # the clock answers again: three readings clear the alarm and resume the connection
+    del client.values["i=2258"]
+    client.server_now = lambda: clock.t + timedelta(milliseconds=2)
+    # Its server's period was never measured: the reading is a burst, whose readings are the
+    # three with a time that bring it back.
+    await clock.sleep(5)
+    await rt.connections.read_clock("WHK01")
     conn = rt.status()["connections"]["connections"]["WHK01"]
-    assert conn["clock_state"] == "OK" and conn["connected"] is True
+    assert conn["clock_state"] == "STEADY" and conn["connected"] is True
     assert alarms.cleared == ["alarm-1"] and len(alarms.raised) == 1
     result = await rt.engine.execute(
         WriteRequest(tag_path=SP, value=151.0, requestor="test", role=WriteRole.ENGINEER)
@@ -1158,3 +1159,210 @@ async def test_operator_actions_use_the_hub_identity() -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://ot") as client:
         r = await client.post(confirm, json={})
         assert r.status_code == 422 and "operator_id is required" in r.json()["detail"]
+
+
+async def test_a_write_to_a_controller_whose_clock_is_in_fault_goes_through_marked() -> None:
+    """O-7 of the signed record: a write to a controller whose clock is in fault goes
+    through, and its audit record says the clock's condition and why (FB-389)."""
+    registry = TagRegistry()
+    await registry.register(
+        StandardTag(
+            path=SP, data_type=UaDataType.FLOAT, opcua_node_id=SP_NODE, connection_name="WHK01"
+        )
+    )
+    await registry.register(
+        StandardTag(
+            path=CIP_STATE,
+            data_type=UaDataType.STRING,
+            opcua_node_id="ns=2;s=Cooker01.CIP.State",
+            connection_name="WHK01",
+        )
+    )
+    clock = Clock()
+    clients: dict[str, FakeUaClient] = {}
+
+    def factory(spec):
+        clients[spec.name] = FakeUaClient(spec)
+        clients[spec.name].server_now = lambda: clock.t + timedelta(milliseconds=2)
+        return clients[spec.name]
+
+    sink = FakeSink()
+    doc = document(mqtt={"mode": "none"}, areas=False)
+    doc["connections"] = [{"name": "WHK01", "endpoint": "opc.tcp://10.0.0.1:4840"}]
+    doc["connection_poll_seconds"] = 0
+    rt = ControlRuntime(
+        parse_control_config(doc),
+        ControlDependencies(
+            write_dispatcher=FakeMes(),
+            plc_client_factory=factory,
+            record_sink=sink,
+            now=clock.now,
+            alarm_engine=FakeAlarmEngine(),
+        ),
+        registry=registry,
+    )
+    assert rt.connections is not None
+    await rt.start()
+    client = clients["WHK01"]
+    client.server_now = lambda: clock.t + timedelta(seconds=1)  # the clock is set a second on
+    await clock.sleep(1)
+    await rt.connections.read_clock("WHK01")
+    assert rt.connections.clock_condition("WHK01") is Condition.WIDE
+    result = await rt.engine.execute(
+        WriteRequest(tag_path=SP, value=150.0, requestor="test", role=WriteRole.ENGINEER)
+    )
+    assert result.status is WriteStatus.CONFIRMED and client.values[SP_NODE] == 150.0
+    (audit,) = sink.records
+    assert audit.context.extra["clock_condition"] == "WIDE"
+    assert audit.context.extra["clock_cause"].startswith("the clock moved +0.99")
+    # steady again at its new offset: a later write, refused before it reaches the PLC,
+    # carries no mark, never the mark of the write before it
+    await clock.sleep(1)
+    await rt.connections.read_clock("WHK01")
+    assert rt.connections.clock_condition("WHK01") is Condition.STEADY
+    refused = await rt.engine.execute(
+        WriteRequest(tag_path=SP, value=999.0, requestor="test", role=WriteRole.ENGINEER)
+    )
+    assert refused.status is not WriteStatus.CONFIRMED
+    later = sink.records[-1]
+    assert later is not audit and "clock_condition" not in later.context.extra
+    await rt.stop()
+
+
+async def test_an_interlock_whose_check_tags_clock_cannot_be_read_refuses_what_it_guards() -> None:
+    """FB-408, settled by O-7: an interlock guards as usual. One that cannot read its check
+    tag, because that controller's clock cannot be read, cannot guard: it refuses every write
+    it guards, on whichever controller the write goes to (fail closed). A clock in fault is
+    read as usual, so the interlock guards as usual."""
+    registry = TagRegistry()
+    await registry.register(
+        StandardTag(
+            path=SP, data_type=UaDataType.FLOAT, opcua_node_id=SP_NODE, connection_name="WHK01"
+        )
+    )
+    await registry.register(
+        StandardTag(
+            path=CIP_STATE,
+            data_type=UaDataType.STRING,
+            opcua_node_id="ns=2;s=Cooker01.CIP.State",
+            connection_name="WHK02",  # the check tag sits on another controller
+        )
+    )
+    clock = Clock()
+    clients: dict[str, FakeUaClient] = {}
+
+    def factory(spec):
+        clients[spec.name] = FakeUaClient(spec)
+        clients[spec.name].server_now = lambda: clock.t + timedelta(milliseconds=2)
+        if spec.name == "WHK02":
+            clients[spec.name].values["i=2258"] = None  # its clock answers with no time
+        return clients[spec.name]
+
+    doc = document(mqtt={"mode": "none"}, areas=False)
+    doc["connections"] = [
+        {"name": "WHK01", "endpoint": "opc.tcp://10.0.0.1:4840"},
+        {"name": "WHK02", "endpoint": "opc.tcp://10.0.0.2:4840"},
+    ]
+    doc["connection_poll_seconds"] = 0
+    rt = ControlRuntime(
+        parse_control_config(doc),
+        ControlDependencies(
+            write_dispatcher=FakeMes(),
+            plc_client_factory=factory,
+            now=clock.now,
+            alarm_engine=FakeAlarmEngine(),
+        ),
+        registry=registry,
+    )
+    assert rt.connections is not None
+    await rt.start()
+    assert rt.connections.clock_condition("WHK01") is Condition.STEADY
+    assert rt.connections.clock_condition("WHK02") is Condition.UNREADABLE
+
+    def write(value: float):
+        return rt.engine.execute(
+            WriteRequest(tag_path=SP, value=value, requestor="test", role=WriteRole.ENGINEER)
+        )
+
+    refused = await write(150.0)
+    assert refused.status is WriteStatus.REJECTED_INTERLOCK
+    assert "brought no time" in refused.interlock_error
+    assert SP_NODE not in clients["WHK01"].values
+
+    del clients["WHK02"].values["i=2258"]  # WHK02's clock answers again
+    await clock.sleep(1)
+    await rt.connections.read_clock("WHK02")  # a burst: its server's period was never seen
+    assert rt.connections.clock_condition("WHK02") is Condition.STEADY
+    clients["WHK02"].values["ns=2;s=Cooker01.CIP.State"] = "Idle"  # read live by the interlock
+    assert (await write(151.0)).status is WriteStatus.CONFIRMED
+
+    clients["WHK02"].server_now = lambda: clock.t + timedelta(seconds=1)  # set a second on
+    await clock.sleep(1)
+    await rt.connections.read_clock("WHK02")
+    assert rt.connections.clock_condition("WHK02") is Condition.WIDE
+    assert (await write(152.0)).status is WriteStatus.CONFIRMED  # guarded as usual
+    clients["WHK02"].values["ns=2;s=Cooker01.CIP.State"] = "Running"
+    assert (await write(153.0)).status is WriteStatus.REJECTED_INTERLOCK  # and it still guards
+    await rt.stop()
+
+
+async def test_each_controller_has_its_own_clock_alarm_in_the_real_alarm_engine() -> None:
+    """Found by the attack on FB-389 part 2: the real engine keeps one alarm per tag path and
+    type, and every clock alarm had none, so two controllers in fault shared one alarm, an
+    unreadable clock kept the fault's alarm, and one clearing cleared the other's."""
+    from forge_ot.alarming.engine import AlarmEngine
+
+    engine = AlarmEngine()
+    registry = TagRegistry()
+    await registry.register(
+        StandardTag(
+            path=SP, data_type=UaDataType.FLOAT, opcua_node_id=SP_NODE, connection_name="WHK01"
+        )
+    )
+    clock = Clock()
+    clients: dict[str, FakeUaClient] = {}
+
+    def factory(spec):
+        clients[spec.name] = FakeUaClient(spec)
+        clients[spec.name].server_now = lambda: clock.t + timedelta(milliseconds=2)
+        return clients[spec.name]
+
+    doc = document(mqtt={"mode": "none"}, areas=False)
+    doc["connections"] = [
+        {"name": "WHK01", "endpoint": "opc.tcp://10.0.0.1:4840"},
+        {"name": "WHK02", "endpoint": "opc.tcp://10.0.0.2:4840"},
+    ]
+    doc["connection_poll_seconds"] = 0
+    rt = ControlRuntime(
+        parse_control_config(doc),
+        ControlDependencies(
+            write_dispatcher=FakeMes(),
+            plc_client_factory=factory,
+            now=clock.now,
+            alarm_engine=engine,
+        ),
+        registry=registry,
+    )
+    assert rt.connections is not None
+    await rt.start()
+
+    async def active() -> list[str]:
+        """The alarms standing in alarm; one that cleared stays listed until acknowledged."""
+        alarms = await engine.get_active_alarms()
+        return sorted(a["name"] for a in alarms if str(a["state"]).startswith("ACTIVE"))
+
+    for name in ("WHK01", "WHK02"):
+        clients[name].server_now = lambda: clock.t + timedelta(seconds=1)  # set a second on
+    await clock.sleep(1)
+    for name in ("WHK01", "WHK02"):
+        await rt.connections.read_clock(name)
+    assert await active() == ["CLOCK_WIDE WHK01", "CLOCK_WIDE WHK02"]
+    await clock.sleep(1)
+    await rt.connections.read_clock("WHK01")  # steady again at its new offset
+    assert await active() == ["CLOCK_WIDE WHK02"]
+    clients["WHK02"].values["i=2258"] = None  # WHK02's clock stops answering
+    for _ in range(3):
+        await clock.sleep(1)
+        await rt.connections.read_clock("WHK02")
+    assert await active() == ["CLOCK_UNREADABLE WHK02"]
+    await rt.stop()

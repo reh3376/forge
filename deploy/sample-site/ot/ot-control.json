@@ -9,7 +9,6 @@
       "endpoint": "opc.tcp://simulated-machine:4840/forge/sample-site",
       "namespace_index": 2,
       "security_policy": "None",
-      "clock_probe_interval_seconds": 5,
       "tolerance_class": "T0",
       "source_timestamp_origin": "device",
       "enabled": true

@@ -144,6 +144,10 @@ class WriteResult:
     stage_attempt: bool = False
     #: When the committed write was staged (two-step review).
     staged_at: datetime | None = None
+    #: The condition of the target controller's clock, and why, when this write passed its
+    #: checks and was sent: a write to a clock in fault goes through, marked (FB-389, O-7).
+    clock_condition: str = ""
+    clock_cause: str = ""
 
     # Timing
     write_sent_at: datetime | None = None
@@ -183,6 +187,8 @@ class WriteResult:
             "auth_error": self.auth_error,
             "write_error": self.write_error,
             "readback_error": self.readback_error,
+            "clock_condition": self.clock_condition,
+            "clock_cause": self.clock_cause,
             "timestamp": req.timestamp.isoformat(),
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
         }

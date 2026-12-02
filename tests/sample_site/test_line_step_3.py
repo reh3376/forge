@@ -94,6 +94,7 @@ def _hub(
     store: dict[str, Any] | None = None,
     *,
     sent: int | None = None,
+    session_began: datetime | None = None,
 ) -> Any:
     count = sum(len(records) for records in held.values())
     said = (
@@ -109,11 +110,18 @@ def _hub(
         if store is None
         else store
     )
-    link = {"sent": count if sent is None else sent}
+    link = {"sent": count if sent is None else sent, "session_id": "s"}
+    sessions = (
+        [{"adapter_id": "forge-ot", "session_id": "s", "created_at": session_began.isoformat()}]
+        if session_began is not None
+        else []
+    )
 
     def get(route: str, query: dict[str, str]) -> Any:
         if route == "/v1/info":
             return {"record_store": said or None, "ot_module": {"hub_link": link}}
+        if route == "/v1/ingest/stats":
+            return {"grpc": {"sessions": sessions}}
         records = held[TAGS[query["tag_path"]]]
         if route == "/v1/records/latest":
             return {"record": records[-1] if records else None}
@@ -135,11 +143,16 @@ def _stage_3(
     said: dict[str, Any] | None = None,
     *,
     sent: int | None = None,
+    session_began: datetime | None = None,
     **more: Any,
 ) -> str:
     """Stage 3 against a hub that holds ``held`` and says ``said`` of its store."""
     return line_check.stage_3(
-        _hub(held, said, sent=sent), wait=0, clock=lambda: NOW, sleep=lambda _: None, **more
+        _hub(held, said, sent=sent, session_began=session_began),
+        wait=0,
+        clock=lambda: NOW,
+        sleep=lambda _: None,
+        **more,
     )
 
 
@@ -303,6 +316,35 @@ def test_stage_3_catches_a_hole_left_by_a_database_outage() -> None:
     early["total"] = [r for r in early["total"] if not 22 <= int(r["record_id"][6:]) <= 55]
     with pytest.raises(line_check.LineBroken, match="the part count rises by 70 between"):
         _stage_3(early, outage=outage)
+
+
+def test_a_restart_just_before_an_outage_is_not_taken_for_the_outages_hole() -> None:
+    """Found on the real stack (FB-389 part 2): the hub restarted, forge-ot inside it trusted
+    the machine's clock within seconds, the database was stopped soon after, and the gap of
+    the restart, when nothing read the machine, fell inside the ten seconds before the stop
+    that the outage pass looks at. Only the counts of the module's current session count."""
+    outage = (NOW - timedelta(seconds=40), NOW - timedelta(seconds=20))
+    restarted = _good()  # nothing read for five seconds while the hub restarted
+    restarted["total"] = [r for r in restarted["total"] if not 48 <= int(r["record_id"][6:]) <= 52]
+    began = NOW - timedelta(seconds=47.5)
+    said = _stage_3(restarted, outage=outage, session_began=began)
+    assert "with no hole" in said
+    with pytest.raises(line_check.LineBroken, match="the part count rises by"):
+        _stage_3(restarted, outage=outage)  # a hub that says nothing of its session
+    # a hole inside the session is still the outage's
+    lost = _good()
+    lost["total"] = [r for r in lost["total"] if not 30 <= int(r["record_id"][6:]) <= 34]
+    with pytest.raises(line_check.LineBroken, match="the part count rises by"):
+        _stage_3(lost, outage=outage, session_began=began)
+
+
+def test_a_session_that_began_after_the_database_stopped_cannot_hold_the_outage() -> None:
+    """Found by the attack on FB-389 part 2: counts read before such a session were left
+    out and the pass still said "with no hole". It says it cannot hold the outage."""
+    outage = (NOW - timedelta(seconds=40), NOW - timedelta(seconds=20))
+    for began_back in (30, 15):  # during the outage, and after it
+        with pytest.raises(line_check.LineBroken, match="the outage cannot be held"):
+            _stage_3(_good(), outage=outage, session_began=NOW - timedelta(seconds=began_back))
 
 
 def test_an_outage_in_which_the_machine_made_nothing_is_said_to_prove_little() -> None:

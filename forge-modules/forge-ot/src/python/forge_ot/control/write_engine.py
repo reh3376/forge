@@ -66,8 +66,13 @@ logger = logging.getLogger(__name__)
 class TagWriter(Protocol):
     """Writes a value to a PLC tag and reads it back."""
 
-    async def write_tag(self, tag_path: str, value: Any) -> None:
-        """Write a value to the tag.  Raise on failure."""
+    async def write_tag(self, tag_path: str, value: Any) -> Any:
+        """Write a value to the tag.  Raise on failure.
+
+        May return a mapping of what the writer knew of the target when the write passed its
+        checks (``clock_condition``, ``clock_cause``: FB-389, O-7); it is kept on the write's
+        own result and its audit record.
+        """
         ...
 
     async def read_tag(self, tag_path: str) -> Any:
@@ -292,7 +297,10 @@ class ControlWriteEngine:
         # Write
         result.write_sent_at = datetime.now(UTC)
         try:
-            await self._writer.write_tag(request.tag_path, value)
+            said = await self._writer.write_tag(request.tag_path, value)
+            if isinstance(said, dict):
+                result.clock_condition = str(said.get("clock_condition") or "")
+                result.clock_cause = str(said.get("clock_cause") or "")
         except Exception as exc:
             result.status = WriteStatus.FAILED_WRITE
             result.write_error = str(exc)

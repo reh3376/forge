@@ -66,13 +66,26 @@ class I3xObject(BaseModel):
 
 
 class I3xValue(BaseModel):
-    """An i3X value — live tag value preview."""
+    """An i3X value: a live tag value preview, with what its time is worth (FB-413).
+
+    A value a controller's clock stamped is served in Forge's time, as a record of it
+    carries it: ``source_timestamp`` is the stamp less the clock's offset, the true time
+    within it plus or minus ``time_margin_seconds``, and ``time_reliable`` says whether it
+    can be ordered against values from other clocks (``docs/decisions/
+    ordering-events-across-clocks.md``, O-4). The stamp as sent is kept beside it. A value
+    Forge stamped itself carries no clock fields.
+    """
 
     path: str
     value: Any = None
     quality: str = "NOT_AVAILABLE"
     timestamp: datetime | None = None
     source_timestamp: datetime | None = None
+    source_timestamp_as_sent: datetime | None = None
+    time_margin_seconds: float | None = None
+    time_reliable: bool | None = None
+    clock_condition: str | None = None
+    time_cause: str | None = None
     data_type: str | None = None
     engineering_units: str = ""
 

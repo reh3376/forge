@@ -30,6 +30,8 @@ from forge_ot.tag_engine.models import StandardTag, TagType
 from forge_ot.tag_engine.providers.base import BaseProvider
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from forge_ot.opcua_client.client import OpcUaClient
     from forge_ot.opcua_client.paths import PathNormalizer
     from forge_ot.opcua_client.types import (
@@ -70,6 +72,10 @@ class OpcUaProvider(BaseProvider):
         self._values_received: int = 0
         self._last_value_at: datetime | None = None
         self._subscription_errors: int = 0
+        # Awaited after the client connects and before anything is subscribed: the
+        # connection's clock is read first, so no value arrives from a clock never read
+        # (FB-412, FB-389). It raises when the clock cannot be read.
+        self._before_subscribe: Callable[[], Awaitable[None]] | None = None
 
     @property
     def client(self) -> OpcUaClient:
@@ -83,10 +89,16 @@ class OpcUaProvider(BaseProvider):
     # Lifecycle
     # ------------------------------------------------------------------
 
+    def before_subscribe(self, hook: Callable[[], Awaitable[None]] | None) -> None:
+        """Run ``hook`` on every start, once connected and before subscribing."""
+        self._before_subscribe = hook
+
     async def _start(self) -> None:
         """Connect to PLC and subscribe to all matching StandardTags."""
         # Connect the OPC-UA client
         await self._client.connect()
+        if self._before_subscribe is not None:
+            await self._before_subscribe()
 
         # Find all StandardTags for this connection
         await self._subscribe_matching_tags()

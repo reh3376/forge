@@ -65,9 +65,10 @@ ScopeCheck = Callable[[str], Callable[..., Any]]
 class ClockProbeIntervalBody(BaseModel):
     seconds: float = Field(
         ge=1,
+        allow_inf_nan=False,
         description=(
-            "Clock probe cadence in force for this connection, in seconds (one-clock record "
-            "P-2; 30 s default, 1 s minimum)."
+            "How often this connection's clock is read, in seconds (one-clock record P-2; "
+            "1 s by default, the owner's answer O-8; 1 s at the least; never switched off)."
         ),
     )
 

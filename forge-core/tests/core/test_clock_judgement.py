@@ -13,6 +13,7 @@ from forge_core.clock_judgement import (
     UNREADABLE_AFTER,
     ClockJudge,
     Condition,
+    Doubt,
     Reading,
 )
 
@@ -114,6 +115,58 @@ def test_a_stamp_older_than_every_reading_kept_is_never_reliable() -> None:
     assert answer is not None and not answer.reliable
     assert "older than the clock's oldest kept reading" in answer.cause
     assert abs((answer.source_time - EPOCH).total_seconds() - 1.0) <= answer.margin_seconds
+
+
+def test_a_value_waits_for_a_reading_whose_request_left_after_it_arrived() -> None:
+    """Found by the attack on FB-389 part 2: a reading in flight when a value arrived may
+    have read its clock before the value was stamped. The value waits for the next one."""
+    judge = a_judge()
+    judge.observe(reading(0.0, 300.0, half_trip=0.005))
+    # in flight from 0.995 to 1.005; the server read its clock at 0.9951, before a 9 ms step
+    judge.observe(Reading(at(0.995), at(0.9951 + 300.0), at(1.005)))
+    stamp, arrived = at(0.9953 + 300.009), at(0.996)
+    assert judge.judge(stamp, arrived) is None  # the reading in flight does not judge it
+    judge.observe(reading(2.0, 300.009, half_trip=0.005))
+    answer = judge.judge(stamp, arrived)
+    assert answer is not None
+    assert abs((answer.source_time - EPOCH).total_seconds() - 0.9953) <= answer.margin_seconds
+
+
+def test_a_stamp_ahead_of_its_arrival_is_marked_and_its_margin_reaches_back() -> None:
+    """Found by the attack on FB-389 part 2: a stamp an hour ahead of the clock read was
+    stored an hour after the value arrived, with a margin near zero."""
+    judge = a_judge()
+    for n in range(3):
+        judge.observe(reading(float(n), 0.0))
+    answer = judge.judge(at(1.4 + 3600.0), at(1.5))
+    assert answer is not None and not answer.reliable
+    assert answer.doubt is Doubt.AFTER_ARRIVAL
+    assert (answer.source_time - at(1.5)).total_seconds() <= answer.margin_seconds
+
+
+def test_a_value_released_without_a_reading_after_it_says_why_first() -> None:
+    judge = a_judge(keep_seconds=5.0)
+    for n in range(12):
+        judge.observe(reading(float(n), 0.3))
+    answer = judge.judge_without_next(at(1.3), at(11.6), "the clock could not be read")
+    assert answer is not None and not answer.reliable
+    assert answer.cause.startswith("the clock could not be read; the stamp is")
+    assert answer.doubt is Doubt.NO_READING_AFTER
+
+
+def test_every_value_not_reliable_says_why_in_one_of_a_closed_list() -> None:
+    """FB-420 counts them by cause: the judge names each."""
+    judge = a_judge()
+    judge.observe(reading(0.0, 0.3))
+    judge.observe(reading(1.0, 0.3))
+    judge.observe(reading(2.0, 3600.3))
+    moved = judge.judge(at(1.4 + 0.3), at(1.4))
+    assert moved is not None and moved.doubt is Doubt.MOVED
+    steady = a_judge()
+    steady.observe(reading(0.0, 0.3))
+    steady.observe(reading(1.0, 0.3))
+    fine = steady.judge(at(0.5 + 0.3), at(0.5))
+    assert fine is not None and fine.reliable and fine.doubt is None
 
 
 def test_what_the_judge_says_of_its_clock() -> None:

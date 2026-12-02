@@ -6,12 +6,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from forge_core.clock import (
-    CLOCK_OK,
-    CLOCK_OUT_OF_TOLERANCE,
-    CLOCK_UNREADABLE,
     ClockGateTransition,
     SourceStampMissingError,
 )
+from forge_core.clock_judgement import Condition
 from forge_core.models.adapter import AdapterState
 from forge_core.models.contextual_record import ContextualRecord
 from forge_ot.adapter import OTModuleAdapter
@@ -158,65 +156,90 @@ def _transition(previous: str, state: str, cause: str) -> ClockGateTransition:
 
 
 class TestClockRefusal:
+    """A connection's clock, as the module's health tells it (FB-389)."""
+
     @pytest.mark.asyncio
-    async def test_a_refused_clock_is_on_the_health_and_stops_collection(self, adapter):
+    async def test_an_unreadable_clock_is_a_refusal_on_the_health_and_stops_collection(
+        self, adapter
+    ):
         await adapter.configure({})
         await adapter.start()
-        cause = "clock server:WHK01 could not be read for 3 consecutive probes"
-        adapter._on_clock_state("WHK01", _transition(CLOCK_OK, CLOCK_UNREADABLE, cause))
-
+        cause = "3 readings in a row brought no time: TimeoutError: session timed out"
+        await adapter._on_clock_state("WHK01", Condition.STEADY, Condition.UNREADABLE, cause)
         health = await adapter.health()
         assert health.state == AdapterState.DEGRADED
         assert health.refusals == {"clock_unreadable": 1}
         assert health.last_refusal == f"connection 'WHK01': {cause}"
         assert health.error_message == health.last_refusal  # the cause travels on the wire
-
-        # the refused connection delivers nothing, its last values included
+        # the connection delivers nothing, its last values included
         assert [record async for record in adapter.collect()] == []
-
-        # the cause changes while refused: counted under its own cause, still one standing
-        other = "clock server:WHK01 is +0.250000 s from Forge's clock after 3 consecutive probes"
-        adapter._on_clock_state(
-            "WHK01", _transition(CLOCK_UNREADABLE, CLOCK_OUT_OF_TOLERANCE, other)
-        )
-        health = await adapter.health()
-        assert health.refusals == {"clock_unreadable": 1, "clock_out_of_tolerance": 1}
-        assert health.last_refusal == f"connection 'WHK01': {other}"
-
-        # three good probes cleared it: healthy again, collecting again, the count kept
-        adapter._on_clock_state("WHK01", _transition(CLOCK_OUT_OF_TOLERANCE, CLOCK_OK, "back"))
+        # three readings brought it back: healthy again, collecting again, the count kept
+        await adapter._on_clock_state("WHK01", Condition.UNREADABLE, Condition.STEADY, None)
         health = await adapter.health()
         assert health.state == AdapterState.HEALTHY
         assert health.last_refusal is None and health.error_message is None
-        assert health.refusals == {"clock_unreadable": 1, "clock_out_of_tolerance": 1}
+        assert health.refusals == {"clock_unreadable": 1}
+        assert len([record async for record in adapter.collect()]) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_clock_in_fault_is_said_and_stops_nothing(self, adapter):
+        """O-5: a fault, never silent. O-6: nothing stops and nothing is refused."""
+        await adapter.configure({})
+        await adapter.start()
+        cause = "the clock moved +3600.000000 s between its last two readings 1.000 s apart"
+        await adapter._on_clock_state("WHK01", Condition.STEADY, Condition.WIDE, cause)
+        health = await adapter.health()
+        assert health.state == AdapterState.DEGRADED
+        assert health.refusals == {}
+        assert health.error_message == f"connection 'WHK01': clock in fault: {cause}"
+        assert len([record async for record in adapter.collect()]) == 1
+        await adapter._on_clock_state("WHK01", Condition.WIDE, Condition.STEADY, None)
+        health = await adapter.health()
+        assert health.state == AdapterState.HEALTHY and health.error_message is None
+
+    @pytest.mark.asyncio
+    async def test_a_clock_readable_again_but_in_fault_is_no_longer_refused(self, adapter):
+        """Found reviewing FB-389 part 2: a clock that came back from unreadable in fault
+        stayed refused, its values skipped, for as long as it stayed in fault. A clock in
+        fault stops nothing (O-6)."""
+        await adapter.configure({})
+        await adapter.start()
+        await adapter._on_clock_state("WHK01", Condition.STEADY, Condition.UNREADABLE, "none")
+        assert [record async for record in adapter.collect()] == []
+        moved = "the clock moved +2.000000 s between its last two readings 1.000 s apart"
+        await adapter._on_clock_state("WHK01", Condition.UNREADABLE, Condition.WIDE, moved)
+        health = await adapter.health()
+        assert health.state == AdapterState.DEGRADED and health.last_refusal is None
+        assert health.error_message == f"connection 'WHK01': clock in fault: {moved}"
+        assert health.refusals == {"clock_unreadable": 1}  # the count is kept
         assert len([record async for record in adapter.collect()]) == 1
 
     @pytest.mark.asyncio
     async def test_recovery_waits_for_every_refused_connection(self, adapter):
         await adapter.configure({})
         await adapter.start()
-        adapter._on_clock_state("WHK01", _transition(CLOCK_OK, CLOCK_UNREADABLE, "one"))
-        adapter._on_clock_state("WHK02", _transition(CLOCK_OK, CLOCK_UNREADABLE, "two"))
-        adapter._on_clock_state("WHK02", _transition(CLOCK_UNREADABLE, CLOCK_OK, "back"))
+        await adapter._on_clock_state("WHK01", Condition.STEADY, Condition.UNREADABLE, "one")
+        await adapter._on_clock_state("WHK02", Condition.STEADY, Condition.UNREADABLE, "two")
+        await adapter._on_clock_state("WHK02", Condition.UNREADABLE, Condition.STEADY, None)
         health = await adapter.health()
         # WHK01 is still refused: degraded, and the health names the refusal that stands
         assert health.state == AdapterState.DEGRADED
         assert health.last_refusal == "connection 'WHK01': one"
-        adapter._on_clock_state("WHK01", _transition(CLOCK_UNREADABLE, CLOCK_OK, "back"))
+        await adapter._on_clock_state("WHK01", Condition.UNREADABLE, Condition.STEADY, None)
         assert (await adapter.health()).state == AdapterState.HEALTHY
 
     @pytest.mark.asyncio
     async def test_a_cleared_clock_does_not_hide_another_refusal(self, adapter):
         await adapter.configure({})
         await adapter.start()
-        adapter._on_clock_state("WHK01", _transition(CLOCK_OK, CLOCK_UNREADABLE, "one"))
+        await adapter._on_clock_state("WHK01", Condition.STEADY, Condition.UNREADABLE, "one")
         # a value without a source stamp is refused meanwhile (FB-088): that refusal stands
         adapter.refuse(
             SourceStampMissingError(
                 adapter_id="forge-ot", connection="WHK01", tag_path="WH/WHK01/x"
             )
         )
-        adapter._on_clock_state("WHK01", _transition(CLOCK_UNREADABLE, CLOCK_OK, "back"))
+        await adapter._on_clock_state("WHK01", Condition.UNREADABLE, Condition.STEADY, None)
         health = await adapter.health()
         assert health.state == AdapterState.DEGRADED
         assert health.last_refusal is not None and "source" in health.last_refusal
@@ -568,23 +591,14 @@ class TestControlComposition:
         assert adapter.source_timestamp_origin_for(tag("WHK02")) == "forge"  # the params' default
         assert adapter.source_timestamp_origin_for(tag("WHK03")) == "forge"
 
-        # the clock estimate for the correction on entry comes from the manager (FB-094 step 3)
-        from forge_core.clock import SERVER_LINK
-
-        assert adapter.clock_estimate_for(tag("WHK01")) is None
+        # the clock is named once, by the connection manager, and the judge is its own (FB-407)
         manager = adapter.control_runtime.connections
-        manager.offsets.observe(
-            "WHK01",
-            SERVER_LINK,
-            1.5,
-            datetime.now(tz=UTC),
-            round_trip=0.01,
-            clock_id="device:WHK01",
+        assert manager.clock("WHK01").clock_id == "device:WHK01"
+        assert (
+            manager.clock("WHK02").clock_id == "forge:WHK02"
+            or manager.clock("WHK02").origin == "forge"
         )
-        estimate = adapter.clock_estimate_for(tag("WHK01"))
-        assert estimate is not None and estimate.clock_id == "device:WHK01"
-        assert estimate.offset_seconds == 1.5
-        assert adapter.clock_estimate_for(tag("WHK03")) is None
+        assert manager.judge("WHK01").clock_id == "device:WHK01"
 
     @pytest.mark.asyncio
     async def test_area_rules_configure_the_area_resolver(self, mock_registry):

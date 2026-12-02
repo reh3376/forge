@@ -26,8 +26,9 @@ rules out, must each be caught.
 from __future__ import annotations
 
 import os
+from bisect import bisect_right
 from datetime import UTC, datetime, timedelta
-from itertools import combinations, product
+from itertools import combinations, pairwise, product
 
 import pytest
 
@@ -44,7 +45,19 @@ EARLY, LATE = 0.2, 0.7  # where in an interval values occur
 DELAYS = (0.0, 2.5 * INTERVAL)  # how late a value arrives
 SLACK = 1e-9  # floating point, nothing more
 
-BEHAVIOURS = ("steady", "fast", "slow", "set forward", "set back", "missing")
+BEHAVIOURS = (
+    "steady",
+    "fast",
+    "slow",
+    "set forward",
+    "set back",
+    "set forward late",
+    "set back late",
+    "missing",
+)
+#: Where a step falls: the middle of the interval, or late: inside the exchange of the reading
+#: that ends it, after the server may already have read its clock for that reading.
+SET = {"set forward": STEP, "set back": -STEP, "set forward late": STEP, "set back late": -STEP}
 ERRORS = (-0.9, 0.9)  # a reading errs by this share of its own uncertainty
 GRANULAR = 0.2  # the coarse world: a server whose time is good to 0.2 s
 
@@ -70,8 +83,10 @@ class Truth:
                 value += DRIFT_BOUND * span
             elif behaviour == "slow":
                 value -= DRIFT_BOUND * span
-            elif behaviour in ("set forward", "set back") and t > begin + INTERVAL / 2:
-                value += STEP if behaviour == "set forward" else -STEP
+            elif behaviour in SET:
+                when = INTERVAL - HALF_TRIP / 2 if behaviour.endswith("late") else INTERVAL / 2
+                if t > begin + when:
+                    value += SET[behaviour]
         return value
 
 
@@ -93,7 +108,9 @@ def play(
     stated = granularity if declared is None else declared
 
     def reading(t: float, error: float) -> Reading:
-        measured = truth.offset(t) + error * HALF_TRIP
+        # The server reads its clock somewhere in the exchange: ``error`` says where, and the
+        # offset Forge computes is the clock there less the middle of the exchange.
+        measured = truth.offset(t + error * HALF_TRIP) + error * HALF_TRIP
         if granularity:
             # a coarse server: its time is up to its granularity old, never newer
             measured -= granularity * (0.5 - error / 1.8)
@@ -106,7 +123,7 @@ def play(
 
     values = []  # (occurred, stamp, arrived)
     for k in range(len(behaviours)):
-        for share, delay in product((EARLY, LATE), DELAYS):
+        for share, delay in product((EARLY, LATE, INSIDE), DELAYS):
             occurred = (k + share) * INTERVAL
             values.append((occurred, occurred + truth.offset(occurred), occurred + delay))
 
@@ -114,11 +131,13 @@ def play(
     waiting = list(values)
     judge.observe(reading(0.0, ERRORS[0]))
     last_reading = 0.0
+    last_sample = ERRORS[0] * HALF_TRIP  # when the server read its clock for that reading
     for k, (behaviour, error) in enumerate(zip(behaviours, errors, strict=True)):
         now = (k + 1) * INTERVAL
         if behaviour != "missing":
             judge.observe(reading(now, error))
             last_reading = now
+            last_sample = now + error * HALF_TRIP
         still = []
         for occurred, stamp, arrived in waiting:
             if arrived > now:
@@ -135,6 +154,20 @@ def play(
                 )
             judged.append((occurred, answer))
         waiting = still
+
+    # What no reading after it will judge: released as a clock that could no longer be read
+    # leaves it. Its margin holds the truth for a clock that kept within the drift bound
+    # after its last reading was taken (the server read its clock then, which can be before
+    # the middle of the exchange), L-2's own precondition; it is never reliable.
+    last_steady = all(step <= last_sample for step in step_times(behaviours))
+    for occurred, stamp, arrived in waiting:
+        answer = judge.judge_without_next(at(stamp), at(arrived), "the clock was not read again")
+        if answer is None:
+            return "a value waiting on a clock that was read could not be released"
+        if answer.reliable:
+            return "a value released without a reading after it was marked reliable"
+        if last_steady and occurred > last_reading:
+            judged.append((occurred, answer))
 
     for occurred, answer in judged:
         stored = (answer.source_time - EPOCH).total_seconds()
@@ -155,14 +188,50 @@ def play(
     return None
 
 
+#: A value that happens, and can arrive, inside the exchange of the reading that ends its
+#: interval: after a late step, before the middle of that reading.
+INSIDE = 1 - HALF_TRIP / (4 * INTERVAL)
+
+
+def step_times(behaviours: tuple[str, ...]) -> list[float]:
+    return [
+        k * INTERVAL + (INTERVAL - HALF_TRIP / 2 if b.endswith("late") else INTERVAL / 2)
+        for k, b in enumerate(behaviours)
+        if b in SET
+    ]
+
+
+def one_step_between_readings(behaviours: tuple[str, ...], errors: tuple[float, ...]) -> bool:
+    """At most one step between the moments the server read its clock for two readings in a
+    row. A clock set and set again between two readings (out and back) shows the same offset
+    to both: no reader can see it, and the design does not claim to (the record's "an unseen
+    step", singular). Without late steps every sequence is inside this."""
+    samples = [ERRORS[0] * HALF_TRIP] + [
+        (k + 1) * INTERVAL + e * HALF_TRIP
+        for k, (b, e) in enumerate(zip(behaviours, errors, strict=True))
+        if b != "missing"
+    ]
+    steps = step_times(behaviours)
+    bounds = [*samples, float("inf")]
+    return all(sum(1 for s in steps if begin < s <= end) <= 1 for begin, end in pairwise(bounds))
+
+
 def sequences(depth: int):
     for behaviours in product(BEHAVIOURS, repeat=depth):
         for errors in product(ERRORS, repeat=depth):
-            yield behaviours, errors
+            if one_step_between_readings(behaviours, errors):
+                yield behaviours, errors
 
 
 def test_the_sequences_are_all_there() -> None:
-    assert sum(1 for _ in sequences(DEPTH)) == (len(BEHAVIOURS) * len(ERRORS)) ** DEPTH
+    """Every combination is played but those with two steps between two readings."""
+    every = list(product(product(BEHAVIOURS, repeat=DEPTH), product(ERRORS, repeat=DEPTH)))
+    played = set(sequences(DEPTH))
+    assert len(every) == (len(BEHAVIOURS) * len(ERRORS)) ** DEPTH
+    for behaviours, errors in every:
+        if (behaviours, errors) not in played:
+            assert not one_step_between_readings(behaviours, errors)
+    assert len(played) > len(every) // 2
 
 
 def test_every_value_holds_the_truth_and_no_pair_is_ordered_wrongly() -> None:
@@ -226,7 +295,31 @@ class WaitsInTheClocksTime(ClockJudge):
         last = self._points[-1] if self._points else None
         if last is None or last.at + last.offset < stamp.timestamp():
             return None
-        return super().judge(stamp, datetime.fromtimestamp(last.at, tz=UTC))
+        return super().judge(stamp, datetime.fromtimestamp(last.sent, tz=UTC))
+
+
+class WaitsForTheMiddleOfAReading(ClockJudge):
+    """The rule part 1 shipped: a value is judged once a reading whose middle came after it
+    arrived exists. The server may read its clock early in that exchange, before the value
+    was stamped; a step between the two is then unseen (found by the attack on FB-389 part 2)."""
+
+    def judge(self, stamp: datetime, received: datetime) -> Judgement | None:
+        s, arrived = stamp.timestamp(), received.timestamp()
+        if not self._points or self._points[-1].at < arrived:
+            return None
+        found = []
+        last = min(bisect_right(self._ats, arrived) - 1, len(self._points) - 2)
+        for j in range(last, -1, -1):
+            a, b = self._points[j], self._points[j + 1]
+            if (
+                a.at + min(a.offset, b.offset) - a.uncertainty
+                <= s
+                <= b.at + max(a.offset, b.offset) + b.uncertainty
+            ):
+                found.append(self._bracket(s, a, b))
+        if not found:
+            return self._older_than_kept(stamp, s)
+        return self._verdict(stamp, found)
 
 
 class Overlap(ClockJudge):
@@ -285,6 +378,7 @@ class LiveEstimate(ClockJudge):
     ("judge_type", "world", "said"),
     [
         (WaitsInTheClocksTime, {}, "interval"),  # L-3: judged with no reading after it
+        (WaitsForTheMiddleOfAReading, {}, "L-2"),
         (Overlap, {"granularity": GRANULAR}, "L-2"),
         (FirstPairOnly, {}, "L-2"),
         (LiveEstimate, {}, "L-2"),
@@ -292,6 +386,7 @@ class LiveEstimate(ClockJudge):
     ],
     ids=[
         "waits in the clock's time",
+        "waits for the middle of a reading",
         "the overlap of two readings",
         "the first pair only",
         "a live estimate (design B)",

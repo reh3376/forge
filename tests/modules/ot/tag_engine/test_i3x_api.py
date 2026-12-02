@@ -4,10 +4,14 @@ Uses FastAPI TestClient for synchronous HTTP testing against the
 i3X router without a running server.
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from forge_core.clock_judgement import Condition
+from forge_ot.adapter import ValueTime
 from forge_ot.i3x.router import create_i3x_router
 from forge_ot.opcua_client.types import DataType, QualityCode
 from forge_ot.tag_engine.builtin_templates import create_builtin_registry
@@ -223,6 +227,96 @@ class TestValueEndpoint:
         assert len(data) == 2
         assert data[0]["value"] == 72.5
         assert data[1]["value"] == 45.2
+
+
+class TestValueTime:
+    """FB-413: a live value says what its time is worth, as a record of it would.
+
+    Found by review: with a connection refused for its clock, the value route answered with
+    quality GOOD and the controller's own stamp, five minutes ahead of the truth.
+    """
+
+    PATH = "WH/WHK01/Distillery01/TIT_2010/Out_PV"
+    SENT = datetime(2026, 6, 1, 8, 5, tzinfo=UTC)  # the controller's clock, 300 s ahead
+
+    def _client(self, registry, time_of=None, *, judged=True):
+        app = FastAPI()
+        kwargs = {"time_of": time_of} if judged else {}
+        app.include_router(
+            create_i3x_router(
+                registry=registry, template_registry=create_builtin_registry(), **kwargs
+            )
+        )
+        import asyncio
+
+        async def stamp():
+            await registry.register(
+                StandardTag(
+                    path=self.PATH,
+                    data_type=DataType.FLOAT,
+                    opcua_node_id="ns=2;s=x",
+                    connection_name="WHK01",
+                )
+            )
+            await registry.update_value(
+                self.PATH, 72.5, QualityCode.GOOD, source_timestamp=self.SENT
+            )
+
+        asyncio.run(stamp())
+        return TestClient(app)
+
+    def test_a_judged_value_is_served_in_forges_time_with_its_margin(self, registry):
+        def time_of(tag, tag_value):
+            assert tag.path == self.PATH and tag_value.source_timestamp == self.SENT
+            return ValueTime(
+                source_time=self.SENT - timedelta(seconds=300),
+                as_sent=self.SENT,
+                margin_seconds=0.002,
+                reliable=True,
+                condition=Condition.STEADY,
+                cause=None,
+            )
+
+        said = self._client(registry, time_of).get(f"/api/v1/ot/objects/value?path={self.PATH}")
+        said = said.json()
+        assert said["source_timestamp"] == "2026-06-01T08:00:00Z"
+        assert said["source_timestamp_as_sent"] == "2026-06-01T08:05:00Z"
+        assert (said["time_margin_seconds"], said["time_reliable"]) == (0.002, True)
+        assert (said["clock_condition"], said["time_cause"]) == ("STEADY", None)
+
+    def test_a_value_from_an_unreadable_clock_is_served_marked(self, registry):
+        def time_of(_tag, _tag_value):
+            return ValueTime(
+                source_time=self.SENT - timedelta(seconds=300),
+                as_sent=self.SENT,
+                margin_seconds=4.0,
+                reliable=False,
+                condition=Condition.UNREADABLE,
+                cause="read before the next reading of its clock",
+            )
+
+        client = self._client(registry, time_of)
+        (said,) = client.get(f"/api/v1/ot/objects/values?paths={self.PATH}").json()
+        assert said["value"] == 72.5  # the value is still shown (O-6)
+        assert (said["clock_condition"], said["time_reliable"]) == ("UNREADABLE", False)
+        assert said["source_timestamp"] == "2026-06-01T08:00:00Z"
+
+    def test_a_value_no_judge_has_seen_is_never_passed_off_as_forges_time(self, registry):
+        said = self._client(registry, judged=False).get(
+            f"/api/v1/ot/objects/value?path={self.PATH}"
+        )
+        said = said.json()
+        assert said["source_timestamp"] is None
+        assert said["source_timestamp_as_sent"] == "2026-06-01T08:05:00Z"
+        assert said["time_reliable"] is False
+
+    def test_a_value_forge_stamped_carries_no_clock_fields(self, registry):
+        said = self._client(registry, lambda _tag, _value: None).get(
+            f"/api/v1/ot/objects/value?path={self.PATH}"
+        )
+        said = said.json()
+        assert said["source_timestamp"] == "2026-06-01T08:05:00Z"
+        assert said["clock_condition"] is None and said["time_reliable"] is None
 
 
 # ---------------------------------------------------------------------------

@@ -23,6 +23,10 @@ from forge_ot.i3x.models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from forge_ot.adapter import ValueTime
+    from forge_ot.tag_engine.models import BaseTag, TagValue
     from forge_ot.tag_engine.providers.acquisition import AcquisitionEngine
     from forge_ot.tag_engine.registry import TagRegistry
     from forge_ot.tag_engine.templates import TemplateRegistry
@@ -34,6 +38,7 @@ def create_i3x_router(
     registry: TagRegistry,
     template_registry: TemplateRegistry,
     acquisition_engine: AcquisitionEngine | None = None,
+    time_of: Callable[[BaseTag, TagValue], ValueTime | None] | None = None,
 ) -> APIRouter:
     """Create a FastAPI router with i3X-compliant endpoints.
 
@@ -41,11 +46,62 @@ def create_i3x_router(
         registry: The tag registry (for browse, values, definitions)
         template_registry: Template catalog (for object types)
         acquisition_engine: Provider manager (for namespace/connection status)
+        time_of: What a live value's time is worth (FB-413): the module adapter's
+            ``time_of``. Without it a value stamped by a controller is served with its
+            stamp as sent and said to be unjudged, never passed off as Forge's time.
 
     Returns:
         APIRouter mounted at /api/v1/ot/
     """
     router = APIRouter(prefix="/api/v1/ot", tags=["OT i3X Browse"])
+
+    def _value(path: str, tag_def: BaseTag | None, tag_value: TagValue | None) -> I3xValue:
+        """A live value with what its time is worth (FB-413): a controller's stamp is
+        served in Forge's time with its margin, as a record carries it, or said unjudged."""
+        said: dict[str, Any] = {
+            "path": path,
+            "data_type": tag_def.data_type.value if tag_def else None,
+            "engineering_units": tag_def.engineering_units if tag_def else "",
+        }
+        if tag_value is None:
+            return I3xValue(**said)
+        said |= {
+            "value": tag_value.value,
+            "quality": tag_value.quality.value,
+            "timestamp": tag_value.timestamp,
+            "source_timestamp": tag_value.source_timestamp,
+        }
+        stamped_by_a_controller = (
+            tag_def is not None
+            and getattr(tag_def, "connection_name", None)
+            and tag_value.source_timestamp is not None
+        )
+        if not stamped_by_a_controller:
+            return I3xValue(**said)
+        time = time_of(tag_def, tag_value) if time_of is not None else None
+        if time is None and time_of is not None:
+            return I3xValue(**said)  # Forge's own clock stamps this connection
+        if time is None:
+            return I3xValue(
+                **said
+                | {
+                    "source_timestamp": None,
+                    "source_timestamp_as_sent": tag_value.source_timestamp,
+                    "time_reliable": False,
+                    "time_cause": "the value's time is not judged here",
+                }
+            )
+        return I3xValue(
+            **said
+            | {
+                "source_timestamp": time.source_time,
+                "source_timestamp_as_sent": time.as_sent,
+                "time_margin_seconds": time.margin_seconds,
+                "time_reliable": time.reliable,
+                "clock_condition": time.condition.value,
+                "time_cause": time.cause,
+            }
+        )
 
     # ------------------------------------------------------------------
     # 2A.3.4: Namespaces (PLC connections)
@@ -194,16 +250,7 @@ def create_i3x_router(
             raise HTTPException(status_code=404, detail=f"Tag not found: {path}")
 
         tag_value = await registry.get_value(path)
-
-        return I3xValue(
-            path=path,
-            value=tag_value.value if tag_value else None,
-            quality=tag_value.quality.value if tag_value else "NOT_AVAILABLE",
-            timestamp=tag_value.timestamp if tag_value else None,
-            source_timestamp=tag_value.source_timestamp if tag_value else None,
-            data_type=tag_def.data_type.value,
-            engineering_units=tag_def.engineering_units,
-        )
+        return _value(path, tag_def, tag_value)
 
     @router.get("/objects/values", response_model=list[I3xValue])
     async def get_object_values(
@@ -219,19 +266,7 @@ def create_i3x_router(
         for path in path_list:
             tag_def = await registry.get_definition(path)
             tag_value = await registry.get_value(path)
-
-            results.append(
-                I3xValue(
-                    path=path,
-                    value=tag_value.value if tag_value else None,
-                    quality=(tag_value.quality.value if tag_value else "NOT_AVAILABLE"),
-                    timestamp=tag_value.timestamp if tag_value else None,
-                    source_timestamp=(tag_value.source_timestamp if tag_value else None),
-                    data_type=tag_def.data_type.value if tag_def else None,
-                    engineering_units=(tag_def.engineering_units if tag_def else ""),
-                )
-            )
-
+            results.append(_value(path, tag_def, tag_value))
         return results
 
     # ------------------------------------------------------------------

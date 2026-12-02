@@ -118,7 +118,17 @@ def write_result_to_record(
         "write_requested_by": record.get("requestor"),
         "request_id": record.get("request_id"),
     }
-    for key in ("batch_id", "interlock_rule_id", "reason_code", "staged_at", "stage_attempt"):
+    for key in (
+        "batch_id",
+        "interlock_rule_id",
+        "reason_code",
+        "staged_at",
+        "stage_attempt",
+        # the condition of the target controller's clock when the write was sent, carried on
+        # the write's own result: a write to a clock in fault goes through, marked (FB-389, O-7)
+        "clock_condition",
+        "clock_cause",
+    ):
         if record.get(key):
             extra[key] = record[key]
     error = (
