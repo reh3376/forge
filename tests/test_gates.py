@@ -33,8 +33,8 @@ SHIP = _keywords("Keywords at gate 2 (ship)")
 
 def test_each_gate_has_its_keywords() -> None:
     assert set(DESIGN) == {
-        "go", "+standard", "+problem", "+ground", "+sharpen", "+shape", "+arena", "+cases",
-        "+attack", "+laws", "+chart", "+design",
+        "go", "+standard", "+problem", "+ground", "+sharpen", "+shape", "+arena", "+swarm",
+        "+cases", "+attack", "+laws", "+chart", "+design",
     }  # fmt: skip
     assert set(SHIP) == {"go", "+blast", "+verify", "+attack", "+prove", "+ship"}
 
@@ -61,6 +61,28 @@ def test_every_keyword_says_what_it_runs_and_what_it_costs() -> None:
             composite = keyword in {"+design", "+ship"}
             assert composite or len(runs) > 20, keyword
             assert cost in {"none", "low", "medium", "high"}, f"{keyword}: cost {cost!r}"
+
+
+def test_the_brief_has_its_seven_tests() -> None:
+    """The owner, 2026-12-02: one page answers seven tests before a design reaches them.
+
+    The tests are defined in the skill and named in ``CLAUDE.md``; a test dropped from one
+    and kept in the other fails here.
+    """
+    brief = _section("The brief at gate 1 (the owner, 2026-12-02)")
+    tests = re.findall(r"^\| (\d) \| \*\*([^*]+)\*\* \|", brief, re.MULTILINE)
+    assert tests == [
+        ("1", "Place"),
+        ("2", "Contract first"),
+        ("3", "Origin"),
+        ("4", "Objective"),
+        ("5", "Cost in numbers"),
+        ("6", "Alternatives"),
+        ("7", "Smallest honest form"),
+    ]
+    assert "**The brief**" in CLAUDE
+    for number, name in tests:
+        assert f"({number}) {name}:" in CLAUDE, f"CLAUDE.md does not name test {number}, {name}"
 
 
 def test_the_list_of_cases_is_numbered_and_whole() -> None:

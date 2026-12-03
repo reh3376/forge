@@ -165,3 +165,14 @@ Asked one at a time, each with a recommendation.
 - **Q-1.** Answered 2026-12-01 (O-7): writes go through, marked; interlocks guard as usual; no write to a controller whose clock is unread or unreadable.
 - **Q-2.** Answered 2026-12-01 (O-8): 1 s by default, an operator setting per connection as before.
 - **Q-3.** Answered 2026-12-01 (O-9): added to the proto's `AdapterHealth` now.
+
+## 10. Amendment of 2026-12-02: when a clock in fault is alarmed (L-4)
+
+**Status:** approved by reh3376 on 2026-12-02. The owner answered decision 5 of `docs/decisions/objective-and-order-of-work.md`: "Amend the law's timing." Everything above stands as signed, except L-4's last clause and the word "alarmed" in O-2, as said here.
+
+**[FACT]** In the running hub nothing raises this alarm. forge-ot has the code and is handed no alarm engine; the hub's engine has nothing that raises an alarm (FB-115, FB-432). The fault itself has never been silent: it is on the connection's status, the module's health and the API at once.
+
+- **L-4, as amended:** a clock that cannot keep its values reliable at its class is shown, with the measured margin and its cause, on the connection's status, the module's health and the API, at once. It is alarmed once the hub's alarm pipeline exists, where it is the first alarm definition, raised by the module at its origin. It is never silent and it stops nothing. No stop-gap is built in the meantime.
+- **The prevention upstream.** **[FACT]** The one-clock record's P-1 already requires every module host, OPC UA server host and PLC to take its time from its hub or from a grandmaster disciplined by GNSS, and Forge to read the device's own reported synchronisation state. Nothing checks it yet (FB-119), and the discussion of how a site keeps it is FB-421, held right after the line's step 8 (the owner, 2026-12-02). This record's judgement is what Forge does about a clock that differs all the same; it does not replace P-1.
+- **O-9 is unchanged here.** `docs/decisions/objective-and-order-of-work.md` proposes that the module's report of each clock's condition to the hub is built with the alarm pipeline, where it is the source of a device's alarm; its timing ("Add it to the proto now") stands until the owner's word.
+

@@ -21,6 +21,22 @@ When this skill is invoked with no keyword, print the two tables and the chainin
 
 **Size, said in one line at gate 1:** *mechanical* (a rename, a move with no change of behaviour, a documents-only change): no design step is recommended, and the reason is given. *Small* (a fix with a clear local cause): `+standard`. *A decision* (a new capability; a contract, schema or spec kind; the write path, the transport, time or security): `+design`.
 
+## The brief at gate 1 (the owner, 2026-12-02)
+
+Before a design, or a question about one, reaches the owner, one page answers seven tests. The owner can stop the item there. The tests come from `docs/decisions/objective-and-order-of-work.md` §8, where each has the case it was learned from.
+
+| # | Test | Passes when |
+|---|---|---|
+| 1 | **Place** | it names the step of the line it serves (`docs/ROADMAP.md` §4), or says "off the line" with the owner's placement in their words |
+| 2 | **Contract first** | each state the design handles cites the clause that lets it exist (the proto, a spec version, a governed list, a signed record). Where the contract is not enforced, the check goes where the value enters; there is no fallback. A code that crosses the wire comes from a governed list |
+| 3 | **Origin** | it says where the fault first arises, under which signed clause, and who prevents it there. Handling it downstream has a stated reason. The signed records and established practice were read first |
+| 4 | **Objective** | it names the clause and the point of the primary objective it makes true. No mark is dropped on the way to a figure. Nothing fixes who or what a participant is |
+| 5 | **Cost in numbers** | it gives the cost in normal running, in a fault and at a hundred times the size, and what bounds its growth; measured where a run can settle it, and never a guess given as a number |
+| 6 | **Alternatives** | at least two, one at another layer or reusing what exists, each rejected with a reason |
+| 7 | **Smallest honest form** | it meets the owner's sentence and the line's step and nothing more. Its proofs cover only states the system can reach, and each can fail for the reason it claims |
+
+An item that arises inside another gets its own gate 1, not the current item's momentum. The adversarial review (`+attack`) is recommended where `CLAUDE.md` puts `interrogate`: the plant write path, interlocks, time checks and the link. The pick-up point of `docs/WHERE-WE-ARE.md` says what was done last and what comes next, and no more.
+
 ## Keywords at gate 1 (design)
 
 | Keyword | Runs | Cost |
@@ -32,6 +48,7 @@ When this skill is invoked with no keyword, print the two tables and the chainin
 | `+sharpen` | pstack `sharpen`: what a top professional would do that was not asked for, and what other than the agent or the owner would show the result is right | low |
 | `+shape` | pstack `architect`: two different shapes, and the one where each piece of state has one owner | medium |
 | `+arena` | pstack `arena`: several candidates in parallel, the strongest parts merged | high (several agents) |
+| `+swarm` | pstack `swarm`: parallel workers, each on its own slice or racing on one brief, one report. For coverage: an audit of many areas against one yardstick | high (several agents) |
 | `+cases` | Forge's own list, below: the design taken through each case, with what each changed | low |
 | `+attack` | pstack `interrogate`: adversaries try to break the design; only findings a run proves survive | high (several agents) |
 | `+laws` | the "always", "never" and "exactly once" statements named, and their proofs planned (pstack `create-formal-verification-skill` when built) | low |

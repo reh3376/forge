@@ -74,3 +74,35 @@ A new skill, `verify-reliability-issues`, says what they cover and how to read a
 
 - Signed 2026-12-01: "approved, go".
 - The proto addition `TimeQuality.doubt` (§3.1): approved with the record, 2026-12-01.
+
+## 7. Where it runs, and what rolls up (amended 2026-12-02, after the owner's discussion)
+
+**[OWNER]** 2026-12-02, on part 1: "Forge-core sits atop the highest level forge-hub and is the main administrative mechanism for the forge framework, but it is also possible for a site to lose comms with forge-core due to a WAN link issue or server maintenance, or many other possible reasons. Each hub must be able to handle alarming locally, forge-core is where all admistrative level 'things' accumulate within the entire forge framework to provide central management."
+
+**[FACT]** This is D-17 §11.2 as signed: alarms are operations and stay in every hub; deployment-wide state and alerting are the administrative manager's. "forge-core" names two roles there: the foundation every hub and module is built from (the Python package `forge_core`) and the administrative manager above the top hub (`forge_manager`, D-23 Q-3, not built). Part 1 put the alarm engine's **code** in the foundation; every hub runs its **own** engine. Nothing of this item runs at, or passes through, the manager.
+
+**[PROPOSED]** The split, one writer for each fact:
+
+| | Where it lives | Its one writer | With the WAN down |
+|---|---|---|---|
+| An alarm and its acknowledgement | the hub that stored the data | that hub, and its operators | unchanged: local |
+| An episode's facts (subject, cause, count, time span) and its issue | the hub that raised it | that hub | kept; rolled up when the link returns |
+| The deployment-wide view (every site's issues and alarms, reliability by site and device) | the manager | none: it is a copy | stale, and says since when |
+| Forwarding to Linear (FB-422) | not settled: the manager, or the hub just below it | | waits; nothing is lost |
+
+An issue's identity is unique across the deployment (a UUID), so the copies that roll up never collide or count twice. Which hub raised it is added with the roll-up: a hub has no identity of its own yet (its certificate's SPIFFE id under D-23 is the likely one), and a column that could only be empty until then is not written (FB-423). The roll-up itself is FB-423: it needs the hub chain (FB-118, FB-164) and the manager, and perhaps a data class of its own on the wire, a governed-list change for the owner.
+
+**[OPEN]** For the owner, when the roll-up is designed: who resolves an issue once the development team works centrally (a resolution made at the manager and distributed down, applied by the hub only after the episode has ended, U-5), and whether a site cut off from the manager may resolve one itself (D-17 C-5); and where the Linear module attaches. Until the alarm pipeline is built there is no issue to resolve (§8).
+
+## 8. Amendment of 2026-12-02: the reason is shipped; the alert and the issue wait for the alarm pipeline
+
+**Status:** approved by reh3376 on 2026-12-02. The owner answered decision 3 of `docs/decisions/objective-and-order-of-work.md`: "Reason only; defer the rest." U-0 to U-5 stand as the owner's requirement and answers. What changes is when the requirement is met, and by what.
+
+**[OWNER]** 2026-12-02, on a reason a hub does not know: "There should be NO unknown reasons. The reasons should be defined in the FxTS spec version, therefore the hub should never see a 'reason' that isn't defined." And on whether the design of §3 was the right one: "are we building this out so that it scales, is this the correct way to do this? What alternatives exist? Does this align with the core objectives of the forge framework?"
+
+- **The requirement of U-0 is deferred, not met.** No alert is raised and no issue is kept for unreliable data until an alarm pipeline exists. It is built first after the line (`docs/ROADMAP.md` §4): one pipeline in each hub, alarm definitions as a spec, an issue as a governed work item. Nothing claims the requirement as met before then.
+- **Shipped (§3.1, as amended).** Each record says why its time is not reliable (`TimeQuality.doubt`, the proto addition approved on 2026-12-01), and the store keeps it. The reasons are a governed list whose hash the owner approves, and the record's type admits only its codes. The two fallbacks of §3.1 and §4 are withdrawn: there is no code for a reason a hub does not know, and a record marked not reliable gives its reason. A module and its hub agree the list's version when the module registers (D-15 T-3), so a reason outside it cannot arrive.
+- **Not shipped (§3.2 to §3.6, §5).** The tally with every stored batch, the watch, episodes and issues kept by the hub, their routes and commands, and laws R-1 to R-5 with their skill. **[FACT]** They were built and proved (a local commit, kept as reference), then measured against the owner's questions: one row per module and clock for every stored batch, reliable ones included, with a watch that takes at most 250 tallies a second and falls behind without saying so; a second alarm pipeline beside the one the signed records describe (the `alarm` data class of D-15, state in every hub, D-17 §11.2); and a device's condition rebuilt from stored data when forge-ot already holds it.
+- **Meanwhile.** Every value stored as not reliable keeps its reason. The hub's health shows the count of such values beside the plain status that the alert and the issue are not built. From the line's step 8 on, every figure says which of its inputs were not reliable, and why.
+- **What the alarm pipeline takes from this record.** U-1 to U-5 as answered; §7, where it says that alarms are each hub's own and that the manager holds a copy; and one change of source: a device's alarm is raised from the module's own condition of each clock, at its origin, not from a condition rebuilt out of stored data.
+- **Part 1 stands** (`803b50b7`, PR 224): the alarm engine is in the foundation and each hub runs one.

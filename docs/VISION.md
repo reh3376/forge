@@ -1,6 +1,6 @@
 # Forge, complete — what it will be and the problems it solves
 
-**Status date:** 2026-11-17 · **Owner:** reh3376 · **Companions:** [Where we are going](WHERE-WE-ARE-GOING.md) · [Where we are](WHERE-WE-ARE.md) · [Roadmap](ROADMAP.md) · [Principles](PRINCIPLES.md) · [Backlog](../BACKLOG.md)
+**Status date:** 2026-12-03 · **Owner:** reh3376 · **Companions:** [Where we are going](WHERE-WE-ARE-GOING.md) · [Where we are](WHERE-WE-ARE.md) · [Roadmap](ROADMAP.md) · [Principles](PRINCIPLES.md) · [Backlog](../BACKLOG.md)
 
 This document defines the finished product. It is written in the present tense about a system that does not fully exist yet; the gap between this page and [Where we are](WHERE-WE-ARE.md) is the work. Nothing here is a status claim. When a decision in [`ROADMAP.md`](ROADMAP.md) §1 changes, this page changes with it.
 
@@ -12,7 +12,13 @@ This document defines the finished product. It is written in the present tense a
 
 The design thesis: **bad manufacturing decisions come from missing quality, context and correlation, not from missing data.** Forge is built so that every datum is validated (quality), carries where/when/what/who it belongs to (context), can be joined with every other datum by that context (correlation), and so that the decision taken on it is itself recorded and measured.
 
-The goal in the owner's words (2026-11-17): "Forge is first and foremost a manufacturing sector solution for properly deployed digital infrastructure. The ultimate goal is to facilitate an enterprise's ability to make better decisions at all levels of the business based on the data generated within the business."
+The primary objective, in the owner's words, settled on 2026-12-02 (A-24, `docs/decisions/objective-and-order-of-work.md`); its first sentence is the goal of 2026-11-17:
+
+> Forge is first and foremost a manufacturing sector solution for properly deployed digital infrastructure.
+>
+> The primary objective of the Forge framework is to create the digital infrastructure necessary to quantifiably increase the likelihood of making better decisions at all levels of the business, by reliably and chronologically collecting, governing, storing, curating and serving data and information from the systems which generate it to the systems that request access; with the additional requirement to allow for the quick and effective incorporation of new and emerging technologies as they become relevant to the business's needs.
+
+It is held to three points. **Quantifiably:** every figure Forge serves carries a measure of the quality of its inputs, from the first screen, and decision outcomes are measured once decisions are recorded. **Reliably and chronologically:** every value is kept and served with its marks, and a figure built on a value whose time or quality is not reliable uses it and says so. **New and emerging technology:** a new source, a new kind of equipment or a new kind of worker enters as a module built to FxTS specs, on the same contracts at a version it and its hub agree; nothing built now fixes who or what a participant is.
 
 Forge is also a **governed engineering platform**: contracts between components are machine-checked specifications with hash integrity and owner approval, so that neither people nor AI coding agents can change an interface silently.
 
@@ -242,6 +248,7 @@ Forge is complete for a site when all of the following are true. Each line is an
 13. **Decisions are records** with the products and lineage they relied on and the observed outcome.
 14. **Onboarding a new system is a day's work** from the SDK: scaffold, spec, conformance green, registered, data with context in the hub.
 15. **One clock, from the top hub down**: the highest hub is the time authority, every hub governs the clocks of the modules and spokes attached to it, every stored timestamp is UTC and timezone-aware, the hub stamps receipt itself, skew is measured at every link, a tag's source time is when the value occurred at the device, corrected to master time by the device's measured clock offset, and a hub, module or spoke outside tolerance is refused.
+16. **A new kind of participant needs no rebuild**: it is admitted by a module spec and releases of the governed lists, with no change in the hub or the foundation, and a fixture module of a kind Forge has never held proves it (the primary objective's third point).
 
 ---
 
