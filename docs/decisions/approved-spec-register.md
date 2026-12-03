@@ -182,3 +182,15 @@ Each gets an exhaustive check on the real code and a `verify-*` skill when it is
 ## 11. What this does not decide
 
 How approvals and promotions travel between hubs (FB-232; the data class says latest wins), what a cut-off hub may approve in the meantime (D-17 §11.5, not signed), and the role that may approve on a hub (FB-189). Where the hub's own specs, screens, lists and packages are kept is already decided elsewhere (D-16, D-13) and is not changed here.
+
+## 12. Amendment of 2026-12-02: the time rules are held to the spec, and nothing is admitted by id alone
+
+**Status:** approved by reh3376 on 2026-12-02. The owner answered decision 4 of `docs/decisions/objective-and-order-of-work.md`: "Yes, before any Go code." Everything above stands as signed, except as said here.
+
+**[OWNER]** 2026-12-02: "When a module comes up on a system it runs an initialization with the hub it registers with and works out the contracts at that time... The time source used by a module will always be the same time source that the hub it is connected to uses."
+
+- **AD-3 gains the time governance.** A manifest's time governance (its time source, its sync protocol, its tolerance class and the rest of the section) is among the fields that either match the spec or refuse. **[FACT]** Today the hub holds a module's clock to the class the module's own manifest sends (`forge_hub/link/hub_ingest.py`), whatever its approved spec says (FB-427).
+- **C-5 does not apply under the Register that carries an agreement.** When Register carries the contract release and the hashes of a module's specs (D-15 T-3, FB-164's first part), every module presents them, and none is admitted by its id alone. A hub then never needs a rule for a module that says nothing.
+- **A sixth door.** **[FACT]** A hub puts every stored manifest back into its registry when it starts, with no check (`forge_hub/api/registry.py`, FB-430); §3 does not list it. It is held to the same rule as the others: what is restored grants nothing, and a module is admitted when it registers.
+- **§9 step 1 comes before any Go code.** It is built with the agreement at Register, for the doors the running hub has, FB-263 first as §9 already orders. The interim MES bridge, whose module spec is not approved, is refused with its cause until it is replaced or retired (the owner, 2026-12-02: "Accept the refusal").
+

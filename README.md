@@ -2,7 +2,7 @@
 
 **Forge is the industrial data operations platform for a manufacturing enterprise.** It connects the operational systems a plant runs on (SCADA and PLCs, MES, WMS, CMMS, ERP, QMS, historians, network management, lab and scanner devices), turns their output into one governed record type with manufacturing context attached, curates that into decision-quality data products, and renders every operator and management interface from declarative specifications.
 
-The goal, in the owner's words: "Forge is first and foremost a manufacturing sector solution for properly deployed digital infrastructure. The ultimate goal is to facilitate an enterprise's ability to make better decisions at all levels of the business based on the data generated within the business."
+The primary objective, in the owner's words: "Forge is first and foremost a manufacturing sector solution for properly deployed digital infrastructure. The primary objective of the Forge framework is to create the digital infrastructure necessary to quantifiably increase the likelihood of making better decisions at all levels of the business, by reliably and chronologically collecting, governing, storing, curating and serving data and information from the systems which generate it to the systems that request access; with the additional requirement to allow for the quick and effective incorporation of new and emerging technologies as they become relevant to the business's needs." What it is held to is in [`docs/VISION.md`](docs/VISION.md) §1.
 
 **Start here:** [Where we are](docs/WHERE-WE-ARE.md) · [Where we are going](docs/WHERE-WE-ARE-GOING.md) · [What Forge will be](docs/VISION.md) · [Roadmap](docs/ROADMAP.md) · [Backlog](BACKLOG.md) · [Tutorial](https://reh3376.github.io/forge/)
 
@@ -163,7 +163,7 @@ Run one area:
 uv run pytest tests/modules/ot -q                 # forge-ot
 uv run pytest forge-core/tests -q                 # forge-core
 uv run pytest tests/modules/ot/control/test_review_gate_exhaustive.py -q    # the write review gate, exhaustively
-uv run pytest tests/modules/ot/alarming/test_state_machine_exhaustive.py -q # the alarm state machine, exhaustively
+uv run pytest forge-core/tests/alarming/test_state_machine_exhaustive.py -q # the alarm state machine, exhaustively
 scripts/tla/tlc.sh <Model.tla>                    # the TLA+ model checker, pinned by checksum
 ```
 

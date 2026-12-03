@@ -1,6 +1,6 @@
 # Where we are going
 
-**Status date:** 2026-11-25 · **Owner:** reh3376
+**Status date:** 2026-12-03 · **Owner:** reh3376
 **Companions:** [What Forge will be](VISION.md) (the destination, in full) · [Where we are](WHERE-WE-ARE.md) (the snapshot) · [Roadmap](ROADMAP.md) (decisions, workstreams, sequence, decision queue) · [Principles](PRINCIPLES.md) (what does not change with the code) · [Backlog](../BACKLOG.md) (the unit of work)
 
 This is the short statement of direction. It names the destination, the principles already decided, the milestones between here and there, what is next, and what gates it. Detail lives in the companions; this page should fit in one reading.
@@ -8,6 +8,8 @@ This is the short statement of direction. It names the destination, the principl
 ---
 
 ## 1. The destination
+
+**The primary objective** (the owner, 2026-12-02, A-24): to create the digital infrastructure necessary to quantifiably increase the likelihood of making better decisions at all levels of the business, by reliably and chronologically collecting, governing, storing, curating and serving data and information from the systems which generate it to the systems that request access, and to allow for the quick and effective incorporation of new and emerging technologies. It is held to three points: every figure Forge serves says how good its inputs were; every value is kept and served with its marks; a new kind of participant enters as a module on the same contracts at an agreed version, never as a rebuild. The wording in full is in [`VISION.md`](VISION.md) §1.
 
 Forge becomes the industrial data operations platform for a manufacturing enterprise: every operational system a plant runs on is a spoke of a Forge hub, every record carries manufacturing context, curated data products carry lineage and quality objectives, every interface is rendered by forge-display from a declarative contract, writes to equipment pass a defense chain in the core, and every contract between components is a hashed, owner-approved specification enforced in CI. Forge's own management modules (forge-mes, forge-wms, forge-cmms, forge-ot, …) are optional: a site may run Forge over the software it already has, or replace that software one module at a time. Multi-site enterprises run a hub of hubs along ISA-95 that keeps working when the WAN does not. The full definition, the problems it solves and the acceptance criteria for "complete" are in [`VISION.md`](VISION.md).
 
@@ -54,21 +56,26 @@ From [`ROADMAP.md`](ROADMAP.md) §1 and [`docs/decisions/roles.md`](decisions/ro
 
 ## 4. What is next
 
-**The line** ([`ROADMAP.md`](ROADMAP.md) §4, set by the owner on 2026-11-30, A-23): working product before hardening.
+**The line** ([`ROADMAP.md`](ROADMAP.md) §4, set by the owner on 2026-11-30, A-23): working product before hardening. Its order since 2026-12-02 (the owner, A-24, [`decisions/objective-and-order-of-work.md`](decisions/objective-and-order-of-work.md)): the figure and the measure of its inputs before the screen, and the agreement at Register before any Go code. The steps keep their numbers; the rows without one are what the audit of 2026-12-02 put on the path.
 
 | # | Step | Result | Items |
 |---|---|---|---|
 | 1 | ~~**A simulated machine** in the development stack and in CI~~ done 2026-11-30 | its state code, mode, counts and planned signal are live in forge-ot, and CI compares them with the machine's schedule | FB-372 |
 | 2 | ~~**forge-ot's values reach the hub** over the link~~ done 2026-11-30 | records arrive at the hub, and CI holds the two ends of the link to each other and to the machine's schedule | FB-373 |
 | 3 | ~~**The hub stores what it receives and gives it back**~~ done 2026-11-30 | a tag's latest value and history survive a restart, and a stop of the hub's database loses nothing: CI reads the machine's records back from the database after both | FB-374 |
-| 4 | **The Go module SDK's first part** | a Go module holds a hub session | FB-017, FB-164 (the parts the first screen needs) |
-| 5 | **The view service** | a screen can ask the hub for values and live updates | FB-180 |
-| 6 | **forge-display: the server, the client and one screen** | the machine's state and counts, live | FB-181, FB-186 |
-| 7 | **Context on arrival** | each record names its machine, its shift and whether production was planned | FB-375 |
-| 8 | **OEE as a data product**, on the screen | the first goal | FB-376 |
-| 9 | **One management view** | OEE by shift with its losses: the line reaches a decision | FB-377 |
+| – | **FB-420 part 2, reduced to the reason** | each record says why its time is not reliable, from a governed list; the hub's health shows the count and says that the alert and the issue are not built | FB-420 |
+| – | **One observation, stored once** | a value read again after a restart is recognised as the one already stored | FB-419 |
+| 7 | **Context on arrival, reduced** | each record names its machine; the shift calendar is versioned site data | FB-375 |
+| 8 | **OEE as a data product**, on the read route and the command line | the first figure, with the measure of its inputs: CI holds it to the machine's schedule and to the reason on each input | FB-376, FB-435, FB-426 |
+| – | **The agreement at Register, and admission at every door** | a module and its hub agree a contract release; a module with no approved spec is refused, with its cause, and stops | FB-263, FB-164 (its first part), FB-256, FB-257, FB-259, FB-427 to FB-430, FB-433 |
+| 4 | **The Go module SDK's first part** | a Go module holds a hub session through the agreed Register | FB-017 |
+| 5 | **The view service**, read-only | a screen can ask the hub for values, figures and live updates, each with its marks | FB-180 |
+| 6 | **forge-display: the server, the client and one screen** | the machine's state, counts and OEE with its measure, live: the first goal | FB-181, FB-186, FB-433 |
+| 9 | **One management view** | OEE by shift with its losses, each with its measure: the line reaches a decision | FB-377 |
 
 Each step extends one check in CI that follows the simulated machine's values as far as the line reaches. While the line is built, a finding is written to the backlog and fixed only when it blocks the line or when a mistake could reach a controller or leak a secret; the rest of the security framework, the state framework, process control and the installer wait until the line reaches them.
+
+**First after the line** (the owner, 2026-12-02): one alarm pipeline in each hub, with alarm definitions as a spec and an issue as a governed work item (FB-420's alert and issue, FB-115, FB-370); then the state framework's FB-337 and FB-340, before a second metric copies step 8's state table. The master clock (FB-421) is discussed right after step 8.
 
 **After the line**, what remains of the sequence the owner set on 2026-11-20:
 

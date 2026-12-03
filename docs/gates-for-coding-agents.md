@@ -127,6 +127,7 @@ The tables below are copied word for word from `.claude/skills/gates/SKILL.md` i
 | `+sharpen` | pstack `sharpen`: what a top professional would do that was not asked for, and what other than the agent or the owner would show the result is right | low |
 | `+shape` | pstack `architect`: two different shapes, and the one where each piece of state has one owner | medium |
 | `+arena` | pstack `arena`: several candidates in parallel, the strongest parts merged | high (several agents) |
+| `+swarm` | pstack `swarm`: parallel workers, each on its own slice or racing on one brief, one report. For coverage: an audit of many areas against one yardstick | high (several agents) |
 | `+cases` | Forge's own list, below: the design taken through each case, with what each changed | low |
 | `+attack` | pstack `interrogate`: adversaries try to break the design; only findings a run proves survive | high (several agents) |
 | `+laws` | the "always", "never" and "exactly once" statements named, and their proofs planned (pstack `create-formal-verification-skill` when built) | low |
@@ -196,6 +197,7 @@ Paths are under `~/.claude/plugins/cache/cursor-plugins/pstack/<version>/skills/
 | 1 | `+sharpen` | `sharpen` | yes | |
 | 1 | `+shape` | `architect` | yes | |
 | 1 | `+arena` | `arena` | yes | starts several agents |
+| 1 | `+swarm` | `swarm` | yes | starts several agents; added 2026-12-02 |
 | 1 | `+cases` | none: the ten cases in 3.5 | no | |
 | 1 | `+attack` | `interrogate` | yes | starts several agents |
 | 1 | `+laws` | `create-formal-verification-skill`, when a proof is built | for the proof only | naming the laws needs no plugin |
@@ -216,7 +218,7 @@ Paths are under `~/.claude/plugins/cache/cursor-plugins/pstack/<version>/skills/
 
 **What the message contains, in this order:**
 
-1. What is about to be built, in one or two sentences, and the item it belongs to.
+1. What is about to be built, in one or two sentences, and the item it belongs to. Since 2026-12-02 (the owner), for anything that is a design or a question about one, a one-page brief comes with it and answers seven tests: its place on the line (or that it is off it, with the owner's placement), contract first, origin, objective, cost in numbers, alternatives, and its smallest honest form. `SKILL.md` has the table ("The brief at gate 1"). The owner can stop the item at the brief.
 2. The size, in one line: *mechanical* (no design step recommended, and why), *small* (a fix with a clear local cause: `+standard`), or *a decision* (a new capability; a contract, schema or spec kind; the write path, the transport, time or security: `+design`).
 3. The recommended keywords and why; for anything not mechanical, what `go` would skip.
 4. The Gate 1 table from 3.2, or, where the toggles of section 7 are adopted and the owner has hidden it, the one hidden-table line. In forge today the table is always printed.

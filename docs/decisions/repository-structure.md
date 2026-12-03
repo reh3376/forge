@@ -396,3 +396,13 @@ The owner's statements of 2026-11-22 and 23, recorded as said. Nothing here amen
 
 **[FACT]** The foundation is built and is the package `forge_core` (FB-199) with `forge-core/contract` (FB-227). Nothing of the manager is built: no inventory, no deployment-wide state, no distribution of changes. Hub-to-hub links have no transport yet (the transport contract, T-13; FB-164).
 
+## 12. Amendment 3 (2026-12-02): a contract release has a home in the contract folder
+
+**Status:** approved by reh3376 on 2026-12-02. The owner answered decision 4 of `docs/decisions/objective-and-order-of-work.md`: "Yes, before any Go code." Everything above stands as signed.
+
+**[OWNER]** 2026-12-02: "Same contracts, but possibly a different version. That is why we have versioning, it defines not just the contract, but also the version of the contract we are using."
+
+- `forge-core/contract/` holds, beside the proto files, the framework schemas and the governed lists, the **contract releases**: one governed document for each release, naming the hash of every proto file and of every governed list whose values cross the wire. Its hash is approved by the owner, as a list's is. A module and its hub agree a release both hold when the module registers (D-15 T-3).
+- forge-core still holds no spec: a release is part of the contract, as the lists are.
+- **[FACT]** Until the rule that says what a governed folder may hold (`forge_core/fxts/locations.py`) names the kind, the gate refuses such a file. The rule and its check (`verify-fxts-kinds`) change with the pull request that adds the first release (FB-164's first part).
+
