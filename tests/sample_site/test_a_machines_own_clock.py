@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import re
 import time
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import line_check
 
+from forge_core.clock import TimeDoubt
 from tests.sample_site.conftest import Running, over
 
 OFFSET = 300.0  # the machine's clock is five minutes ahead of Forge's
@@ -90,11 +92,19 @@ def test_a_machine_ahead_of_forge_then_set_while_running_is_ordered_honestly(
         link = _until(hub, "STEADY")  # steady again, at its new offset
         assert abs(link["clock"]["offset_seconds"] - (OFFSET + STEP)) < 0.05
         time.sleep(3)
-        stored = [
-            record
-            for record in hub.record_store.records
-            if record.timestamp.source_clock == "device:PACK01"
-        ]
+        # what the store holds and what the hub says of it, read with nothing stored in between
+        for _ in range(50):
+            info = over(hub)("/v1/info", {})
+            stored = [
+                record
+                for record in hub.record_store.records
+                if record.timestamp.source_clock == "device:PACK01"
+            ]
+            after = over(hub)("/v1/info", {})
+            if after["record_store"]["stored"] == info["record_store"]["stored"]:
+                break
+        else:
+            raise AssertionError("the store was never read between two equal statuses")
 
     assert len(stored) >= 10, f"only {len(stored)} records from the machine were stored"
     for record in stored:
@@ -126,6 +136,27 @@ def test_a_machine_ahead_of_forge_then_set_while_running_is_ordered_honestly(
     assert all(_judged(r) >= STEP / 2 for r in around)
     assert any(r in reliable for r in before) and any(r in reliable for r in after)
     assert all(_judged(r) <= 0.010 for r in reliable)  # the class's 10 ms (T0)
+    # Each marked value says why, with a reason of the governed list, and a reliable one gives
+    # none (FB-420): the values held at the start were stamped before the first reading; the
+    # values around the step were stamped by a clock that moved between two readings.
+    assert {r.timestamp.time_quality.doubt for r in held} == {TimeDoubt.BEFORE_READINGS}
+    assert {r.timestamp.time_quality.doubt for r in around} == {TimeDoubt.MOVED}
+    assert all(r.timestamp.time_quality.doubt is None for r in reliable)
+    # The hub says how many values it stored as not reliable, by module, clock and reason,
+    # and says plainly that the alert and the issue for them are not built (FB-420, the
+    # owner's decision of 2026-12-02). The count is the store's own: it is what was stored.
+    counted = info["record_store"]["not_reliable"]
+    by = {
+        one["reason"]: one["count"]
+        for one in counted["by"]
+        if (one["adapter_id"], one["source_clock"]) == ("forge-ot", "device:PACK01")
+    }
+    assert by == Counter(r.timestamp.time_quality.doubt.value for r in [*held, *around])
+    assert set(by) == {"before-readings", "moved"} and counted["stored"] == sum(by.values())
+    assert counted["alert_and_issue"].startswith("not built")
+    # and forge-ot's own count, by the same codes, is never below what the hub stored
+    sent = info["ot_module"]["not_reliable"]
+    assert all(sent.get(reason, 0) >= count for reason, count in by.items()), (sent, by)
 
 
 SAMPLING_BOUND = 1.0  # the scan class of the sample site's tags

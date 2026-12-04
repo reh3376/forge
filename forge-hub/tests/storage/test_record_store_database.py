@@ -2,7 +2,7 @@
 
 The store's SQL had only ever met a double, which is how a writer that dropped most of a
 record's times and stored a record twice passed every test it had. These run against a
-database at migration 013 when one is named, and say plainly when none is.
+database at migration 014 when one is named, and say plainly when none is.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 from tests.record_samples import T0, VALUES, full_record, same
 
+from forge_core.clock import TimeDoubt
 from forge_hub.storage.record_store import TimescaleRecordStore
 
 DSN = os.getenv("FORGE_TEST_TIMESCALE_DSN", "")
@@ -23,7 +24,7 @@ DSN = os.getenv("FORGE_TEST_TIMESCALE_DSN", "")
 pytestmark = pytest.mark.skipif(
     not DSN,
     reason=(
-        "needs a TimescaleDB at migration 013: set FORGE_TEST_TIMESCALE_DSN "
+        "needs a TimescaleDB at migration 014: set FORGE_TEST_TIMESCALE_DSN "
         "(.claude/skills/verify-hub-record-store says how to start one on a free port)"
     ),
 )
@@ -68,6 +69,10 @@ async def test_each_record_is_kept_once(store, tag: str) -> None:
     assert (len(within.new), within.already_held) == (1, 1)
     back, _more = await store.history(tag, T0, T0 + timedelta(hours=1), limit=100)
     assert [one.value.raw for one in back] == [0, 1, 2, 3, 4, 9, 20]
+    # each is counted as not reliable when it is newly stored, by its reason, and once (FB-420)
+    counted = store.describe()["not_reliable"]
+    assert (counted["stored"], [one["reason"] for one in counted["by"]]) == (7, ["moved"])
+    assert {one.timestamp.time_quality.doubt for one in back} == {TimeDoubt.MOVED}
 
 
 async def test_what_no_row_can_hold_is_refused_and_costs_only_itself(store, tag: str) -> None:

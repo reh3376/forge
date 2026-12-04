@@ -85,3 +85,40 @@ def test_the_correction_fields_cross_the_wire() -> None:
     )
     assert plain.source_time_as_sent is None and plain.source_offset_seconds is None
     assert plain.time_quality is None
+
+
+def test_why_a_time_is_not_reliable_crosses_the_wire() -> None:
+    """``TimeQuality.doubt`` (proto field 5, FB-420): every reason of the governed list goes
+    and comes back as itself, and a reliable time carries none (the field stays empty)."""
+    from forge_core.clock import TimeDoubt, TimeQuality
+
+    for doubt in TimeDoubt:
+        quality = TimeQuality(synchronized=False, accuracy_class="T1", doubt=doubt)
+        msg = record_timestamp_to_proto(RecordTimestamp(source_time=SOURCE, time_quality=quality))
+        assert msg.time_quality.doubt == doubt.value
+        assert proto_to_record_timestamp(msg).time_quality == quality
+    reliable = TimeQuality(synchronized=True, accuracy_class="T1")
+    msg = record_timestamp_to_proto(RecordTimestamp(source_time=SOURCE, time_quality=reliable))
+    assert msg.time_quality.doubt == ""
+    assert proto_to_record_timestamp(msg).time_quality == reliable
+
+
+def test_a_mark_with_no_reason_or_a_reason_outside_the_list_is_refused_from_the_wire() -> None:
+    """The hub never sees a reason that is not defined (the owner, 2026-12-02): there is no
+    code to fall back to. A message that says not reliable and gives no reason, gives one the
+    list does not hold, or gives one for a time it does not mark, does not become a record."""
+    import pytest
+    from pydantic import ValidationError
+
+    from forge_core.clock import TimeDoubt, TimeQuality
+
+    quality = TimeQuality(synchronized=False, accuracy_class="T1", doubt=TimeDoubt.MOVED)
+    msg = record_timestamp_to_proto(RecordTimestamp(source_time=SOURCE, time_quality=quality))
+    for doubt in ("", "unknown", "MOVED", "too_wide"):
+        msg.time_quality.doubt = doubt
+        with pytest.raises(ValidationError):
+            proto_to_record_timestamp(msg)
+    msg.time_quality.doubt = "moved"
+    msg.time_quality.synchronized = True
+    with pytest.raises(ValidationError, match="only for a time marked not reliable"):
+        proto_to_record_timestamp(msg)

@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from forge_core.clock import TimeQuality
+from forge_core.clock import TimeDoubt, TimeQuality
 from forge_core.models.contextual_record import (
     ContextualRecord,
     QualityCode,
@@ -77,6 +77,7 @@ def full_record(seconds: float = 0, raw: Any = 42, *, tag: str = TAG) -> Context
                 clock_failure=False,
                 leap_seconds_known=True,
                 accuracy_class="T0",
+                doubt=TimeDoubt.MOVED,
             ),
         ),
         value=RecordValue(

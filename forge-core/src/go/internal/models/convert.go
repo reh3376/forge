@@ -93,6 +93,7 @@ func recordTimestampToProto(ts *RecordTimestamp) *forgev1.RecordTimestamp {
 			ClockFailure:     copyBool(ts.TimeQuality.ClockFailure),
 			LeapSecondsKnown: copyBool(ts.TimeQuality.LeapSecondsKnown),
 			AccuracyClass:    ts.TimeQuality.AccuracyClass,
+			Doubt:            ts.TimeQuality.Doubt,
 		}
 	}
 	if ts.SpokeTime != nil {
@@ -147,6 +148,7 @@ func recordTimestampFromProto(pb *forgev1.RecordTimestamp) RecordTimestamp {
 			ClockFailure:     copyBool(q.ClockFailure),
 			LeapSecondsKnown: copyBool(q.LeapSecondsKnown),
 			AccuracyClass:    class,
+			Doubt:            q.GetDoubt(),
 		}
 	}
 	if pb.SpokeTime != nil {

@@ -80,6 +80,10 @@ message TimeQuality {
   optional bool clock_failure = 2;
   optional bool leap_seconds_known = 3;
   string accuracy_class = 4;
+  // Why the time is not reliable for sequence (FB-420): one code of the governed list
+  // forge-core/contract/lists/time-doubts.list.json. Set exactly when `synchronized` is
+  // false, and empty otherwise.
+  string doubt = 5;
 }
 
 // ---------------------------------------------------------------------------

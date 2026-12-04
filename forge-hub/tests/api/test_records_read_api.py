@@ -15,7 +15,11 @@ from tests.record_samples import T0, TAG, full_record
 from forge_hub.api import main
 from forge_hub.api.main import create_app
 from forge_hub.storage.config import StorageConfig
-from forge_hub.storage.record_store import MemoryRecordStore, TimescaleRecordStore
+from forge_hub.storage.record_store import (
+    ALERT_AND_ISSUE,
+    MemoryRecordStore,
+    TimescaleRecordStore,
+)
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -184,6 +188,24 @@ async def test_a_read_from_a_store_that_cannot_be_reached_says_so(
     )
 
 
+async def test_the_hub_says_how_many_values_it_stored_as_not_reliable_and_why(
+    client: AsyncClient, store: MemoryRecordStore
+) -> None:
+    """Until the alert and the issue exist (FB-420, deferred by the owner on 2026-12-02), the
+    hub's status carries the count, by module, clock and reason, and says they are not built."""
+    assert (await client.get("/v1/info")).json()["record_store"]["not_reliable"]["stored"] == 0
+    await store.write_batch([full_record(0, 1), full_record(1, 2)])
+    said = (await client.get("/v1/info")).json()["record_store"]["not_reliable"]
+    assert said["by"] == [
+        {"adapter_id": "forge-ot", "source_clock": "device:PACK01", "reason": "moved", "count": 2}
+    ]
+    assert (said["stored"], said["alert_and_issue"]) == (2, ALERT_AND_ISSUE)
+    assert said["since"] is not None  # a count since a moment: it starts again with the hub
+    health = await client.get("/v1/health")  # and health answers with it, as JSON
+    assert health.status_code == 200
+    assert ALERT_AND_ISSUE in health.text and '"reason":"moved"' in health.text.replace(" ", "")
+
+
 async def test_an_app_built_with_no_store_says_it_has_none() -> None:
     with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
         app = create_app(storage_config=StorageConfig())
@@ -214,6 +236,10 @@ async def test_health_asks_the_store_itself(monkeypatch, store: MemoryRecordStor
     create_app(storage_config=StorageConfig(), record_store=store)
     ready = await checks["record-store"]()
     assert (ready.name, ready.status.value, ready.message) == ("record-store", "ok", "ready")
+    # health carries the count of values stored as not reliable, and that nothing alerts yet
+    await store.write_batch([full_record(0, 1)])
+    counted = (await checks["record-store"]()).details["not_reliable"]
+    assert (counted["stored"], counted["alert_and_issue"]) == (1, ALERT_AND_ISSUE)
     store.unavailable = "the database is down"
     down = await checks["record-store"]()
     assert (down.status.value, down.message) == ("unreachable", "the database is down")

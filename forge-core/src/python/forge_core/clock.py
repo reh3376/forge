@@ -18,10 +18,11 @@ import os
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 if TYPE_CHECKING:
     from forge_core.models.contextual_record import RecordTimestamp
@@ -232,6 +233,36 @@ class ClockReader(Protocol):
 AccuracyClass = Literal["T0", "T1", "T2", "T3", "T4", "T5", "unspecified"]
 
 
+class TimeDoubt(StrEnum):
+    """Why a value's time is not reliable for sequence, as its record says it (FB-420).
+
+    The codes are those of the governed list ``forge-core/contract/lists/time-doubts.list.json``
+    and no others: a test holds this class to the list, and a new reason is a release of the
+    list, approved by the owner. They travel on the wire as ``TimeQuality.doubt``.
+    """
+
+    #: The clock moved between the two readings either side of the value: set, slewed, misread.
+    MOVED = "moved"
+    #: The clock repeated the stamp's time after it was set back.
+    REPEATED = "repeated"
+    #: The readings agree, but the margin is wider than the clock's class.
+    TOO_WIDE = "too-wide"
+    #: The stamp puts the value after it reached Forge: not the clock that was read.
+    AFTER_ARRIVAL = "after-arrival"
+    #: The value's other stamp shows another clock than the one read.
+    OTHER_CLOCK = "other-clock"
+    #: Let go because the clock became unreadable after it.
+    CLOCK_UNREADABLE = "clock-unreadable"
+    #: Stamped before the clock's first reading kept: nothing brackets it (at every start).
+    BEFORE_READINGS = "before-readings"
+    #: Let go because the module's waiting room was full.
+    ROOM_FULL = "room-full"
+    #: Let go because the module stopped before the clock's next reading.
+    MODULE_STOPPED = "module-stopped"
+    #: Asked for by a collect before the clock's next reading.
+    COLLECTED_EARLY = "collected-early"
+
+
 class TimeQuality(BaseModel):
     """IEC 61850 ``TimeQuality`` in Forge's words (one-clock record P-3).
 
@@ -239,13 +270,28 @@ class TimeQuality(BaseModel):
     stamped; ``clock_failure``: the clock could not be read (FB-093's state);
     ``leap_seconds_known``: the clock accounts for leap seconds; ``accuracy_class``:
     the class the connection declared (P-8), ``unspecified`` until FB-090's FACTS
-    section carries it. None means Forge does not know. Proto message ``TimeQuality``.
+    section carries it; ``doubt``: why the time is not reliable for sequence (FB-420).
+    None means Forge does not know. Proto message ``TimeQuality``.
+
+    A reason is given exactly when the time is marked not reliable: a mark with no reason,
+    or a reason beside a reliable or unjudged time, cannot be built.
     """
 
     synchronized: bool | None = None
     clock_failure: bool | None = None
     leap_seconds_known: bool | None = None
     accuracy_class: AccuracyClass = "unspecified"
+    doubt: TimeDoubt | None = None
+
+    @model_validator(mode="after")
+    def _a_reason_exactly_when_not_reliable(self) -> TimeQuality:
+        if self.synchronized is False and self.doubt is None:
+            msg = "a time marked not reliable says why: doubt is missing"
+            raise ValueError(msg)
+        if self.synchronized is not False and self.doubt is not None:
+            msg = f"a reason ({self.doubt.value}) is given only for a time marked not reliable"
+            raise ValueError(msg)
+        return self
 
 
 #: NTP's clock-discipline weight: each new sample moves the estimate an eighth of the way.
@@ -976,34 +1022,6 @@ class TimeGovernanceConflictError(ValueError):
 
 
 @dataclass(frozen=True)
-class ClockEstimate:
-    """What a record builder needs to correct a stamp: a clock's current offset and bound.
-
-    Built from the tracker's statistics of the clock that stamps a connection's values
-    (``ClockOffsetTracker.clock``): the filtered offset (P-2), its uncertainty (half the
-    last round trip) and whether the last sample sat inside tolerance.
-    """
-
-    clock_id: str
-    offset_seconds: float
-    uncertainty_seconds: float | None
-    within_tolerance: bool
-
-    @classmethod
-    def from_stats(cls, stats: ClockOffsetStats) -> ClockEstimate:
-        return cls(
-            clock_id=stats.clock_id or stats.link,
-            offset_seconds=stats.estimate_seconds,
-            uncertainty_seconds=stats.estimate_uncertainty_seconds,
-            within_tolerance=stats.within_tolerance,
-        )
-
-    def correct(self, stamp: datetime) -> datetime:
-        """``stamp`` in master time: the stamping clock's offset subtracted (P-3)."""
-        return stamp - timedelta(seconds=self.offset_seconds)
-
-
-@dataclass(frozen=True)
 class SourceStamp:
     """The resolved source stamp of one value: what goes on ``RecordTimestamp`` (P-3)."""
 
@@ -1054,20 +1072,19 @@ def resolve_source_stamp(
     connection: str | None = None,
     tag_path: str | None = None,
     detail: str | None = None,
-    clock: ClockEstimate | None = None,
     sampling_bound_seconds: float | None = None,
 ) -> SourceStamp:
-    """The source stamp of one value, never invented (FB-088), corrected on entry (FB-094).
+    """The source stamp of one value, never invented (FB-088).
 
     ``stamp`` is what the source sent: None when it sent nothing, or something that
     did not parse (``detail`` says which). With a stamp, that is the source time and
     ``source_clock`` names the declared origin's clock (None while undeclared; a
     connection declared ``forge`` that nevertheless sends stamps keeps them, the
-    declaration-against-wire check is FB-094's). When ``clock`` is the measured
-    estimate of that very clock, the stamp is corrected to master time on entry
-    (one-clock record P-3, P-10): ``source_time = stamp - offset``, the stamp as sent,
-    the offset subtracted, the clock's uncertainty plus ``poll_bound_seconds`` (the
-    sampling bound) and the time quality are recorded; the hub never corrects again.
+    declaration-against-wire check is FB-094's). Nothing is corrected here: a stamp of a
+    controller's clock is corrected and judged by the module that reads that clock
+    (``forge_core.clock_judgement``, FB-389), which says what the time is worth and, when
+    it is not reliable, why (FB-420). The estimate this function once took was left with
+    no caller by FB-389 and is gone (FB-416).
     Without a stamp, only a connection declared ``origin: forge`` may stand in:
     ``read_at``, Forge's own clock when it read the value, becomes the source time,
     ``source_clock`` is ``forge`` and ``poll_bound_seconds`` is recorded as the
@@ -1084,16 +1101,6 @@ def resolve_source_stamp(
         # passed through as it came: RecordTimestamp is the one-clock gate (a naive stamp
         # fails there with the field named)
         clock_name = source_clock_name(origin, connection) if origin != FORGE_CLOCK else None
-        if clock is not None and clock_name is not None and clock.clock_id == clock_name:
-            uncertainty = (clock.uncertainty_seconds or 0.0) + (sampling_bound_seconds or 0.0)
-            return SourceStamp(
-                source_time=clock.correct(stamp),
-                source_clock=clock_name,
-                source_uncertainty_seconds=uncertainty,
-                source_time_as_sent=stamp,
-                source_offset_seconds=clock.offset_seconds,
-                time_quality=TimeQuality(synchronized=clock.within_tolerance, clock_failure=False),
-            )
         return SourceStamp(stamp, clock_name, sampling_bound_seconds, source_time_as_sent=stamp)
     if origin == FORGE_CLOCK:
         return SourceStamp(read_at, FORGE_CLOCK, poll_bound_seconds)

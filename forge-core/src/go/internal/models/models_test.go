@@ -510,8 +510,16 @@ func TestRecordTimestampCorrectionRoundTrip(t *testing.T) {
 		t.Errorf("source_offset_seconds: got %v", back.Timestamp.SourceOffsetSeconds)
 	}
 	q := back.Timestamp.TimeQuality
-	if q == nil || q.Synchronized == nil || !*q.Synchronized || q.ClockFailure != nil || q.AccuracyClass != "T0" {
+	if q == nil || q.Synchronized == nil || !*q.Synchronized || q.ClockFailure != nil || q.AccuracyClass != "T0" || q.Doubt != "" {
 		t.Errorf("time_quality: got %+v", q)
+	}
+
+	// why a time is not reliable crosses with it (FB-420), and a reliable time carries none
+	notSynced := false
+	rec.Timestamp.TimeQuality = &models.TimeQuality{Synchronized: &notSynced, AccuracyClass: "T0", Doubt: "moved"}
+	back = models.ContextualRecordFromProto(models.ContextualRecordToProto(rec))
+	if q = back.Timestamp.TimeQuality; q == nil || q.Synchronized == nil || *q.Synchronized || q.Doubt != "moved" {
+		t.Errorf("time_quality with its reason: got %+v", q)
 	}
 
 	rec.Timestamp.SourceTimeAsSent = nil

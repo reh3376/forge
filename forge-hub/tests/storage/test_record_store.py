@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 import pytest
 from tests.record_samples import T0, TAG, VALUES, full_record, same
 
+from forge_core.clock import TimeDoubt, TimeQuality
 from forge_core.models.contextual_record import (
     ContextualRecord,
     QualityCode,
@@ -26,6 +27,7 @@ from forge_core.models.contextual_record import (
     RecordValue,
 )
 from forge_hub.storage.record_store import (
+    ALERT_AND_ISSUE,
     COLUMNS,
     LATEST,
     NAMES,
@@ -166,6 +168,8 @@ def _another(path: tuple[str, ...], value: Any) -> Any:
         return QualityCode.BAD
     if path[-1] == "accuracy_class":
         return "T1"
+    if path[-1] == "doubt":
+        return TimeDoubt.REPEATED if value != TimeDoubt.REPEATED else TimeDoubt.MOVED
     if isinstance(value, bool):
         return not value
     if isinstance(value, int | float):
@@ -188,7 +192,7 @@ LEAVES = _leaves(FULL.model_dump())
 
 
 def test_the_walk_reaches_every_field_of_the_record() -> None:
-    assert len(LEAVES) == 38  # one more column than fields: a value is a kind and a text
+    assert len(LEAVES) == 39  # one more column than fields: a value is a kind and a text
     assert all(value is not None for value in to_row(FULL)), "a column the full record leaves empty"
     assert len(to_row(FULL)) == len(COLUMNS)
 
@@ -206,6 +210,8 @@ def test_no_field_of_the_record_is_left_out_of_its_row(path: tuple[str, ...]) ->
     for key in path[:-1]:
         at = at[key]
     at[path[-1]] = _another(path, at[path[-1]])
+    if path == ("timestamp", "time_quality", "synchronized"):
+        at["doubt"] = None  # one fact in two fields: a reliable time gives no reason (FB-420)
     changed = ContextualRecord.model_validate(data)
     assert changed != FULL
     assert to_row(changed) != to_row(FULL), f"{'.'.join(path)} is not in the row"
@@ -231,6 +237,56 @@ def test_a_row_without_its_receipt_time_is_not_read_as_a_record() -> None:
         from_row(row)
 
 
+def test_a_row_marked_not_reliable_with_no_reason_is_not_read_as_a_record() -> None:
+    """A reason is never invented either: a row from before migration 014 says not reliable
+    and gives none, and is refused by name (FB-420)."""
+    assert FULL.timestamp.time_quality.synchronized is False
+    row = dict(zip(NAMES, to_row(FULL), strict=True)) | {"time_doubt": None}
+    with pytest.raises(RecordUnreadableError, match=rf"{FULL.record_id}.*no reason.*014"):
+        from_row(row)
+
+
+def reliable(seconds: float) -> ContextualRecord:
+    one = full_record(seconds)
+    quality = TimeQuality(synchronized=True, accuracy_class="T1")
+    return one.model_copy(
+        update={"timestamp": one.timestamp.model_copy(update={"time_quality": quality})}
+    )
+
+
+async def test_the_store_counts_what_it_newly_stores_as_not_reliable_by_reason() -> None:
+    """Until the alert and the issue exist, the hub's status says how many values it stored
+    as not reliable, by module, clock and reason, and says plainly that they are not built
+    (FB-420, the owner's decision of 2026-12-02)."""
+    store = MemoryRecordStore()
+    moved = [full_record(n) for n in range(3)]  # the sample's time is not reliable: moved
+    early = full_record(9)
+    early.timestamp.time_quality = TimeQuality(
+        synchronized=False, accuracy_class="T1", doubt=TimeDoubt.ROOM_FULL
+    )
+    await store.write_batch([*moved, reliable(20), early])
+    await store.write_batch([*moved, reliable(21)])  # sent again: held already, counted once
+    assert store.describe()["not_reliable"]["stored"] == 4
+    twice = full_record(30)
+    await store.write_batch([twice, twice])  # twice in one batch: stored once, counted once
+    assert store.describe()["not_reliable"]["stored"] == 5
+    store = MemoryRecordStore()
+    await store.write_batch([*moved, reliable(20), early])
+    counted = store.describe()["not_reliable"]
+    assert counted["stored"] == 4
+    assert counted["by"] == [
+        {"adapter_id": "forge-ot", "source_clock": "device:PACK01", "reason": "moved", "count": 3},
+        {
+            "adapter_id": "forge-ot",
+            "source_clock": "device:PACK01",
+            "reason": "room-full",
+            "count": 1,
+        },
+    ]
+    assert counted["since"] and counted["alert_and_issue"] == ALERT_AND_ISSUE
+    assert "not built" in ALERT_AND_ISSUE and "FB-420" in ALERT_AND_ISSUE
+
+
 # -- the memory store's promises -------------------------------------------------------------
 
 
@@ -242,7 +298,10 @@ async def test_each_record_is_kept_once() -> None:
     assert (len(first.new), first.already_held) == (5, 0)
     assert (len(again.new), again.already_held) == (1, 5)
     assert len(store.records) == 6
-    assert store.describe() | {"since": None, "last_stored_at": None} == {
+    said = store.describe()
+    counted = said.pop("not_reliable")  # the sample's time is not reliable: each new one counts
+    assert (counted["stored"], [one["count"] for one in counted["by"]]) == (6, [6])
+    assert said | {"since": None, "last_stored_at": None} == {
         "name": "memory",
         "state": "ready",
         "cause": None,
@@ -432,8 +491,13 @@ class Database:
             self.deadlocks -= 1
             raise DeadlockError("deadlock detected")
         self.order += [row[1] for row in rows]
-        new = [row for row in rows if (row[1], row[0]) not in self.rows]
-        self.rows.update({(row[1], row[0]): row for row in new})
+        # as the real database answers: a row that is in the statement twice is stored once
+        # (proved on a real TimescaleDB, where the double first disagreed, FB-420)
+        new = []
+        for row in rows:
+            if (row[1], row[0]) not in self.rows:
+                self.rows[row[1], row[0]] = row
+                new.append(row)
         return [{"record_id": row[1]} for row in new]
 
 
@@ -447,6 +511,29 @@ def a_store(database: Database, clock: list[float] | None = None) -> TimescaleRe
         secrets=("s3cret/part",),
         clock=(lambda: clock[0]) if clock is not None else (lambda: 0.0),
     )
+
+
+async def test_the_store_toward_a_database_counts_what_it_newly_stores_as_not_reliable() -> None:
+    """The same count as the memory store's, from the rows the database took (FB-420)."""
+    store = a_store(Database())
+    await store.open()
+    doubted = [full_record(n) for n in range(4)]  # the sample's time is not reliable: moved
+    await store.write_batch([*doubted, reliable(10), reliable(11)])
+    await store.write_batch([*doubted[:2], reliable(12)])  # two come again: held, not counted
+    assert store.describe()["not_reliable"]["stored"] == 4
+    twice = full_record(30)
+    await store.write_batch([twice, twice])  # twice in one batch: stored once, counted once
+    assert (await store.write_batch([twice])).already_held == 1
+    assert store.describe()["not_reliable"]["stored"] == 5
+    store = a_store(Database())
+    await store.write_batch([*doubted, reliable(10), reliable(11)])
+    await store.write_batch([reliable(12)])
+    counted = store.describe()["not_reliable"]
+    assert counted["by"] == [
+        {"adapter_id": "forge-ot", "source_clock": "device:PACK01", "reason": "moved", "count": 4}
+    ]
+    assert (counted["stored"], store.describe()["stored"]) == (4, 7)
+    assert counted["alert_and_issue"] == ALERT_AND_ISSUE
 
 
 async def test_a_database_that_is_down_at_the_start_is_not_replaced_by_memory() -> None:
@@ -470,7 +557,7 @@ async def test_a_table_that_is_behind_is_not_written_to(missing: str) -> None:
     database = Database()
     setattr(database, missing, False)
     store = a_store(database)
-    with pytest.raises(StoreUnavailableError, match=r"not at migration 013.*run the migrations"):
+    with pytest.raises(StoreUnavailableError, match=r"not at migration 014.*run the migrations"):
         await store.write_batch([full_record()])
     assert database.rows == {}
 
@@ -526,10 +613,13 @@ async def test_a_store_that_fails_part_of_the_way_says_what_it_kept() -> None:
         await store.write_batch(batch)
     assert failed.value.stored == (batch[0].record_id,)
     assert store.describe()["stored"] == 1
+    assert store.describe()["not_reliable"]["stored"] == 1  # the one stored, and no other
     database.down = None
     database.statements = 99  # the fault does not come again
     again = await store.write_batch(batch)
     assert (len(again.new), again.already_held, len(again.refused)) == (1, 1, 1)
+    # counted when it was newly stored, once: not again as held, and never the refused one
+    assert store.describe()["not_reliable"]["stored"] == 2
 
 
 async def test_a_secret_is_never_part_of_a_cause() -> None:

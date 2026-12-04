@@ -54,12 +54,15 @@ type RecordTimestamp struct {
 }
 
 // TimeQuality is IEC 61850 TimeQuality in Forge's words (one-clock record P-3). A nil
-// flag means Forge does not know; AccuracyClass is "T0".."T5" or "unspecified".
+// flag means Forge does not know; AccuracyClass is "T0".."T5" or "unspecified". Doubt is
+// why the time is not reliable for sequence (FB-420): a code of the governed list
+// forge-core/contract/lists/time-doubts.list.json, set exactly when Synchronized is false.
 type TimeQuality struct {
 	Synchronized     *bool  `json:"synchronized,omitempty"`
 	ClockFailure     *bool  `json:"clock_failure,omitempty"`
 	LeapSecondsKnown *bool  `json:"leap_seconds_known,omitempty"`
 	AccuracyClass    string `json:"accuracy_class"`
+	Doubt            string `json:"doubt,omitempty"`
 }
 
 // RecordValue holds the actual value with its engineering context.
