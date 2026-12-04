@@ -92,10 +92,18 @@ def hosted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     ``link`` starts the hub's link server on a free port, so the hosted module registers with
     it and sends its records over it, as in the stack. The hub's store is on the client, as
-    ``record_store``, for a test to read what was stored.
+    ``record_store``, for a test to read what was stored. ``store`` is a store that is there
+    already: a hub that starts again over the records it holds, as the stack's hub starts
+    again over its database.
     """
 
-    def start(endpoint: str, *, site: Path = SITE, link: bool = False) -> TestClient:
+    def start(
+        endpoint: str,
+        *,
+        site: Path = SITE,
+        link: bool = False,
+        store: MemoryRecordStore | None = None,
+    ) -> TestClient:
         config = json.loads((site / "ot" / "ot-control.json").read_text(encoding="utf-8"))
         (connection,) = config["connections"]
         # What differs from the stack: where the controller is, and how often the link to it
@@ -109,7 +117,7 @@ def hosted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("FORGE_GRPC_ENABLED", "true" if link else "false")
         monkeypatch.setenv("FORGE_GRPC_PORT", str(free_port()))
         # a store with the database's promises, as the stack's hub has its database
-        store = MemoryRecordStore()
+        store = store if store is not None else MemoryRecordStore()
         client = TestClient(create_app(record_store=store))
         client.record_store = store
         return client

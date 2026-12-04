@@ -9,6 +9,7 @@ must catch, one fault at a time, on answers made from the schedule itself.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,6 +17,7 @@ import line_check
 import machine_schedule
 import pytest
 
+from forge_hub.storage.record_store import MemoryRecordStore
 from tests.sample_site.conftest import SITE, Running, over
 
 EXECUTE = 20  # seconds into the machine's day: it makes parts for three more minutes
@@ -257,6 +259,38 @@ def test_stage_3_catches_a_store_that_is_not_the_one_named(
         _stage_3(_good(), store, store=wanted)
 
 
+def test_stage_3_catches_a_value_read_again_and_stored_again() -> None:
+    """Every start of forge-ot reports each signal as it stands. A hub that stores that
+    standing value again has one thing the controller said in two records (FB-419). Before,
+    the check caught it only when the two judged times were equal to the microsecond."""
+    held = _good()
+    for records in held.values():
+        for record in records:  # as a real record has it: the controller's own stamp
+            record["timestamp"] |= {
+                "source_clock": "device:PACK01",
+                "source_time_as_sent": record["timestamp"]["source_time"],
+            }
+    assert "stage 3 holds" in _stage_3(held)
+    state = held["state"]
+    newest = state[-1]
+    again = {
+        "record_id": "read-again",
+        "timestamp": newest["timestamp"]
+        | {
+            "source_time": (
+                line_check._moment(newest["timestamp"]["source_time"]) - timedelta(microseconds=300)
+            ).isoformat()
+        },
+        "value": dict(newest["value"]),
+    }
+    state.insert(-1, again)  # judged a third of a millisecond earlier, by another start
+    with pytest.raises(
+        line_check.LineBroken,
+        match="state: its newest record is in the store 2 times: a value read again",
+    ):
+        _stage_3(held)
+
+
 def test_stage_3_catches_a_record_lost_in_a_restart() -> None:
     held = _good()
     kept = line_check.remembered(_hub(held))
@@ -359,3 +393,63 @@ def test_the_wait_for_parts_is_read_from_the_schedule() -> None:
     with pytest.raises(line_check.LineBroken, match="no 100000 s of making parts"):
         line_check.until_making(100_000, limit=5)
     assert datetime.now(UTC).tzinfo is UTC
+
+
+# -- a planned stop and start of the hub, on the real wire (FB-419) ----------------------------
+
+
+def _said_more_than_once(store: MemoryRecordStore) -> list[str]:
+    """The signals with one thing the controller said in more than one record."""
+    said = Counter(
+        (
+            record.source.tag_path,
+            record.timestamp.source_time_as_sent,
+            repr(record.value.raw),
+            record.value.quality,
+        )
+        for record in store.records
+    )
+    return sorted({key[0].rsplit(".", 1)[-1] for key, count in said.items() if count > 1})
+
+
+def test_a_hub_that_starts_again_stores_no_standing_value_again(hosted, site_at) -> None:
+    """The hub is stopped and started over the records it holds, twice, while the machine
+    runs. Each start reads every signal once, as it stands: what the store already holds as
+    a signal's last word is held already, what the machine did meanwhile is stored, and the
+    line's check holds after each start."""
+    site = site_at(EXECUTE)
+    store = MemoryRecordStore()
+    with Running(site=site) as machine:
+        for start in (1, 2, 3):
+            with hosted(machine.endpoint, site=site, link=True, store=store) as hub:
+                said = line_check.stage_3(over(hub), site=site, wait=30, store="memory")
+                assert said.startswith("stage 3 holds"), said
+                account = over(hub)("/v1/info", {})["record_store"]
+            assert _said_more_than_once(store) == [], f"after start {start}"
+    # The state and the mode stand still while the machine makes parts: each was read again
+    # at the second and at the third start, answered as held already, and never written.
+    assert account["read_again"] >= 4, account
+    assert account["stored"] == len(store.records)
+
+
+class StoresAgain(MemoryRecordStore):
+    """The store as it was before FB-419: a value read again at a start is a new record."""
+
+    async def take(self, records: Any, firsts: Any) -> Any:
+        return await self.write_batch(records)
+
+
+def test_the_lines_check_catches_a_hub_that_stores_a_standing_value_again(hosted, site_at) -> None:
+    """The cheap signal that would have shown the fault at once: on the real wire, a hub
+    without the rule is caught by stage 3 at its second start."""
+    site = site_at(EXECUTE)
+    store = StoresAgain()
+    with Running(site=site) as machine:
+        with hosted(machine.endpoint, site=site, link=True, store=store) as hub:
+            line_check.stage_3(over(hub), site=site, wait=30, store="memory")
+        with (
+            hosted(machine.endpoint, site=site, link=True, store=store) as hub,
+            pytest.raises(line_check.LineBroken, match="its newest record is in the store 2 times"),
+        ):
+            line_check.stage_3(over(hub), site=site, wait=8, store="memory")
+    assert _said_more_than_once(store) != []

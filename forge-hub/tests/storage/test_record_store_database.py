@@ -17,7 +17,8 @@ import pytest
 from tests.record_samples import T0, VALUES, full_record, same
 
 from forge_core.clock import TimeDoubt
-from forge_hub.storage.record_store import TimescaleRecordStore
+from forge_core.models.contextual_record import ContextualRecord, QualityCode
+from forge_hub.storage.record_store import READ_AGAIN_WINDOW, FirstRecords, TimescaleRecordStore
 
 DSN = os.getenv("FORGE_TEST_TIMESCALE_DSN", "")
 
@@ -147,3 +148,86 @@ async def test_a_history_is_in_the_order_of_the_times_read(store, tag: str) -> N
     assert (await store.latest(tag)).value.raw == 9
     assert await store.latest(f"{tag}/none") is None
     assert await store.history(f"{tag}/none", T0, T0 + timedelta(hours=1), limit=5) == ([], False)
+
+
+# -- a value read again at a start (FB-419), on the real database --------------------------
+
+
+_ARRIVED = [0]
+
+
+def stated(tag: str, raw: object, stamp: float = 10, **change: object) -> ContextualRecord:
+    """A record as a session sends one: what the controller said, a time judged by that
+    session, and its place in the order of arrival."""
+    _ARRIVED[0] += 1
+    one = full_record(stamp, raw, tag=tag)
+    time = one.timestamp
+    time.source_time = T0 + timedelta(seconds=stamp, milliseconds=float(change.get("judged_ms", 0)))
+    time.ingestion_time = datetime.now(UTC) + timedelta(seconds=_ARRIVED[0])  # the hub's receipt
+    time.spoke_time = time.ingestion_time - timedelta(milliseconds=5)
+    if "quality" in change:
+        one.value.quality = change["quality"]  # type: ignore[assignment]
+    return one
+
+
+def answer(stored: object) -> tuple[int, int]:
+    return len(stored.new), stored.already_held  # type: ignore[attr-defined]
+
+
+async def test_a_value_read_again_at_a_start_is_held_already(store, tag: str) -> None:
+    """Each ``FirstRecords`` is a start. The statement that asks what each tag said last is
+    the one thing the double cannot prove."""
+    said = stated(tag, "Running")
+    assert answer(await store.take([said], FirstRecords())) == (1, 0)
+    assert answer(await store.take([stated(tag, "Running", judged_ms=0.3)], FirstRecords())) == (
+        0,
+        1,
+    )
+    # what the machine did meanwhile is stored: another value, and the same value gone bad
+    assert answer(await store.take([stated(tag, "Stopped", 500)], FirstRecords())) == (1, 0)
+    bad = stated(tag, "Stopped", 500, quality=QualityCode.BAD, judged_ms=-0.2)
+    assert answer(await store.take([bad], FirstRecords())) == (1, 0)
+    # the last word is the record that arrived last, though it was judged earlier: the
+    # return to GOOD under the same stamp is stored, and read again it is held
+    assert answer(
+        await store.take([stated(tag, "Stopped", 500, judged_ms=0.1)], FirstRecords())
+    ) == (1, 0)
+    assert answer(
+        await store.take([stated(tag, "Stopped", 500, judged_ms=0.4)], FirstRecords())
+    ) == (0, 1)
+    back, _more = await store.history(tag, T0, T0 + timedelta(hours=1), limit=100)
+    assert len(back) == 4
+    assert store.describe()["read_again"] == 2
+
+
+async def test_the_same_record_sent_again_and_a_whole_start_at_once(store, tag: str) -> None:
+    """A start's first batch carries every tag's standing value: one read asks about all of
+    them, each within its own two hours, however far apart their last changes lie."""
+    tags = [f"{tag}/{n}" for n in range(40)]
+    first = [stated(one, n, -n * 86400) for n, one in enumerate(tags)]  # last changed n days ago
+    assert answer(await store.take(first, FirstRecords())) == (40, 0)
+    session = FirstRecords()
+    again = [stated(one, n, -n * 86400, judged_ms=0.3) for n, one in enumerate(tags)]
+    again[7] = stated(tags[7], "changed", 20)  # one of them changed while the hub was stopped
+    assert answer(await store.take(again, session)) == (1, 39)
+    assert answer(await store.take(again, session)) == (0, 40)  # the batch comes again whole
+    assert len(session.held) == 39
+
+
+async def test_every_kind_of_value_read_again_is_held_and_a_far_copy_is_stored(
+    store, tag: str
+) -> None:
+    for n, raw in enumerate([*VALUES, math.nan]):
+        one = f"{tag}/{n}"
+        assert answer(await store.take([stated(one, raw)], FirstRecords())) == (1, 0), raw
+        assert answer(await store.take([stated(one, raw, judged_ms=0.3)], FirstRecords())) == (
+            0,
+            1,
+        ), raw
+    said = stated(tag, 1)
+    await store.take([said], FirstRecords())
+    hours = READ_AGAIN_WINDOW.total_seconds() / 3600
+    near = stated(tag, 1, judged_ms=(hours * 3600 - 1) * 1000)
+    far = stated(tag, 1, judged_ms=(hours * 3600 + 1) * 1000)
+    assert answer(await store.take([near], FirstRecords())) == (0, 1)
+    assert answer(await store.take([far], FirstRecords())) == (1, 0)

@@ -21,6 +21,7 @@ Replaces ``InMemoryServicer`` in the hub API. Differences:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 from dataclasses import dataclass, field
@@ -46,7 +47,7 @@ from forge_core.models.adapter import (
 from forge_hub.ingest.facts_check import FactsCheckResult, check_manifest_against_facts
 from forge_hub.ingest.pipeline import IngestOutcome, IngestPipeline, IngestStats
 from forge_hub.link.hub_server import SESSION_REPLACED, AdapterServiceServicer, AdapterSession
-from forge_hub.storage.record_store import StoreUnavailableError
+from forge_hub.storage.record_store import FirstRecords, StoreUnavailableError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -81,6 +82,13 @@ class SessionIngestState:
     registered_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_error: str | None = None
     callback_url: str | None = None
+    #: What this session has sent first for each tag: a module that starts reports every
+    #: tag once as it stands, and a value it reads again is not stored again (FB-419).
+    firsts: FirstRecords = field(default_factory=FirstRecords)
+    #: A session's batches are taken one at a time, in the order they arrived. A module that
+    #: stops flushes what is buffered while a batch may still be being written, and what a
+    #: tag said first in a session rests on that order.
+    one_at_a_time: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def reset_stream(self) -> None:
         self.stream = IngestOutcome()
@@ -484,10 +492,21 @@ class HubIngestServicer(AdapterServiceServicer):
         state = self._state.get(session_id)
         if session is None or state is None or not state.buffer:
             return None
+        async with state.one_at_a_time:
+            return await self._flush_one(session, session_id, state)
+
+    async def _flush_one(
+        self, session: AdapterSession, session_id: str, state: SessionIngestState
+    ) -> IngestOutcome | None:
+        if not state.buffer:  # written by the flush this one waited for
+            return None
         batch, state.buffer = state.buffer, []
         try:
             outcome = await self.pipeline.ingest(
-                batch, adapter_id=session.adapter_id, manifest=session.manifest
+                batch,
+                adapter_id=session.adapter_id,
+                manifest=session.manifest,
+                firsts=state.firsts,
             )
         except StoreUnavailableError as exc:
             # Not taken: the module still holds these records and sends the stream again,

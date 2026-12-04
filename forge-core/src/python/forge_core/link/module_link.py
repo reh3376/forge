@@ -17,7 +17,8 @@ session is given up only when the hub says it no longer knows it.
 
 What this is not yet: the transport contract's own build (D-15, FB-164, FB-386). The outbox
 is in memory, so what waits is lost with the process. A batch that failed is sent again, so
-a record can arrive twice, and the hub does not yet keep each record once. What waited goes
+a record can arrive twice; the hub's store keeps it once, by its id and its time (FB-374), and
+a value this module reads again at a start is held already too (FB-419). What waited goes
 up before what is new; the contract's order for live data (live first, the backlog beside
 it, replayed records marked) is not built.
 """

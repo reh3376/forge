@@ -35,9 +35,10 @@ import logging
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 from urllib.parse import quote
 
@@ -116,6 +117,31 @@ class Stored:
     refused: tuple[Refused, ...] = ()
 
 
+#: How far the time of a value read again may lie from the time of the record it repeats.
+#: Two sessions judge one stamp by their own readings of the controller's clock, so the two
+#: times differ by the noise of those readings, or by however far the clock was set while
+#: Forge was not reading it. Two hours covers a clock set by an hour.
+READ_AGAIN_WINDOW = timedelta(hours=2)
+
+
+@dataclass
+class FirstRecords:
+    """What one session of a module has sent first for each tag (FB-419).
+
+    A module that starts reports every tag once, as it stands, whether or not it changed:
+    the one place a value is read again. So the first record of a tag in a session is
+    compared with the last record the table holds for that tag, and is held already when
+    the two say the same (``docs/decisions/one-observation-stored-once.md``). The first
+    record is known by its id: a batch that is sent again brings the same record, and the
+    answer it was given stands for the session.
+    """
+
+    #: For each tag, the id of the first record of that tag in the session.
+    of_tag: dict[str, UUID] = field(default_factory=dict)
+    #: The first records answered as held already. Sent again, they are held again.
+    held: set[UUID] = field(default_factory=set)
+
+
 class RecordStore(Protocol):
     """Where the hub keeps records and reads them from."""
 
@@ -126,6 +152,8 @@ class RecordStore(Protocol):
     async def close(self) -> None: ...
 
     async def write_batch(self, records: Sequence[ContextualRecord]) -> Stored: ...
+
+    async def take(self, records: Sequence[ContextualRecord], firsts: FirstRecords) -> Stored: ...
 
     async def history(
         self,
@@ -311,7 +339,10 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("time_doubt", "text"),
 )
 NAMES: tuple[str, ...] = tuple(name for name, _ in COLUMNS)
-_RECORD_ID = NAMES.index("record_id")
+_TIME, _RECORD_ID, _TAG = NAMES.index("time"), NAMES.index("record_id"), NAMES.index("tag_path")
+_KIND, _VALUE, _QUALITY = NAMES.index("raw_kind"), NAMES.index("raw_value"), NAMES.index("quality")
+_RECEIVED, _SENT = NAMES.index("ingestion_time"), NAMES.index("spoke_time")
+_AS_SENT = NAMES.index("source_time_as_sent")
 _ADAPTER, _CLOCK = NAMES.index("adapter_id"), NAMES.index("source_clock")
 _SYNCHRONIZED, _DOUBT = NAMES.index("time_synchronized"), NAMES.index("time_doubt")
 
@@ -520,6 +551,119 @@ def _encoded(
 
 
 # ---------------------------------------------------------------------------
+# A value read again (FB-419)
+# ---------------------------------------------------------------------------
+
+
+def _says(
+    clock: str | None, as_sent: datetime | None, time: datetime, kind: Any, value: Any, quality: Any
+) -> tuple[Any, ...]:
+    """What a record says: the source clock, the stamp (as the source sent it; Forge's own
+    read time when it sent none), the value's kind and text, and the quality."""
+    return (clock, as_sent if as_sent is not None else time, str(kind), value, str(quality))
+
+
+def _said(row: Sequence[Any]) -> tuple[Any, ...]:
+    """What a record says, as its row holds it."""
+    return _says(row[_CLOCK], row[_AS_SENT], row[_TIME], row[_KIND], row[_VALUE], row[_QUALITY])
+
+
+def _to_look_at(
+    records: Sequence[ContextualRecord], firsts: FirstRecords
+) -> tuple[list[tuple[Any, ...]], set[UUID]]:
+    """Of ``records``, in the order they arrived: the rows of those that are the first of
+    their tag in the session and have no answer yet, and the ids already answered as held.
+
+    Only a record that has a row is looked at. One that has none goes on to the write, which
+    refuses it by name."""
+    look: list[tuple[Any, ...]] = []
+    asked: set[UUID] = set()
+    held: set[UUID] = set()
+    for record in records:
+        record_id, tag = record.record_id, record.source.tag_path
+        if record_id in firsts.held:
+            held.add(record_id)
+        elif (
+            tag is not None
+            and record_id not in asked
+            and firsts.of_tag.setdefault(tag, record_id) == record_id
+        ):
+            asked.add(record_id)
+            try:
+                look.append(to_row(record))
+            except ValueError:
+                continue
+    return look, held
+
+
+@dataclass(frozen=True)
+class _Held:
+    """One of a tag's newest records, as far as the look needs it."""
+
+    arrived: tuple[Any, Any]  # the hub's receipt time, then the module's send time
+    says: tuple[Any, ...]
+    record_id: UUID
+
+
+def _last_word(newest: Sequence[_Held]) -> _Held | None:
+    """A tag's last record, from its newest records by arrival, newest first. None when
+    that cannot be told: there is no record, or the two newest arrived at one moment and say
+    different things. Then nothing is concluded, and the record is stored."""
+    if not newest:
+        return None
+    if (
+        len(newest) > 1
+        and newest[0].arrived == newest[1].arrived
+        and newest[0].says != newest[1].says
+    ):
+        return None
+    return newest[0]
+
+
+async def _take(store: Any, records: Sequence[ContextualRecord], firsts: FirstRecords) -> Stored:
+    """What both stores do with the records of one session of a module (FB-419).
+
+    The first record of a tag in the session is held already when it says what the store
+    holds as that tag's last word, and so is such a record sent again. Everything else goes
+    to ``write_batch``, the one way a store writes."""
+    look, held = _to_look_at(records, firsts)
+    for row, last in zip(look, await store._last_said(look), strict=True):
+        # A record that is itself the tag's last word was stored and has come again: that
+        # is the write's to answer, by its id and time, as it always was.
+        if last is not None and last.says == _said(row) and last.record_id != row[_RECORD_ID]:
+            firsts.held.add(row[_RECORD_ID])
+            held.add(row[_RECORD_ID])
+    kept = [record for record in records if record.record_id not in held]
+    again = len(records) - len(kept)
+    stored = await store.write_batch(kept)
+    store._account.held_again(again)
+    return Stored(stored.new, stored.already_held + again, stored.refused)
+
+
+def _last_said_statement(count: int) -> str:
+    """One read for ``count`` tags: for each, its two newest records by arrival among those
+    within the window of the incoming record's time. Each tag's look is bounded by its own
+    two times, so the database leaves out every chunk outside them: one range for a whole
+    batch reads every chunk when one standing value is old (measured, FB-419)."""
+    return " UNION ALL ".join(
+        f"(SELECT {i} AS i, record_id, source_clock, source_time_as_sent, time, raw_kind, "
+        f"raw_value, quality, ingestion_time, spoke_time FROM {TABLE} "
+        f"WHERE tag_path = ${3 * i + 1}::text AND time >= ${3 * i + 2}::timestamptz "
+        f"AND time <= ${3 * i + 3}::timestamptz "
+        "ORDER BY ingestion_time DESC NULLS LAST, spoke_time DESC NULLS LAST LIMIT 2)"
+        for i in range(count)
+    )
+
+
+#: The most tags one read asks about: three values each, far inside the driver's limit.
+_LOOK_AT_ONCE = 1000
+
+
+async def _fetch(statement: str, values: Sequence[Any], conn: Any) -> list[Any]:
+    return await conn.fetch(statement, *values)
+
+
+# ---------------------------------------------------------------------------
 # What a store says about itself
 # ---------------------------------------------------------------------------
 
@@ -551,6 +695,9 @@ class _Account:
         #: curated copy of a marked record is a record too and is counted (FB-445).
         self.not_reliable: Counter[tuple[str, str | None, str]] = Counter()
         self.counting_since = now()
+        #: Of the records held already, those that were a value read again at a module's
+        #: start and never written (FB-419). The rest were held by their id and time.
+        self.read_again = 0
 
     def reached(self) -> None:
         if self.state is not StoreState.READY:
@@ -581,6 +728,11 @@ class _Account:
                     new[row[_RECORD_ID]] -= 1
                     self.not_reliable[row[_ADAPTER], row[_CLOCK], row[_DOUBT]] += 1
 
+    def held_again(self, count: int) -> None:
+        """``count`` records were values read again: held already, and never written."""
+        self.already_held += count
+        self.read_again += count
+
     def describe(self) -> dict[str, Any]:
         def text(at: datetime | None) -> str | None:
             return at.isoformat() if at is not None else None
@@ -592,6 +744,7 @@ class _Account:
             "since": text(self.since),
             "stored": self.stored,
             "already_held": self.already_held,
+            "read_again": self.read_again,
             "refused": self.refused,
             "failures": self.failures,
             "last_failure": self.last_failure,
@@ -865,6 +1018,44 @@ class TimescaleRecordStore:
             logger.error("Record %s refused by the record store: %s", one.record_id, one.cause)
         return stored
 
+    async def take(self, records: Sequence[ContextualRecord], firsts: FirstRecords) -> Stored:
+        """Store the records of one session of a module, in the order they arrived: a value
+        the module reads again at a start is held already (:class:`FirstRecords`, FB-419)."""
+        return await _take(self, records, firsts)
+
+    async def _last_said(self, rows: Sequence[tuple[Any, ...]]) -> list[_Held | None]:
+        """For each row, what the table holds as its tag's last word, or None."""
+        answers: list[_Held | None] = []
+        for start in range(0, len(rows), _LOOK_AT_ONCE):
+            part = rows[start : start + _LOOK_AT_ONCE]
+            asked: list[Any] = []
+            for row in part:
+                asked += [row[_TAG], row[_TIME] - READ_AGAIN_WINDOW, row[_TIME] + READ_AGAIN_WINDOW]
+            statement = _last_said_statement(len(part))
+            try:
+                found = await self._read(partial(_fetch, statement, asked))
+            except ReadRefusedError as exc:
+                # Only a row the table can hold is asked about, so the database refusing the
+                # question is a fault of this store. The batch is not taken, and says why.
+                cause = f"what each tag said last could not be read: {exc}"
+                self._account.failed(cause)
+                raise StoreUnavailableError(cause) from exc
+            newest: dict[int, list[_Held]] = {}
+            for one in found:
+                says = _says(
+                    one["source_clock"],
+                    one["source_time_as_sent"],
+                    one["time"],
+                    one["raw_kind"],
+                    one["raw_value"],
+                    one["quality"],
+                )
+                newest.setdefault(one["i"], []).append(
+                    _Held((one["ingestion_time"], one["spoke_time"]), says, one["record_id"])
+                )
+            answers += [_last_word(newest.get(i, ())) for i in range(len(part))]
+        return answers
+
     async def _insert_all(self, rows: Sequence[tuple[Any, ...]]) -> list[UUID]:
         """One statement for ``rows``, once more when the database gave it up for another."""
         try:
@@ -985,6 +1176,43 @@ class MemoryRecordStore:
         stored = Stored(tuple(new), len(rows) - len(new), tuple(refused))
         self._account.took(stored, rows)
         return stored
+
+    async def take(self, records: Sequence[ContextualRecord], firsts: FirstRecords) -> Stored:
+        """As the database store takes them (FB-419)."""
+        self._reach()
+        return await _take(self, records, firsts)
+
+    async def _last_said(self, rows: Sequence[tuple[Any, ...]]) -> list[_Held | None]:
+        """For each row, what the store holds as its tag's last word: of the tag's rows
+        within the window of the row's time, the one that arrived last, as the database
+        orders them (the hub's receipt, then the module's send time, a missing one last)."""
+        answers: list[_Held | None] = []
+        for row in rows:
+            at = _in_utc(row[_TIME])
+            near = sorted(
+                (
+                    held
+                    for held in self._rows.values()
+                    if held[_TAG] == row[_TAG]
+                    and abs(_in_utc(held[_TIME]) - at) <= READ_AGAIN_WINDOW
+                ),
+                key=lambda held: (
+                    held[_RECEIVED] is not None,
+                    held[_RECEIVED] or EARLIEST,
+                    held[_SENT] is not None,
+                    held[_SENT] or EARLIEST,
+                ),
+                reverse=True,
+            )
+            answers.append(
+                _last_word(
+                    [
+                        _Held((held[_RECEIVED], held[_SENT]), _said(held), held[_RECORD_ID])
+                        for held in near[:2]
+                    ]
+                )
+            )
+        return answers
 
     def _of(self, tag_path: str) -> list[tuple[Any, ...]]:
         index = NAMES.index("tag_path")

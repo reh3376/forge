@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -43,6 +44,18 @@ logger = logging.getLogger(__name__)
 
 # Regex to extract {tag_path} references from expression strings
 _TAG_REF_RE = re.compile(r"\{([^}]+)\}")
+
+
+def _the_same_value(new: Any, held: Any) -> bool:
+    """Whether a value that arrives is the value already held.
+
+    A value that is not a number is never equal to itself, so one that stood (a failed
+    sensor) counted as a change each time the server delivered it again, and became a new
+    record at every reconnect (FB-419). It is the same value when it is not a number again.
+    """
+    if isinstance(new, float) and isinstance(held, float) and math.isnan(new) and math.isnan(held):
+        return True
+    return bool(new == held)
 
 
 class TagRegistry:
@@ -179,7 +192,7 @@ class TagRegistry:
             return False
 
         now = timestamp or datetime.now(UTC)
-        changed = (value != tv.value) or (quality != tv.quality)
+        changed = not _the_same_value(value, tv.value) or (quality != tv.quality)
 
         tv.previous_value = tv.value
         tv.previous_quality = tv.quality

@@ -1,6 +1,6 @@
 # The primary objective, and the order of work it sets — design record
 
-**Status:** approved by reh3376 on 2026-12-03. The owner settled the objective and answered the eight decisions of §9 one at a time on 2026-12-02, said "go" to the first item (§4, item 0) on 2026-12-03, and signed the record: "signed, go"; the status line was set on that word. What is tagged **[PROPOSED]** is approved with it. The decisions listed in §9 as later, and O-9's timing (§4), stay the owner's, each at its own gate.
+**Status:** approved by reh3376 on 2026-12-03. The owner settled the objective and answered the eight decisions of §9 one at a time on 2026-12-02, said "go" to the first item (§4, item 0) on 2026-12-03, and signed the record: "signed, go"; the status line was set on that word. What is tagged **[PROPOSED]** is approved with it. The decisions listed in §9 as later, and O-9's timing (§4), stay the owner's, each at its own gate. **2026-12-04:** O-9's timing is answered by the owner, "With the alarm pipeline", as §4 proposed; it is recorded in `docs/decisions/ordering-events-across-clocks.md` §11.
 **Participants:** reh3376 (owner, decides and signs), Claude (researches, proposes)
 
 Every statement is tagged **[OWNER]** (the owner's words or decision), **[FACT]** (what the code or a signed record shows, read on 2026-12-02 at `4185bf97`, a local commit that is not pushed), **[PROPOSED]** (Claude's proposal, for the owner to read before signing) or **[OPEN]** (a question still the owner's).

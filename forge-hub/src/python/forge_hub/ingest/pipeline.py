@@ -33,7 +33,7 @@ from forge_core.models.contextual_record import (
     RecordTimestamp,
     RecordValue,
 )
-from forge_hub.storage.record_store import Stored, StoreUnavailableError
+from forge_hub.storage.record_store import FirstRecords, Stored, StoreUnavailableError
 from forge_hub.storage.registry import SchemaRegistry, StorageEngine
 from forge_hub.storage.router import DataRouter
 
@@ -308,7 +308,15 @@ class IngestPipeline:
         *,
         adapter_id: str | None = None,
         manifest: AdapterManifest | None = None,
+        firsts: FirstRecords | None = None,
     ) -> IngestOutcome:
+        """Take records from a module: stamp receipt, validate, store, curate.
+
+        ``firsts`` is the caller's account of what the module's session has sent first for
+        each tag. With it, a value the module reads again at a start is held already and
+        not stored a second time (FB-419, :class:`FirstRecords`). A caller with no session
+        (the REST ingest, a pull) passes none, and nothing is compared.
+        """
         outcome = IngestOutcome()
         accepted: list[ContextualRecord] = []
         received_at = self._clock()  # one stamp per batch: when the hub took delivery
@@ -328,7 +336,7 @@ class IngestPipeline:
 
         if accepted:
             try:
-                fresh = await self._write(accepted, outcome)
+                fresh = await self._write(accepted, outcome, firsts)
             except StoreUnavailableError as exc:
                 # Not taken: the sender keeps the batch (FB-374). What a store kept before
                 # it failed is stored all the same, and is held already when the batch
@@ -365,9 +373,15 @@ class IngestPipeline:
             outcome.curation_errors.append(f"curated records not stored: {exc}")
 
     async def _write(
-        self, records: list[ContextualRecord], outcome: IngestOutcome
+        self,
+        records: list[ContextualRecord],
+        outcome: IngestOutcome,
+        firsts: FirstRecords | None = None,
     ) -> list[ContextualRecord]:
         """Route ``records`` and write each group to its sink, counting into ``outcome``.
+
+        With ``firsts``, a sink that is a record store takes the records as a session's
+        (:meth:`RecordStore.take`); records the hub derives itself are written without it.
 
         Returns the records that are newly stored. Records routed to engines that share
         one sink go to it in one call, so a store takes all of them or none. A sink that
@@ -385,8 +399,11 @@ class IngestPipeline:
         for sink in sinks.values():
             batch = [r for r in records if id(self.sink_for(engine_of[id(r)])) == id(sink)]
             name = type(sink).__name__
+            take = getattr(sink, "take", None) if firsts is not None else None
             try:
-                answer = await sink.write_batch(batch)
+                answer = (
+                    await take(batch, firsts) if take is not None else await sink.write_batch(batch)
+                )
             except StoreUnavailableError as exc:
                 logger.error("%s cannot be reached: %d records not taken", name, len(batch))
                 stored = (*(record.record_id for record in fresh), *exc.stored)
