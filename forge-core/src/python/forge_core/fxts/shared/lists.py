@@ -33,6 +33,9 @@ DATA_CLASSES = "data-classes"
 PRUNING_STRATEGIES = "pruning-strategies"
 CONTAINER_KINDS = "container-kinds"
 HARD_LIMITS = "hard-limits"
+#: Why a record's time is not reliable for sequence: the codes of the proto's
+#: ``TimeQuality.doubt`` (FB-420). ``forge_core.clock.TimeDoubt`` is this list in code.
+TIME_DOUBTS = "time-doubts"
 #: The trust root's lists (D-23): the certificate profile, and the two allow-lists that
 #: arrive with step 1b's ceremony, checked against the real devices.
 CERTIFICATE_ROLES = "certificate-roles"
@@ -49,7 +52,7 @@ ENTRY_SHAPES = {
 #: The lists a module spec (FMTS) chooses from.
 NAMES = (MODULE_FUNCTIONS, APPLICATION_PROTOCOLS, DATA_CLASSES, PRUNING_STRATEGIES)
 #: Every governed list in the tree.
-ALL_NAMES = (*NAMES, CONTAINER_KINDS, HARD_LIMITS, CERTIFICATE_ROLES)
+ALL_NAMES = (*NAMES, CONTAINER_KINDS, HARD_LIMITS, CERTIFICATE_ROLES, TIME_DOUBTS)
 
 
 @dataclass(frozen=True)

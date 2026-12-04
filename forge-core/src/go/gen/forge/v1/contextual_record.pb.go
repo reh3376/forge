@@ -230,8 +230,12 @@ type TimeQuality struct {
 	ClockFailure     *bool                  `protobuf:"varint,2,opt,name=clock_failure,json=clockFailure,proto3,oneof" json:"clock_failure,omitempty"`
 	LeapSecondsKnown *bool                  `protobuf:"varint,3,opt,name=leap_seconds_known,json=leapSecondsKnown,proto3,oneof" json:"leap_seconds_known,omitempty"`
 	AccuracyClass    string                 `protobuf:"bytes,4,opt,name=accuracy_class,json=accuracyClass,proto3" json:"accuracy_class,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Why the time is not reliable for sequence (FB-420): one code of the governed list
+	// forge-core/contract/lists/time-doubts.list.json. Set exactly when `synchronized` is
+	// false, and empty otherwise.
+	Doubt         string `protobuf:"bytes,5,opt,name=doubt,proto3" json:"doubt,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TimeQuality) Reset() {
@@ -288,6 +292,13 @@ func (x *TimeQuality) GetLeapSecondsKnown() bool {
 func (x *TimeQuality) GetAccuracyClass() string {
 	if x != nil {
 		return x.AccuracyClass
+	}
+	return ""
+}
+
+func (x *TimeQuality) GetDoubt() string {
+	if x != nil {
+		return x.Doubt
 	}
 	return ""
 }
@@ -787,12 +798,13 @@ const file_forge_v1_contextual_record_proto_rawDesc = "" +
 	"spoke_time\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\tspokeTimeB\x18\n" +
 	"\x16_source_offset_secondsB\x1d\n" +
-	"\x1b_source_uncertainty_seconds\"\xf4\x01\n" +
+	"\x1b_source_uncertainty_seconds\"\x8a\x02\n" +
 	"\vTimeQuality\x12'\n" +
 	"\fsynchronized\x18\x01 \x01(\bH\x00R\fsynchronized\x88\x01\x01\x12(\n" +
 	"\rclock_failure\x18\x02 \x01(\bH\x01R\fclockFailure\x88\x01\x01\x121\n" +
 	"\x12leap_seconds_known\x18\x03 \x01(\bH\x02R\x10leapSecondsKnown\x88\x01\x01\x12%\n" +
-	"\x0eaccuracy_class\x18\x04 \x01(\tR\raccuracyClassB\x0f\n" +
+	"\x0eaccuracy_class\x18\x04 \x01(\tR\raccuracyClass\x12\x14\n" +
+	"\x05doubt\x18\x05 \x01(\tR\x05doubtB\x0f\n" +
 	"\r_synchronizedB\x10\n" +
 	"\x0e_clock_failureB\x15\n" +
 	"\x13_leap_seconds_known\"\xed\x02\n" +

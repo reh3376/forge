@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from forge_core.clock import TimeDoubt
 from forge_core.clock_judgement import Condition, Reading
 from forge_ot import adapter as adapter_module
 from forge_ot.adapter import OTModuleAdapter
@@ -133,12 +134,13 @@ async def test_a_full_waiting_room_releases_its_oldest_early_marked(monkeypatch)
     (early,) = sent
     assert early.value.raw == 0.0
     assert early.timestamp.time_quality.synchronized is False
-    cause = "released before the next reading: the waiting room was full"
-    assert adapter.released_early == {cause: 1}
+    assert early.timestamp.time_quality.doubt is TimeDoubt.ROOM_FULL  # the module's (FB-420)
+    assert adapter.released_early == {adapter_module.RELEASED_ROOM_FULL: 1}
     read_clock(adapter, 1)
     await adapter._release("WHK01")
     assert [r.value.raw for r in sent] == [0.0, 1.0, 2.0]
     assert all(r.timestamp.time_quality.synchronized for r in sent[1:])
+    assert all(r.timestamp.time_quality.doubt is None for r in sent[1:])
 
 
 async def test_a_clock_that_becomes_unreadable_releases_what_waited_marked() -> None:
@@ -149,6 +151,7 @@ async def test_a_clock_that_becomes_unreadable_releases_what_waited_marked() -> 
     (record,) = sent
     quality = record.timestamp.time_quality
     assert (quality.synchronized, quality.clock_failure) == (False, True)
+    assert quality.doubt is TimeDoubt.CLOCK_UNREADABLE  # the device's (FB-420)
     assert record.timestamp.source_time == at(0.4)  # the last known offset, widened
     assert record.timestamp.source_uncertainty_seconds > 0
     assert adapter.released_early == {"the clock could not be read after this value": 1}
@@ -166,6 +169,7 @@ async def test_a_module_that_stops_lets_what_waits_go_marked() -> None:
     (record,) = sent
     assert record.timestamp.source_time == at(0.4)
     assert record.timestamp.time_quality.synchronized is False
+    assert record.timestamp.time_quality.doubt is TimeDoubt.MODULE_STOPPED
     assert adapter.released_early == {adapter_module.RELEASED_AT_STOP: 1}
 
 
@@ -243,7 +247,8 @@ async def test_a_server_that_relays_another_clocks_stamps_is_not_reliable() -> N
     await adapter._release("WHK01")
     (record,) = sent
     assert record.timestamp.time_quality.synchronized is False
-    assert adapter.not_reliable == {"stamped by another clock than the one read": 1}
+    assert record.timestamp.time_quality.doubt is TimeDoubt.OTHER_CLOCK
+    assert adapter.not_reliable == {"other-clock": 1}  # counted by the record's reason
 
 
 async def test_a_collect_is_a_look_not_a_release() -> None:
@@ -252,9 +257,10 @@ async def test_a_collect_is_a_look_not_a_release() -> None:
     read_clock(adapter, 0)
     await arrives(adapter, registry, 1.0, made=0.4, received=0.5)
     for _ in range(3):
-        assert len([r async for r in adapter.collect()]) == 1
+        (looked,) = [r async for r in adapter.collect()]
+        assert looked.timestamp.time_quality.doubt is TimeDoubt.COLLECTED_EARLY
     assert adapter.released_early == {}
-    assert adapter.not_reliable == {adapter_module.COLLECTED_EARLY: 3}
+    assert adapter.not_reliable == {"collected-early": 3}
     read_clock(adapter, 1)
     await adapter._release("WHK01")
     assert len(sent) == 1 and sent[0].timestamp.time_quality.synchronized is True
@@ -269,7 +275,9 @@ async def test_a_value_released_unreadable_is_marked_whatever_its_stamps_age() -
     await adapter._on_clock_state("WHK01", Condition.STEADY, Condition.UNREADABLE, "no time")
     (record,) = sent
     assert record.timestamp.time_quality.clock_failure is True
-    assert adapter.not_reliable == {adapter_module.RELEASED_UNREADABLE: 1}
+    # why it was let go, not the age of its stamp: the device's clock, not a start-up value
+    assert record.timestamp.time_quality.doubt is TimeDoubt.CLOCK_UNREADABLE
+    assert adapter.not_reliable == {"clock-unreadable": 1}
 
 
 async def test_a_live_value_carries_the_records_margin_and_the_clocks_refusal() -> None:

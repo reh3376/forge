@@ -56,6 +56,9 @@ export interface ContextualRecordMessage {
       clock_failure?: boolean;
       leap_seconds_known?: boolean;
       accuracy_class: string;
+      /** Why the time is not reliable, set exactly when `synchronized` is false: a code of
+       *  the governed list time-doubts (proto field 5, FB-420). The bridge sets none. */
+      doubt?: string;
     };
   };
   value: { json_value: string; quality: QualityCode; data_type: string };

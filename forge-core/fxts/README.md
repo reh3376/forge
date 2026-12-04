@@ -17,6 +17,7 @@ carries a hash, and only the owner approves one.
 | [`hard-limits`](../contract/lists/hard-limits.list.json) | Hard limits on decisions in the chain of command | 4 | 0.2.0 | approved | `3f7b0fc75e77` | reh3376 |
 | [`module-functions`](../contract/lists/module-functions.list.json) | Module functions | 14 | 0.2.0 | approved | `a9f2a90caa53` | reh3376 |
 | [`pruning-strategies`](../contract/lists/pruning-strategies.list.json) | Store-and-forward pruning strategies | 2 | 0.2.0 | approved | `9e9b47d0a11a` | reh3376 |
+| [`time-doubts`](../contract/lists/time-doubts.list.json) | Why a value's time is not reliable for sequence | 10 | 0.2.0 | approved | `8829ad8ed525` | reh3376 |
 
 ## Schema versions
 

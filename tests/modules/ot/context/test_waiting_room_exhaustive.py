@@ -214,13 +214,16 @@ class AFullRoomDrops(OTModuleAdapter):
 
 
 class ReleasesNewestFirst(OTModuleAdapter):
+    """The real release, but from the newest end of the room. It differs from the real one
+    in the order alone: a value let go early still says why (FB-420)."""
+
     async def _release(self, connection, *, without_next=None):
         room = self._waiting.get(connection)
         while room:
-            judgement = self._judge(room[-1], without_next=without_next or "late")
+            judgement = self._judge(room[-1], without_next=without_next)
             if judgement is None:
                 return
-            await self._deliver(room.pop(), judgement)
+            await self._deliver(room.pop(), judgement, released=without_next)
 
 
 class JudgesAtOnce(OTModuleAdapter):

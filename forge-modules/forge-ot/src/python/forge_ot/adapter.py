@@ -42,6 +42,7 @@ from forge_core.clock import (
     SOURCE_TIMESTAMP_ORIGINS,
     ClockRefusedError,
     SourceStampMissingError,
+    TimeDoubt,
 )
 from forge_core.clock_judgement import Condition, Doubt
 from forge_core.models.adapter import (
@@ -99,6 +100,42 @@ RELEASED_AT_STOP = "released at stop: the module stopped before the next reading
 RELEASED_UNREADABLE = "the clock could not be read after this value"
 #: Why a value asked for by a collect before its clock's next reading is judged without one.
 COLLECTED_EARLY = "collected before the next reading of its clock"
+#: Why the oldest value of a full waiting room was released before its clock's next reading.
+RELEASED_ROOM_FULL = "released before the next reading: the waiting room was full"
+
+#: The reason a record carries (FB-420) for each way a value is let go before its clock's
+#: next reading. Every such way has one: a test holds this table to the constants above.
+RELEASE_REASONS: dict[str, TimeDoubt] = {
+    RELEASED_UNREADABLE: TimeDoubt.CLOCK_UNREADABLE,
+    RELEASED_ROOM_FULL: TimeDoubt.ROOM_FULL,
+    RELEASED_AT_STOP: TimeDoubt.MODULE_STOPPED,
+    COLLECTED_EARLY: TimeDoubt.COLLECTED_EARLY,
+}
+#: The reason a record carries for each of the judge's own. ``NO_READING_AFTER`` has none of
+#: its own: the judge gives it only to a value let go early, whose reason is why it was let go.
+JUDGED_REASONS: dict[Doubt, TimeDoubt] = {
+    Doubt.MOVED: TimeDoubt.MOVED,
+    Doubt.REPEATED: TimeDoubt.REPEATED,
+    Doubt.TOO_WIDE: TimeDoubt.TOO_WIDE,
+    Doubt.BEFORE_READINGS: TimeDoubt.BEFORE_READINGS,
+    Doubt.AFTER_ARRIVAL: TimeDoubt.AFTER_ARRIVAL,
+    Doubt.OTHER_CLOCK: TimeDoubt.OTHER_CLOCK,
+}
+
+
+def reason_of(judgement: Judgement, released: str | None) -> TimeDoubt | None:
+    """Why a judged time is not reliable, as its record says it: why the value was let go
+    early when it was, else the judge's reason. None for a reliable time. There is no
+    fallback: a way of being not reliable that has no reason in the list is a fault of this
+    module, and fails here instead of reaching the hub unnamed."""
+    if judgement.reliable:
+        return None
+    if released is not None:
+        return RELEASE_REASONS[released]
+    if judgement.doubt is None:
+        msg = f"a time judged not reliable with no reason: {judgement.cause!r}"
+        raise ValueError(msg)
+    return JUDGED_REASONS[judgement.doubt]
 
 
 @dataclass(frozen=True)
@@ -208,7 +245,8 @@ class OTModuleAdapter(
         self._waiting: dict[str, deque[_Waiting]] = {}
         #: values released before a reading after them came, by cause (never dropped, O-6)
         self.released_early: dict[str, int] = {}
-        #: values stored as not reliable for sequence, by cause (until FB-420's alert)
+        #: values sent as not reliable for sequence, by the reason on the record: a code of
+        #: the governed list time-doubts (until FB-420's alert)
         self.not_reliable: dict[str, int] = {}
 
     @property
@@ -446,7 +484,7 @@ class OTModuleAdapter(
             try:
                 if waiting is not None and judgement is not None:
                     record = self._build(waiting, judgement, released=released)
-                    self._counted(judgement, released)
+                    self._counted(record)
                 else:
                     record = build_ot_record(
                         tag=tag,
@@ -658,9 +696,7 @@ class OTModuleAdapter(
         room.append(waiting)
         if len(room) > WAITING_LIMIT:
             # Never dropped (O-6): the oldest goes now, judged by what is known, marked.
-            await self._release_one(
-                room, "released before the next reading: the waiting room was full"
-            )
+            await self._release_one(room, RELEASED_ROOM_FULL)
 
     def _snapshot(self, tag: BaseTag, tag_value: TagValue) -> _Waiting | None:
         """A copy of a value its controller's clock stamped, or None when no managed clock
@@ -781,15 +817,17 @@ class OTModuleAdapter(
             # from why it was let go, not from the words of the judgement (found by the attack
             # on FB-389 part 2: a stamp older than every reading lost the mark)
             clock_failure=released == RELEASED_UNREADABLE,
+            doubt=reason_of(judgement, released),
         )
 
-    def _counted(self, judgement: Judgement, released: str | None) -> None:
-        """Count a value stored as not reliable, by cause, on the module's status, until its
-        alert and its issue exist (the owner, 2026-12-01, FB-420)."""
-        if judgement.reliable:
-            return
-        cause = released or (judgement.doubt.value if judgement.doubt else "not reliable")
-        self.not_reliable[cause] = self.not_reliable.get(cause, 0) + 1
+    def _counted(self, record: ContextualRecord) -> None:
+        """Count a value sent as not reliable on the module's status, by the reason its
+        record carries: the same codes the hub's store counts its records by, until the alert
+        and the issue exist (the owner, 2026-12-01, FB-420)."""
+        quality = record.timestamp.time_quality
+        if quality is not None and quality.doubt is not None:
+            reason = quality.doubt.value
+            self.not_reliable[reason] = self.not_reliable.get(reason, 0) + 1
 
     async def _deliver(
         self, waiting: _Waiting, judgement: Judgement, *, released: str | None = None
@@ -803,7 +841,7 @@ class OTModuleAdapter(
             self._records_failed += 1
             logger.exception("Failed to build record for %s", waiting.path)
             return
-        self._counted(judgement, released)
+        self._counted(record)
         await self._dispatch(waiting.path, record)
 
     async def _release(self, connection: str, *, without_next: str | None = None) -> None:

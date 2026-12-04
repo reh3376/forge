@@ -78,22 +78,25 @@ class TestContextualRecordRoundTrip:
         """The stamp as sent, the offset and the time quality (FB-094 step 3), dict form."""
         from datetime import timedelta
 
-        from forge_core.clock import TimeQuality
+        from forge_core.clock import TimeDoubt, TimeQuality
 
         ts = sample_record.timestamp
         ts.source_time_as_sent = ts.source_time + timedelta(seconds=1)
         ts.source_offset_seconds = 1.0
-        ts.time_quality = TimeQuality(synchronized=False, accuracy_class="T1")
+        ts.time_quality = TimeQuality(
+            synchronized=False, accuracy_class="T1", doubt=TimeDoubt.MOVED
+        )
         proto_dict = pydantic_to_proto(sample_record)
         assert proto_dict["timestamp"]["time_quality"] == {
             "synchronized": False,
             "accuracy_class": "T1",
+            "doubt": "moved",  # why it is not reliable (FB-420)
         }
         restored = proto_to_pydantic(proto_dict, "ContextualRecord")
         assert restored.timestamp.source_time_as_sent == ts.source_time_as_sent
         assert restored.timestamp.source_offset_seconds == 1.0
         assert restored.timestamp.time_quality == TimeQuality(
-            synchronized=False, accuracy_class="T1"
+            synchronized=False, accuracy_class="T1", doubt=TimeDoubt.MOVED
         )
 
     def test_value_round_trip_float(self, sample_record: ContextualRecord) -> None:

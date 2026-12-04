@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from forge_core.clock import SourceStampMissingError
+from forge_core.clock import SourceStampMissingError, TimeDoubt
 from forge_core.clock_judgement import Judgement
 from forge_core.models.contextual_record import (
     ContextualRecord,
@@ -235,8 +235,20 @@ class TestBuildOtRecord:
             tolerance_class="T9",
             sampling_bound_seconds=2.0,
             clock_failure=True,
+            doubt=TimeDoubt.MOVED,
         )
         ts = record.timestamp
+        assert ts.time_quality.doubt is TimeDoubt.MOVED  # and it says why (FB-420)
+        with pytest.raises(ValueError, match="says why"):  # never marked with no reason
+            build_ot_record(
+                tag=sample_tag,
+                tag_value=value,
+                enrichment=full_enrichment,
+                source_timestamp_origin="server",
+                judgement=judgement,
+                clock_id="server:WHK01",
+                tolerance_class="T9",
+            )
         assert ts.source_uncertainty_seconds == pytest.approx(2.2)
         quality = ts.time_quality
         assert (quality.synchronized, quality.clock_failure) == (False, True)

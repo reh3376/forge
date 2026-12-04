@@ -34,6 +34,7 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -59,8 +60,15 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-#: The first migration at which the table can keep these promises.
-MIGRATION = "013"
+#: The first migration at which the table can keep these promises: each record once, every
+#: field of it, and since FB-420 why its time is not reliable when it is not.
+MIGRATION = "014"
+#: What the hub's status says beside its count of values stored as not reliable, until the
+#: alert and the issue the owner required exist (2026-12-01, deferred on 2026-12-02).
+ALERT_AND_ISSUE = (
+    "not built: no alert is raised and no issue is kept for data stored as not reliable "
+    "until the hub's alarm pipeline exists (FB-420)"
+)
 TABLE = "forge_ts.contextual_records"
 UNIQUE_KEY = "uq_fts_cr_record_time"
 
@@ -300,8 +308,12 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("time_clock_failure", "bool"),
     ("time_leap_seconds_known", "bool"),
     ("time_accuracy_class", "text"),
+    ("time_doubt", "text"),
 )
 NAMES: tuple[str, ...] = tuple(name for name, _ in COLUMNS)
+_RECORD_ID = NAMES.index("record_id")
+_ADAPTER, _CLOCK = NAMES.index("adapter_id"), NAMES.index("source_clock")
+_SYNCHRONIZED, _DOUBT = NAMES.index("time_synchronized"), NAMES.index("time_doubt")
 
 #: The times a row can hold, with a day to spare at each end: the database keeps the last
 #: moment of year 9999 as "infinity" and gives it back as no time at all.
@@ -393,6 +405,7 @@ def to_row(record: ContextualRecord) -> tuple[Any, ...]:
         quality.clock_failure if quality is not None else None,
         quality.leap_seconds_known if quality is not None else None,
         quality.accuracy_class if quality is not None else None,
+        quality.doubt.value if quality is not None and quality.doubt is not None else None,
     )
     _fit_for_a_row(row)
     return row
@@ -425,11 +438,20 @@ def from_row(row: Mapping[str, Any]) -> ContextualRecord:
             raise ValueError(msg)
         quality = None
         if row["time_accuracy_class"] is not None:
+            if row["time_synchronized"] is False and row["time_doubt"] is None:
+                # A reason is never invented. Migration 014 is not applied over such a row
+                # and no writer since stores one, so this row was put there by something else.
+                msg = (
+                    "it is marked not reliable with no reason, which nothing at migration 014 "
+                    "or later stores"
+                )
+                raise ValueError(msg)
             quality = TimeQuality(
                 synchronized=row["time_synchronized"],
                 clock_failure=row["time_clock_failure"],
                 leap_seconds_known=row["time_leap_seconds_known"],
                 accuracy_class=row["time_accuracy_class"],
+                doubt=row["time_doubt"],
             )
         return ContextualRecord(
             record_id=row["record_id"],
@@ -524,6 +546,11 @@ class _Account:
         self.last_failure: str | None = None
         self.last_failure_at: datetime | None = None
         self.last_stored_at: datetime | None = None
+        #: Records newly stored as not reliable since this hub started, by module, clock and
+        #: reason (FB-420). Kept in memory: the lasting fact is the reason on each record. A
+        #: curated copy of a marked record is a record too and is counted (FB-445).
+        self.not_reliable: Counter[tuple[str, str | None, str]] = Counter()
+        self.counting_since = now()
 
     def reached(self) -> None:
         if self.state is not StoreState.READY:
@@ -536,12 +563,23 @@ class _Account:
             self.since = self.last_failure_at
         self.state, self.cause = StoreState.UNREACHABLE, cause
 
-    def took(self, stored: Stored) -> None:
+    def took(self, stored: Stored, rows: Sequence[tuple[Any, ...]] = ()) -> None:
+        """Account for a batch; ``rows`` are the rows it was written from, so that what was
+        newly stored as not reliable is counted once, by its reason."""
         self.stored += len(stored.new)
         self.already_held += stored.already_held
         self.refused += len(stored.refused)
         if stored.new:
             self.last_stored_at = self._now()
+        doubted = [row for row in rows if row[_SYNCHRONIZED] is False]
+        if doubted:  # none in normal running: one look at each row, and nothing more
+            # as many times as it was newly stored: a record that is in the batch twice is
+            # stored once and counted once (found on a real database, FB-420)
+            new = Counter(stored.new)
+            for row in doubted:
+                if new[row[_RECORD_ID]] > 0:
+                    new[row[_RECORD_ID]] -= 1
+                    self.not_reliable[row[_ADAPTER], row[_CLOCK], row[_DOUBT]] += 1
 
     def describe(self) -> dict[str, Any]:
         def text(at: datetime | None) -> str | None:
@@ -559,6 +597,18 @@ class _Account:
             "last_failure": self.last_failure,
             "last_failure_at": text(self.last_failure_at),
             "last_stored_at": text(self.last_stored_at),
+            "not_reliable": {
+                "since": text(self.counting_since),
+                "stored": sum(self.not_reliable.values()),
+                "by": [
+                    {"adapter_id": adapter, "source_clock": clock, "reason": reason, "count": n}
+                    for (adapter, clock, reason), n in sorted(
+                        self.not_reliable.items(),
+                        key=lambda one: (one[0][0], one[0][1] or "", one[0][2]),
+                    )
+                ],
+                "alert_and_issue": ALERT_AND_ISSUE,
+            },
         }
 
 
@@ -584,7 +634,7 @@ _LATEST = _SELECT + "WHERE tag_path = $1 ORDER BY time DESC, record_id DESC LIMI
 _FIT = (
     "SELECT to_regclass($1) IS NOT NULL AS keyed, EXISTS ("
     "SELECT 1 FROM information_schema.columns WHERE table_schema = 'forge_ts' "
-    "AND table_name = 'contextual_records' AND column_name = 'raw_kind') AS shaped"
+    "AND table_name = 'contextual_records' AND column_name = 'time_doubt') AS shaped"
 )
 
 
@@ -740,7 +790,7 @@ class TimescaleRecordStore:
         return pool
 
     async def _fit(self, pool: Any) -> None:
-        """The table can keep each id once and every field: it is at migration 013."""
+        """The table can keep each id once and every field: it is at migration 014."""
         async with pool.acquire(timeout=self._connect_seconds) as conn:
             row = await conn.fetchrow(_FIT, f"forge_ts.{UNIQUE_KEY}")
         if not (row["keyed"] and row["shaped"]):
@@ -798,7 +848,7 @@ class TimescaleRecordStore:
                         new += await self._insert_all([row])
                     except StoreUnavailableError as exc:
                         # some of the batch is stored: the batch is not taken, and it says which
-                        self._account.took(Stored(new=tuple(new)))
+                        self._account.took(Stored(new=tuple(new)), rows)
                         raise StoreUnavailableError(str(exc), stored=tuple(new)) from exc
                     except Exception as exc:
                         refused.append(
@@ -810,7 +860,7 @@ class TimescaleRecordStore:
             already_held=len(rows) - len(new) - refused_by_database,
             refused=tuple(refused),
         )
-        self._account.took(stored)
+        self._account.took(stored, rows)
         for one in stored.refused:
             logger.error("Record %s refused by the record store: %s", one.record_id, one.cause)
         return stored
@@ -933,7 +983,7 @@ class MemoryRecordStore:
                 self._rows[key] = row  # type: ignore[index]
                 new.append(row[1])
         stored = Stored(tuple(new), len(rows) - len(new), tuple(refused))
-        self._account.took(stored)
+        self._account.took(stored, rows)
         return stored
 
     def _of(self, tag_path: str) -> list[tuple[Any, ...]]:

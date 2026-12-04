@@ -364,3 +364,39 @@ class TestMigration011:
         assert insert is not None
         written = {name.strip() for name in insert.group(1).split(",")}
         assert written == columns
+
+
+class TestMigration014:
+    """014 gives forge_ts.contextual_records the column for why a record's time is not
+    reliable (FB-420): the one field the record gained since 013 gave it every field."""
+
+    NAME = "014_contextual_records_time_doubt"
+
+    def test_chain_and_the_column_the_store_names(self):
+        from forge_hub.storage import record_store
+
+        mod = importlib.import_module(f"forge_hub.storage.migrations.versions.{self.NAME}")
+        assert mod.revision == "014" and mod.down_revision == "013"
+        assert mod.revision == record_store.MIGRATION  # the migration the store asks for
+        upgrade, _ = _upgrade_and_downgrade(f"{self.NAME}.py")
+        assert 'op.add_column(_TABLE, sa.Column("time_doubt", sa.Text), schema=_SCHEMA)' in upgrade
+        assert tuple(record_store.TABLE.split(".")) == (mod._SCHEMA, mod._TABLE)
+        assert ("time_doubt", "text") in record_store.COLUMNS
+        assert "'time_doubt'" in record_store._FIT  # what the store checks the table for
+
+    def test_it_is_not_applied_over_a_mark_with_no_reason(self):
+        """A record marked not reliable before 014 has no reason and could not be read again
+        (found by the blast radius of FB-420 part 2: such rows sit in a development database
+        kept on the stack's volume). The migration says so and stops before it adds anything."""
+        upgrade, _ = _upgrade_and_downgrade(f"{self.NAME}.py")
+        asked = upgrade.index("WHERE time_synchronized = false")
+        refused = upgrade.index("raise RuntimeError(msg)")
+        assert asked < refused < upgrade.index('op.add_column(_TABLE, sa.Column("time_doubt"')
+        assert "if not context.is_offline_mode():" in upgrade  # asked of a real database only
+
+    def test_it_is_not_taken_back_while_a_record_holds_a_reason(self):
+        """Without its reason a record marked not reliable cannot be read again."""
+        _, downgrade = _upgrade_and_downgrade(f"{self.NAME}.py")
+        asked = downgrade.index("WHERE time_doubt IS NOT NULL")
+        refused = downgrade.index("raise RuntimeError(msg)")
+        assert asked < refused < downgrade.index('op.drop_column(_TABLE, "time_doubt"')

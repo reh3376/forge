@@ -227,6 +227,8 @@ def record_timestamp_to_proto(ts: RecordTimestamp) -> record_msg.RecordTimestamp
             flag = getattr(quality, name)
             if flag is not None:
                 setattr(proto_ts.time_quality, name, flag)
+        if quality.doubt is not None:
+            proto_ts.time_quality.doubt = quality.doubt.value
     spoke_ts = _dt_to_timestamp(ts.spoke_time)
     if spoke_ts is not None:
         proto_ts.spoke_time.CopyFrom(spoke_ts)
@@ -523,6 +525,7 @@ def proto_to_record_timestamp(msg: record_msg.RecordTimestamp) -> RecordTimestam
                 quality.leap_seconds_known if quality.HasField("leap_seconds_known") else None
             ),
             accuracy_class=quality.accuracy_class or "unspecified",
+            doubt=quality.doubt or None,
         )
     if msg.HasField("spoke_time"):
         kwargs["spoke_time"] = _timestamp_to_dt(msg.spoke_time)

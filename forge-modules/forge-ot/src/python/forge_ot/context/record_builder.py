@@ -18,6 +18,7 @@ from forge_core.clock import (
     FORGE_CLOCK,
     SourceStamp,
     SourceStampMissingError,
+    TimeDoubt,
     TimeQuality,
     resolve_source_stamp,
 )
@@ -62,6 +63,7 @@ def build_ot_record(
     tolerance_class: str | None = None,
     sampling_bound_seconds: float | None = None,
     clock_failure: bool = False,
+    doubt: TimeDoubt | None = None,
 ) -> ContextualRecord:
     """Build a ContextualRecord from a tag definition, its current value,
     and the enrichment context resolved for that tag's path.
@@ -98,6 +100,8 @@ def build_ot_record(
         tolerance_class: the connection's class, stated on the time quality
         sampling_bound_seconds: a gateway's own scan, when wider than the tag's (FB-415)
         clock_failure: the clock could not be read after the value (released unreadable)
+        doubt: why the judged time is not reliable for sequence (FB-420): given exactly when
+            the judgement is not reliable, from the governed list of reasons
 
     Returns:
         A fully-formed ContextualRecord ready for governance pipeline.
@@ -132,6 +136,7 @@ def build_ot_record(
                 accuracy_class=(
                     tolerance_class if tolerance_class in _ACCURACY_CLASSES else "unspecified"
                 ),
+                doubt=doubt,
             ),
         )
         # The clock read is the server's own (a device declared so is its own server), so
