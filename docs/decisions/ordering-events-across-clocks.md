@@ -176,3 +176,11 @@ Asked one at a time, each with a recommendation.
 - **The prevention upstream.** **[FACT]** The one-clock record's P-1 already requires every module host, OPC UA server host and PLC to take its time from its hub or from a grandmaster disciplined by GNSS, and Forge to read the device's own reported synchronisation state. Nothing checks it yet (FB-119), and the discussion of how a site keeps it is FB-421, held right after the line's step 8 (the owner, 2026-12-02). This record's judgement is what Forge does about a clock that differs all the same; it does not replace P-1.
 - **O-9 is unchanged here.** `docs/decisions/objective-and-order-of-work.md` proposes that the module's report of each clock's condition to the hub is built with the alarm pipeline, where it is the source of a device's alarm; its timing ("Add it to the proto now") stands until the owner's word.
 
+## 11. Amendment of 2026-12-04: when the module reports each clock's condition to the hub (O-9)
+
+**Status:** approved by reh3376 on 2026-12-04. Asked when forge-ot starts reporting each controller clock's condition to the hub in its health report, the owner answered: "With the alarm pipeline."
+
+- **O-9's content stands as signed:** the measured part of each connection's time contract travels to the hub in the module's health report, an addition to the proto's `AdapterHealth`, one entry per clock a module reads.
+- **O-9's timing, as amended:** it is built with the hub's alarm pipeline, first after the line, where it is the source of a device's alarm (`docs/decisions/unreliable-data-alerts.md` §8). "Add it to the proto now" no longer holds. Nothing on the line reads the report: a figure takes each input's reason from its record.
+- **Until then** the condition of each clock is on forge-ot's status and the API, at once, as §10 says of a clock in fault. A controller in fault that sends no values is visible there and not on the hub's own status.
+

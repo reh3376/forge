@@ -491,6 +491,53 @@ def _account_differences(info: dict[str, Any]) -> list[str]:
     return []
 
 
+#: How far around a signal's newest record its copies are looked for: two starts judge one
+#: stamp by their own readings of the controller's clock, a fraction of a millisecond apart.
+READ_AGAIN = timedelta(seconds=5)
+
+
+def _said(record: dict[str, Any]) -> tuple[Any, ...] | None:
+    """What a record says: the clock that stamped it, the stamp as that clock sent it, its
+    value and its quality. None when the source sent no stamp."""
+    stamp = record["timestamp"]
+    sent = stamp.get("source_time_as_sent")
+    if sent is None:
+        return None
+    value = record["value"]
+    return (stamp.get("source_clock"), sent, repr(value["raw"]), value["quality"])
+
+
+def _read_again_differences(get: Get, tags: dict[str, str], info: dict[str, Any]) -> list[str]:
+    """No signal's newest record is in the store more than once (FB-419).
+
+    A module that starts reports every signal once, as it stands, whether or not it changed.
+    The hub answers such a value as held already when it is what the signal said last. A hub
+    that stores it again shows here after any restart: one stamp from the controller, one
+    value and one quality, in more than one record. It can only show once the module has
+    reported its signals, so the check waits for its link to have sent one record a signal.
+    """
+    link = (info.get("ot_module") or {}).get("hub_link") or {}
+    if link and link.get("sent", 0) < len(tags):
+        return [
+            f"forge-ot's link has sent {link.get('sent', 0)} records since it started, fewer "
+            f"than its {len(tags)} signals: not every signal has been reported as it stands"
+        ]
+    found = []
+    for path, signal in tags.items():
+        newest = get("/v1/records/latest", {"tag_path": path})["record"]
+        if newest is None or (said := _said(newest)) is None:
+            continue
+        at = _at(newest)
+        near = _history(get, path, at - READ_AGAIN, at + READ_AGAIN)
+        copies = sum(1 for record in near if _said(record) == said)
+        if copies > 1:
+            found.append(
+                f"{signal}: its newest record is in the store {copies} times: a value read "
+                "again at a start was stored again"
+            )
+    return found
+
+
 def _newest_differences(
     get: Get, tags: dict[str, str], schedule: machine_schedule.Schedule, now: datetime
 ) -> list[str]:
@@ -574,6 +621,7 @@ def stage_3(
                 held = {signal: _history(get, path, start, end) for path, signal in tags.items()}
                 found += history_differences(held, schedule)
                 found += _newest_differences(get, tags, schedule, end)
+                found += _read_again_differences(get, tags, info)
                 found += _account_differences(info)
                 found += _holes(held["total"], floor, across=across)
                 for path, ones in (kept or {}).items():

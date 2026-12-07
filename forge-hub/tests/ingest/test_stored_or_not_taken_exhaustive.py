@@ -191,17 +191,21 @@ async def test_what_is_answered_as_taken_is_stored_once(
 class Swallows(IngestPipeline):
     """The pipeline as it was: a store that cannot be reached is counted, and answered."""
 
-    async def _write(self, records: Any, outcome: Any) -> list[ContextualRecord]:
+    async def _write(
+        self, records: Any, outcome: Any, firsts: Any = None
+    ) -> list[ContextualRecord]:
         try:
-            return await super()._write(records, outcome)
+            return await super()._write(records, outcome, firsts)
         except StoreUnavailableError:
             outcome.failed += len(records)
             return []
 
 
 class CuratesWhatComesAgain(IngestPipeline):
-    async def _write(self, records: Any, outcome: Any) -> list[ContextualRecord]:
-        await super()._write(records, outcome)
+    async def _write(
+        self, records: Any, outcome: Any, firsts: Any = None
+    ) -> list[ContextualRecord]:
+        await super()._write(records, outcome, firsts)
         return list(records)
 
 

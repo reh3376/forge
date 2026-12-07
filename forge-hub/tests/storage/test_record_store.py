@@ -31,6 +31,8 @@ from forge_hub.storage.record_store import (
     COLUMNS,
     LATEST,
     NAMES,
+    READ_AGAIN_WINDOW,
+    FirstRecords,
     MemoryRecordStore,
     ReadRefusedError,
     RecordUnreadableError,
@@ -308,6 +310,7 @@ async def test_each_record_is_kept_once() -> None:
         "since": None,
         "stored": 6,
         "already_held": 5,
+        "read_again": 0,
         "refused": 0,
         "failures": 0,
         "last_failure": None,
@@ -445,6 +448,8 @@ class Database:
         self.deadlocks = 0
         self.stalls = False
         self.order: list[Any] = []
+        self.asked_about: list[tuple[Any, ...]] = []
+        self.refuses_the_read = False
 
     async def connect(self, **_settings: Any) -> Database:
         self.opened += 1
@@ -483,6 +488,8 @@ class Database:
 
     async def fetch(self, sql: str, *columns: Any) -> list[dict[str, Any]]:
         self.statements += 1
+        if sql.startswith("(SELECT"):
+            return self._last_said(columns)
         assert sql.startswith("INSERT")
         rows = list(zip(*columns, strict=True))
         if any(row[7] == UNWELCOME for row in rows):
@@ -499,6 +506,44 @@ class Database:
                 self.rows[row[1], row[0]] = row
                 new.append(row)
         return [{"record_id": row[1]} for row in new]
+
+
+def _last_said_by_the_double(self: Database, asked: tuple[Any, ...]) -> list[dict[str, Any]]:
+    """What the store's read of a tag's last word gets back: for each tag asked about, its
+    two newest rows by arrival within the two times given. The statement itself is proved on
+    a real database (``test_record_store_database.py``)."""
+    if self.refuses_the_read:
+        raise DataRefusedError("this question is not welcome")
+    self.asked_about += [tuple(asked[n : n + 3]) for n in range(0, len(asked), 3)]
+    name = {column: NAMES.index(column) for column in NAMES}
+    found = []
+    for i, (tag, low, high) in enumerate(self.asked_about[-(len(asked) // 3) :]):
+        of_tag = (row for row in self.rows.values() if row[name["tag_path"]] == tag)
+        near = sorted(
+            (row for row in of_tag if low <= row[0] <= high),
+            key=lambda row: (
+                row[name["ingestion_time"]] is not None,
+                row[name["ingestion_time"]] or low,
+                row[name["spoke_time"]] is not None,
+                row[name["spoke_time"]] or low,
+            ),
+            reverse=True,
+        )
+        for row in near[:2]:
+            found.append(
+                {"i": i}
+                | {
+                    column: row[name[column]]
+                    for column in (
+                        "record_id", "source_clock", "source_time_as_sent", "time", "raw_kind",
+                        "raw_value", "quality", "ingestion_time", "spoke_time",
+                    )
+                }
+            )  # fmt: skip
+    return found
+
+
+Database._last_said = _last_said_by_the_double  # type: ignore[attr-defined]
 
 
 def a_store(database: Database, clock: list[float] | None = None) -> TimescaleRecordStore:
@@ -707,3 +752,236 @@ async def test_a_fault_that_is_not_the_records_is_never_counted_as_a_refusal() -
     store = a_store(Unknown())
     with pytest.raises(StoreUnavailableError, match="RuntimeError: something else"):
         await store.write_batch([full_record()])
+
+
+# -- a value read again at a start (FB-419) ---------------------------------------------------
+#
+# A module that starts reports every tag once, as it stands. The first record of a tag in a
+# session is held already when it says what the store holds as that tag's last word
+# (``docs/decisions/one-observation-stored-once.md``). Each test runs on both stores: the
+# memory store, and the database store over the double. A new ``FirstRecords`` is a start.
+
+SIGNAL = "SMP/sample01/Packaging/Filler01/Status.StateCurrent"
+_ARRIVED = [0]
+
+
+def stated(
+    raw: Any,
+    stamp: float = 10,
+    *,
+    quality: QualityCode = QualityCode.GOOD,
+    judged_ms: float = 0.0,
+    tag: str = SIGNAL,
+    sent_by_source: bool = True,
+    same_moment_as: ContextualRecord | None = None,
+) -> ContextualRecord:
+    """A record as a session sends one: what the controller said (its stamp, the value, the
+    quality), a time judged by that session, and its place in the order of arrival."""
+    _ARRIVED[0] += 1
+    one = full_record(stamp, raw, tag=tag)
+    time = one.timestamp
+    time.source_time = T0 + timedelta(seconds=stamp, milliseconds=judged_ms)
+    time.source_time_as_sent = T0 + timedelta(seconds=stamp + 300) if sent_by_source else None
+    time.ingestion_time = T0 + timedelta(days=1, seconds=_ARRIVED[0])  # the hub's receipt
+    time.spoke_time = time.ingestion_time - timedelta(milliseconds=5)  # the module's send time
+    if same_moment_as is not None:
+        time.ingestion_time = same_moment_as.timestamp.ingestion_time
+        time.spoke_time = same_moment_as.timestamp.spoke_time
+    one.value.quality = quality
+    return one
+
+
+def read_again(first: ContextualRecord, judged_ms: float = 0.3) -> ContextualRecord:
+    """What a later start reads for the same thing said: a new record, a new id, a time
+    judged again, marked as stamped before the new session's first reading of the clock."""
+    stamp = (first.timestamp.source_time_as_sent - T0).total_seconds() - 300
+    again = stated(first.value.raw, stamp, quality=first.value.quality, judged_ms=judged_ms)
+    again.timestamp.time_quality = TimeQuality(
+        synchronized=False, accuracy_class="T0", doubt=TimeDoubt.BEFORE_READINGS
+    )
+    return again
+
+
+@pytest.fixture(params=["memory", "database"])
+async def store(request: pytest.FixtureRequest) -> Any:
+    one = MemoryRecordStore() if request.param == "memory" else a_store(Database())
+    await one.open()
+    return one
+
+
+def answer(stored: Any) -> tuple[int, int, int]:
+    return len(stored.new), stored.already_held, len(stored.refused)
+
+
+async def test_a_value_read_again_at_a_start_is_held_already(store: Any) -> None:
+    said = stated("Running")
+    assert answer(await store.take([said], FirstRecords())) == (1, 0, 0)
+    assert answer(await store.take([read_again(said)], FirstRecords())) == (0, 1, 0)
+    assert answer(await store.take([read_again(said, 0.6)], FirstRecords())) == (0, 1, 0)
+    account = store.describe()
+    # one record stored; the two later starts were each answered held already, and never written
+    assert (account["stored"], account["already_held"], account["read_again"]) == (1, 2, 2)
+
+
+async def test_what_was_said_while_forge_was_stopped_is_stored(store: Any) -> None:
+    await store.take([stated("Running")], FirstRecords())
+    for new in (
+        stated("Stopped", 500),  # another value
+        stated("Stopped", 900),  # the same value, a newer stamp from the controller
+        stated("Stopped", 900, quality=QualityCode.BAD),  # the same value and stamp, gone bad
+    ):
+        assert answer(await store.take([new], FirstRecords())) == (1, 0, 0), new.value
+
+
+async def test_a_tags_last_word_is_the_record_that_arrived_last(store: Any) -> None:
+    """A server that loses its device keeps the device's stamp: GOOD, BAD and GOOD again all
+    carry it, and their judged times do not say which came last. The order they arrived in
+    does. The return to GOOD is something the machine did, and is stored."""
+    good = stated(1.0)
+    bad = stated(1.0, quality=QualityCode.BAD, judged_ms=-0.2)  # judged a little EARLIER
+    assert answer(await store.take([good, bad], FirstRecords())) == (2, 0, 0)
+    back = read_again(good, 0.1)
+    assert answer(await store.take([back], FirstRecords())) == (1, 0, 0)
+    assert answer(await store.take([read_again(back)], FirstRecords())) == (0, 1, 0)
+
+
+async def test_only_the_first_record_of_a_tag_in_a_session_is_looked_at(store: Any) -> None:
+    """Later in a session the module reports a tag only when it changed, so nothing later is
+    compared: A, B and A again under one coarse stamp are three things the machine did."""
+    session = FirstRecords()
+    for said in (stated("A"), stated("B"), stated("A")):
+        assert answer(await store.take([said], session)) == (1, 0, 0)
+    assert answer(await store.take([stated("A"), stated("B"), stated("A")], FirstRecords())) == (
+        2,
+        1,
+        0,
+    )  # a start: the standing A is held, and what follows it in the batch is stored
+
+
+async def test_the_same_record_sent_again_gets_the_answer_it_got(store: Any) -> None:
+    """A batch that was not taken comes again whole. The first record of its tag is the same
+    record, and it was held: it is held again, though the table's last word has moved on."""
+    said = stated("Running")
+    await store.take([said], FirstRecords())
+    session = FirstRecords()
+    batch = [read_again(said), stated("Stopped", 60)]
+    assert answer(await store.take(batch, session)) == (1, 1, 0)
+    assert answer(await store.take(batch, session)) == (0, 2, 0)  # one by the rule, one by its key
+    assert session.held == {batch[0].record_id}
+    assert store.describe()["read_again"] == 2  # answered so twice, stored never
+    # a first record that WAS stored and comes again is the write's to answer, by its key
+    stored_first = stated("Starting", 120, tag="SMP/other")
+    other = FirstRecords()
+    assert answer(await store.take([stored_first], other)) == (1, 0, 0)
+    assert answer(await store.take([stored_first], other)) == (0, 1, 0)
+    assert other.held == set() and store.describe()["read_again"] == 2
+
+
+async def test_two_records_that_arrived_at_one_moment_and_differ_decide_nothing(
+    store: Any,
+) -> None:
+    """When it cannot be told which came last, the record is stored: a second copy is
+    tolerable, a loss is not."""
+    good = stated(1.0)
+    bad = stated(1.0, quality=QualityCode.BAD, same_moment_as=good)
+    await store.write_batch([good, bad])  # written with no session: one moment for both
+    assert answer(await store.take([read_again(good)], FirstRecords())) == (1, 0, 0)
+
+
+async def test_a_record_no_row_can_hold_is_refused_by_name_and_costs_only_itself(
+    store: Any,
+) -> None:
+    said = stated("Running")
+    await store.take([said], FirstRecords())
+    odd = stated(7, tag="SMP/odd")
+    odd.timestamp.source_time = LATEST + timedelta(hours=1)
+    stored = await store.take([odd, read_again(said)], FirstRecords())
+    assert answer(stored) == (0, 1, 1)
+    assert "time is not a time the database can keep" in stored.refused[0].cause
+
+
+async def test_a_copy_judged_further_off_than_the_window_is_stored_once(store: Any) -> None:
+    said = stated("Running")
+    await store.take([said], FirstRecords())
+    hours = READ_AGAIN_WINDOW.total_seconds() / 3600
+    near = read_again(said, (hours * 3600 - 1) * 1000)
+    far = read_again(said, (hours * 3600 + 1) * 1000)
+    assert answer(await store.take([near], FirstRecords())) == (0, 1, 0)
+    assert answer(await store.take([far], FirstRecords())) == (1, 0, 0)
+    assert answer(await store.take([read_again(far, 0.2)], FirstRecords())) == (0, 1, 0)  # no third
+
+
+async def test_a_reading_with_no_stamp_from_its_source_is_its_own_reading(store: Any) -> None:
+    """Forge's own read time stands in for the stamp: read at another time, it is another
+    reading, though the value is the same."""
+    await store.take([stated(3, 10, sent_by_source=False)], FirstRecords())
+    later = stated(3, 700, sent_by_source=False)
+    assert answer(await store.take([later], FirstRecords())) == (1, 0, 0)
+
+
+@pytest.mark.parametrize("raw", [*VALUES, math.nan], ids=repr)
+async def test_every_kind_of_value_read_again_is_held(store: Any, raw: Any) -> None:
+    said = stated(raw)
+    assert answer(await store.take([said], FirstRecords())) == (1, 0, 0)
+    assert answer(await store.take([read_again(said)], FirstRecords())) == (0, 1, 0)
+
+
+async def test_what_looks_alike_is_another_thing_said(store: Any) -> None:
+    await store.take([stated(42)], FirstRecords())
+    assert answer(await store.take([stated("42")], FirstRecords())) == (1, 0, 0)
+
+
+async def test_records_with_no_session_are_written_as_before(store: Any) -> None:
+    """``write_batch`` compares nothing: the REST ingest, a pull and what the hub derives."""
+    said = stated("Running")
+    await store.write_batch([said])
+    assert answer(await store.write_batch([read_again(said)])) == (1, 0, 0)
+    assert store.describe()["read_again"] == 0
+
+
+async def test_the_database_is_asked_about_each_tag_within_its_own_two_times() -> None:
+    """A setpoint last changed long ago stands beside a count that changed a moment ago. One
+    range for the batch would reach across the whole table (measured: a second for 600 old
+    values); each tag's look is bounded around its own record's time."""
+    database = Database()
+    store = a_store(database)
+    await store.open()
+    old, new = stated(1, -400 * 86400, tag="SMP/setpoint"), stated(2, 10, tag="SMP/count")
+    await store.take([old, new], FirstRecords())
+    assert database.asked_about == [
+        (
+            "SMP/setpoint",
+            *(old.timestamp.source_time + by for by in (-READ_AGAIN_WINDOW, READ_AGAIN_WINDOW)),
+        ),
+        (
+            "SMP/count",
+            *(new.timestamp.source_time + by for by in (-READ_AGAIN_WINDOW, READ_AGAIN_WINDOW)),
+        ),
+    ]
+    asked_before = len(database.asked_about)
+    await store.take([stated(3, 20, tag="SMP/count")], FirstRecords())  # one tag: one look
+    assert len(database.asked_about) == asked_before + 1
+
+
+async def test_a_session_is_asked_about_a_tag_once() -> None:
+    database = Database()
+    store = a_store(database)
+    await store.open()
+    session = FirstRecords()
+    await store.take([stated("A")], session)
+    statements = database.statements
+    await store.take([stated("B", 20), stated("C", 30)], session)  # normal running
+    assert database.statements == statements + 1  # the insert, and no read
+
+
+async def test_a_read_the_database_refuses_keeps_the_batch_with_its_sender() -> None:
+    """Only a row the table can hold is asked about, so a refused question is a fault of the
+    store. It is not answered as taken, and it says why."""
+    database = Database()
+    store = a_store(database)
+    await store.open()
+    database.refuses_the_read = True
+    with pytest.raises(StoreUnavailableError, match="what each tag said last could not be read"):
+        await store.take([stated("Running")], FirstRecords())
+    assert store.describe()["state"] == "unreachable"
+    assert database.rows == {}

@@ -164,6 +164,28 @@ class TestUpdateValue:
         changed = await registry.update_value("test/a", 42.0, QualityCode.GOOD)
         assert not changed
 
+    async def test_a_value_that_is_not_a_number_again_is_not_a_change(self, registry):
+        """Not-a-number never equals itself, so a failed sensor's standing value counted as a
+        change each time the server delivered it again, and became a new record at every
+        reconnect (FB-419, found by its design's third round). It is one value."""
+        changes = []
+
+        async def on_change(path, value):
+            changes.append(value.value)
+
+        registry.on_change(on_change)
+        await registry.register(MemoryTag(path="test/a"))
+        nan = float("nan")
+        assert await registry.update_value("test/a", nan, QualityCode.GOOD)
+        assert not await registry.update_value("test/a", float("nan"), QualityCode.GOOD)
+        assert not await registry.update_value("test/a", nan, QualityCode.GOOD)
+        assert len(changes) == 1 and (await registry.get_value("test/a")).change_count == 1
+        # and it still changes when it changes: to a number, back, and with its quality
+        assert await registry.update_value("test/a", 1.0, QualityCode.GOOD)
+        assert await registry.update_value("test/a", nan, QualityCode.GOOD)
+        assert await registry.update_value("test/a", nan, QualityCode.BAD)
+        assert len(changes) == 4
+
     async def test_update_tracks_previous(self, registry):
         await registry.register(MemoryTag(path="test/a"))
         await registry.update_value("test/a", 10)

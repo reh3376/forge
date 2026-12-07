@@ -29,7 +29,7 @@ description: "Check a change to a module's link to its hub, and its store and fo
 | `deploy/sample-site/line_check.py` | stage 2: the two ends of the link compared within one session, and arrivals held to the machine's schedule |
 | `forge-hub/src/python/forge_hub/link/grpc_server.py`, `hub_ingest.py` | what the hub answers for a batch it could not store, and that a stream counts as received on its session only when it is answered as taken: the link must hear "not taken" and the two ends must still agree |
 
-**Sync commit:** `9b6d3f10` (2026-11-30, FB-374, PR 221); the host's start order of FB-389 part 2 checked at `4f4ceaa9` (PR 223, `62 passed`). See what changed since:
+**Sync commit:** `9b6d3f10` (2026-11-30, FB-374, PR 221); the host's start order of FB-389 part 2 checked at `4f4ceaa9` (PR 223, `62 passed`); with FB-419 (this change, 2026-12-04) only a sentence of `module_link.py`'s own description was corrected (the hub's store does keep each record once), no code, and the check passed unchanged (`62 passed`). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/link/ forge-modules/forge-ot/src/python/forge_ot/host.py forge-modules/forge-ot/src/python/forge_ot/adapter.py forge-hub/src/python/forge_hub/api/main.py deploy/sample-site/line_check.py
