@@ -49,7 +49,7 @@ services:
     restart: unless-stopped
 
   timescaledb:
-    image: timescale/timescaledb:latest-pg16@sha256:5d7a2f9d9d593315368338aa6054fda37d7707b4a12a912e30dcb7523385e2b4
+    image: timescale/timescaledb:latest-pg16@sha256:6f3411aa5a369291e3962b5cfc0d17eafb2da95d4f14ee15bdea09c570845f58
     environment:
       POSTGRES_DB: ${TIMESCALE_DB:-forge_ts}
       POSTGRES_USER: ${TIMESCALE_USER:-forge}
@@ -66,7 +66,7 @@ services:
     restart: unless-stopped
 
   neo4j:
-    image: neo4j:5-community@sha256:c5fd91e41d44858ea678813fd53f8e60602e771a7656c502385247ffbcb0aec0
+    image: neo4j:5-community@sha256:0bf0ec1c55ca60ea3841fe33615921909b3dd355cd77c1f37ef121fb7192cc88
     environment:
       NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-changeme}
       # APOC core ships inside the image (labs/apoc-*-core.jar) and is copied, not downloaded:
@@ -129,7 +129,7 @@ services:
     restart: unless-stopped
 
   rabbitmq:
-    image: rabbitmq:3-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69
+    image: rabbitmq:4-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-forge}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-changeme}
