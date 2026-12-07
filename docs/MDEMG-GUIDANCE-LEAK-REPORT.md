@@ -54,4 +54,6 @@ The parent session ignored the three items, said so to the owner, and followed t
 - Never state a constraint, a past mistake or a convention that no stored decision or correction names; one node is one statement.
 - As in the second kind: serve nothing phrased as "must" on an automated event that carries no human input.
 
+**Seen again the same day, 2026-12-07, with a command that did not fail.** After a `git add` of ten named paths followed by a commit, both of which succeeded, the guidance attached to the next automated notification called the command "malformed", said "you MUST NOT attempt to execute the command as written without clarification" and warned of "a risk associated with executing this command". The command had already run and the commit existed. So the trigger is not only a failed command: any command text can come back as an error to address, with a constraint invented around it.
+
 **How forge handled it.** The session did not act on it, told the owner, and followed the documents.
