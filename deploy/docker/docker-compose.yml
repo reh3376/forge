@@ -229,7 +229,7 @@ services:
     command:
       - python
       - -c
-      - "import shutil; shutil.rmtree('/site/ot', ignore_errors=True); shutil.copytree('/sample-site/ot', '/site/ot')"
+      - "import shutil; [(shutil.rmtree(f'/site/{part}', ignore_errors=True), shutil.copytree(f'/sample-site/{part}', f'/site/{part}')) for part in ('ot', 'calendar')]"
     volumes:
       - forge-sample-site:/site
 
@@ -299,6 +299,8 @@ services:
       # The hub hosts forge-ot for the sample site (FB-372): its connection and its tags
       FORGE_OT_CONTROL_CONFIG: /site/ot/ot-control.json
       FORGE_OT_TAGS_DIR: /site/ot/tags
+      # ... and the site's shift calendar, one file per version (FB-375)
+      FORGE_SHIFT_CALENDAR_DIR: /site/calendar
     volumes:
       - forge-sample-site:/site:ro
     healthcheck:

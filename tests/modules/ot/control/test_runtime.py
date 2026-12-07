@@ -511,7 +511,10 @@ async def test_ingress_modes_and_hooks() -> None:
 
 def test_runtime_needs_tag_io_or_registry() -> None:
     with pytest.raises(ValueError, match="tag_io"):
-        ControlRuntime(parse_control_config({}), ControlDependencies(write_dispatcher=FakeMes()))
+        ControlRuntime(
+            parse_control_config({"site": "site01"}),
+            ControlDependencies(write_dispatcher=FakeMes()),
+        )
 
 
 # ---------------------------------------------------------------------------

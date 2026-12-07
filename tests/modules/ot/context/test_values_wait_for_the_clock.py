@@ -53,6 +53,7 @@ async def configured(origin: str = "device") -> tuple[OTModuleAdapter, TagRegist
     await adapter.configure(
         {
             "control_config": {
+                "site": "site01",
                 "mqtt": {"mode": "none"},
                 "connections": [connection],
                 "connection_poll_seconds": 0,

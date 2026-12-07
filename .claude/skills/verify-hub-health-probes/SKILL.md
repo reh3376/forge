@@ -27,7 +27,7 @@ Run the check when a change touches any of these.
 | `forge-hub/src/python/forge_hub/storage/object_store_check.py` | `client_for`: the required limit, one attempt, the library's certificate settings untouched |
 | `uv.lock` (`minio`, `urllib3`) | `client_for` narrows two settings on the connection pool the S3 library builds; a version that moves them is seen by the tests below |
 
-**Sync commit:** `9b6d3f10` (2026-11-30, FB-374, PR 221). See what changed since:
+**Sync commit:** `9b6d3f10` (2026-11-30, FB-374, PR 221). Checked again with FB-375 (this change, 2026-12-07): `api/main.py` registers one more component with `register`, `shift-calendar`, whose check is async and reads what the hub already holds, with no I/O; the orchestrator is unchanged (`86 passed`). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-hub/src/python/forge_hub/api/health.py forge-hub/src/python/forge_hub/api/main.py forge-hub/src/python/forge_hub/storage/object_store_check.py

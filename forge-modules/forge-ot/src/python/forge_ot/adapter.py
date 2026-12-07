@@ -55,19 +55,20 @@ from forge_core.models.adapter import (
     TimeGovernance,
 )
 from forge_ot.context.record_builder import build_ot_record
-from forge_ot.context.resolvers import AreaResolver, AreaRule, EnrichmentPipeline
+from forge_ot.context.resolvers import EnrichmentPipeline
 from forge_ot.context.store_forward import StoreForwardBuffer
 from forge_ot.control.config import load_control_config, parse_control_config
 from forge_ot.control.models import DataType, WriteRequest, WriteRole, WriteStatus
 from forge_ot.control.runtime import ControlDependencies, ControlRuntime
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Sequence
 
     from forge_core.clock_judgement import Judgement
     from forge_core.models.contextual_record import ContextualRecord
     from forge_ot.control.connections import ConnectionClock
     from forge_ot.tag_engine.models import BaseTag, TagValue
+    from forge_ot.tag_engine.persistence import TagRefusal
     from forge_ot.tag_engine.registry import TagRegistry
 
 logger = logging.getLogger(__name__)
@@ -93,6 +94,8 @@ def parse_source_timestamp_origins(declared: Any) -> dict[str, str]:
 #: The most values one connection's clock may have waiting for its next reading. A full
 #: room releases its oldest early, marked; it never drops one (FB-389, O-6).
 WAITING_LIMIT = 10_000
+#: The cause a refused tag definition is counted under on ``AdapterHealth.refusals`` (FB-375).
+TAG_REFUSED = "tag_refused"
 #: Why a value waiting when the module stopped was released before its clock's next reading.
 RELEASED_AT_STOP = "released at stop: the module stopped before the next reading of its clock"
 #: Why a value was released when its clock became unreadable: its record is marked
@@ -197,7 +200,7 @@ class OTModuleAdapter(
         data_contract=DataContract(
             schema_ref="forge://schemas/forge-ot/v0.3.0",
             output_format="contextual_record",
-            context_fields=["area", "equipment_id", "operating_mode"],
+            context_fields=["area", "equipment_id", "site"],
         ),
         health_check_interval_ms=5000,
         # One clock (FB-090): the module's defaults; each PLC connection declares its own
@@ -222,7 +225,6 @@ class OTModuleAdapter(
     ) -> None:
         super().__init__()
         self._registry = registry
-        self._enrichment_injected = enrichment is not None
         self._enrichment = enrichment or EnrichmentPipeline()
         self._buffer = buffer
         self._control_deps = control
@@ -236,6 +238,9 @@ class OTModuleAdapter(
         # connection name -> declared source_timestamp_origin ("*" applies to every
         # connection); the FACTS time_governance section takes this over with FB-090.
         self._source_timestamp_origins: dict[str, str] = {}
+        #: Each tag definition refused when the site's tags were loaded, with its cause
+        #: (FB-375). It stands until the module starts over corrected definitions.
+        self._tags_refused: list[str] = []
         # connection name -> the refusal standing on it for its clock (FB-093).
         self._clock_refused: dict[str, str] = {}
         #: connection -> why its clock is in fault (WIDE): shown, and stops nothing (FB-389)
@@ -264,7 +269,6 @@ class OTModuleAdapter(
         For the OT Module, params can include:
             - buffer_db_path: SQLite buffer path
             - max_buffer_age_hours: Retention period
-            - area_rules: List of AreaRule dicts (pattern, area, site)
             - control_config: OTControlConfig document (dict)
             - control_config_path: path to an OTControlConfig JSON file
             - source_timestamp_origin: which clock stamps each connection's values
@@ -285,15 +289,6 @@ class OTModuleAdapter(
                 max_age_hours=params.get("max_buffer_age_hours", 72.0),
             )
 
-        rules = params.get("area_rules")
-        if rules and not self._enrichment_injected:
-            self._enrichment = EnrichmentPipeline(
-                area_resolver=AreaResolver([AreaRule.model_validate(r) for r in rules]),
-                equipment_resolver=self._enrichment.equipment_resolver,
-                batch_resolver=self._enrichment.batch_resolver,
-                mode_resolver=self._enrichment.mode_resolver,
-            )
-
         document = params.get("control_config")
         path = params.get("control_config_path")
         if document or path:
@@ -306,6 +301,8 @@ class OTModuleAdapter(
             if self._control is not None and self._control.started:
                 await self._control.stop()
             config = parse_control_config(document) if document else load_control_config(path)
+            # The site every record carries is the one this configuration declares (FB-375).
+            self._enrichment = self._enrichment.at_site(config.site)
             self._control = ControlRuntime(
                 config,
                 self._control_deps,
@@ -335,7 +332,9 @@ class OTModuleAdapter(
         if self._control is not None:
             await self._control.start()
 
-        self._state = AdapterState.HEALTHY
+        # A module that could not load a tag its site declares is not reading that tag: it
+        # says so from its start (FB-375), and only a start over corrected files ends it.
+        self._state = AdapterState.DEGRADED if self._tags_refused else AdapterState.HEALTHY
         self._started_at = datetime.now(UTC)
         logger.info("OTModuleAdapter started")
 
@@ -375,8 +374,39 @@ class OTModuleAdapter(
             records_failed=self._records_failed,
             uptime_seconds=uptime,
             **self.refusal_health(
-                "; ".join(self._clock_faults.values()) if self._clock_faults else None
+                "; ".join(self._clock_faults.values()) if self._clock_faults else self._tags_message
             ),
+        )
+
+    def tags_refused(self, refusals: Sequence[TagRefusal]) -> None:
+        """Take the tag definitions refused when the site's tags were loaded (FB-375).
+
+        A refused definition is never only a log line. Each counts under ``tag_refused`` on
+        ``refusals`` and on the ``forge.ingest.refused`` metric, the last is ``last_refusal``
+        and the health's ``error_message``, and the adapter is DEGRADED from its start. They
+        are definitions, not values: ``records_failed`` does not count them.
+        """
+        from forge_core import telemetry
+
+        self._tags_refused = [str(refusal) for refusal in refusals]
+        if not self._tags_refused:
+            return
+        self._refusals[TAG_REFUSED] = len(self._tags_refused)
+        self._last_refusal = self._tags_message
+        for _ in self._tags_refused:
+            telemetry.record_refusal(self.adapter_id, TAG_REFUSED)
+        if self._state == AdapterState.HEALTHY:
+            self._state = AdapterState.DEGRADED
+
+    @property
+    def _tags_message(self) -> str | None:
+        """What the health says of the refused definitions: how many, and the last one."""
+        if not self._tags_refused:
+            return None
+        count = len(self._tags_refused)
+        return (
+            f"{count} tag definition{'s were' if count != 1 else ' was'} refused at load; "
+            f"the last: {self._tags_refused[-1]}"
         )
 
     async def _on_clock_state(
@@ -403,7 +433,7 @@ class OTModuleAdapter(
         cleared = self._clock_refused.pop(name, None)
         if cleared is not None and self._last_refusal == cleared:
             others = list(self._clock_refused.values())
-            self._last_refusal = others[-1] if others else None
+            self._last_refusal = others[-1] if others else self._tags_message
         if condition is Condition.WIDE:
             self._clock_faults[name] = f"connection '{name}': clock in fault: {cause}"
             if self._state == AdapterState.HEALTHY:
@@ -414,6 +444,7 @@ class OTModuleAdapter(
             self._state == AdapterState.DEGRADED
             and not self._clock_refused
             and not self._clock_faults
+            and not self._tags_refused
             and self._last_refusal is None
         ):
             self._state = AdapterState.HEALTHY
@@ -489,7 +520,7 @@ class OTModuleAdapter(
                     record = build_ot_record(
                         tag=tag,
                         tag_value=tag_value,
-                        enrichment=self._enrichment.enrich(tag.path),
+                        enrichment=self._enrichment.enrich(tag),
                         source_timestamp_origin=self.source_timestamp_origin_for(tag),
                     )
                 self._records_collected += 1
@@ -681,7 +712,7 @@ class OTModuleAdapter(
                 record = build_ot_record(
                     tag=tag,
                     tag_value=tag_value,
-                    enrichment=self._enrichment.enrich(tag.path),
+                    enrichment=self._enrichment.enrich(tag),
                     source_timestamp_origin=self.source_timestamp_origin_for(tag),
                 )
             except SourceStampMissingError as exc:
@@ -712,7 +743,7 @@ class OTModuleAdapter(
             connection=clock.connection,
             tag=tag,
             value=tag_value.model_copy(),
-            enrichment=self._enrichment.enrich(tag.path),
+            enrichment=self._enrichment.enrich(tag),
             clock=clock,
         )
 

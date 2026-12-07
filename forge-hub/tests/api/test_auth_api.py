@@ -146,9 +146,11 @@ async def test_hub_served_reads_and_computations_stay_open(client) -> None:
     assert (await client.get("/v1/context/equipment?site=WHK", headers=VIEW)).status_code == 200
     enrich = await client.post("/v1/context/enrich", json={"equipment_id": "X"}, headers=VIEW)
     assert enrich.status_code == 200
-    shift = {"site": "WHK", "timestamp": "2026-06-01T10:00:00Z"}
+    # The shift route is reached by any authenticated caller; this hub was given no calendar
+    # to answer from, and says that (FB-375), which is not a refusal of the caller.
+    shift = {"at": "2026-06-01T10:00:00Z"}
     resolved = await client.post("/v1/context/shifts/resolve", json=shift, headers=VIEW)
-    assert resolved.status_code == 200
+    assert resolved.status_code == 503 and "shift calendar" in resolved.text
     # Without a credential the hub still says who may call once auth is on.
     assert (await client.get("/v1/schemas")).status_code == 200
 

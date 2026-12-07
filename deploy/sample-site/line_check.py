@@ -21,6 +21,14 @@ is as current as the machine. ``--remember`` and ``--kept`` hold a restart of th
 what was held before is held after. ``--outage`` holds a stop of the hub's database to it:
 the part count in the store has no hole across the time the database was down.
 
+Stage 7 (FB-375): each record names where it belongs, and the hub knows the site's shifts.
+Every record of the sample machine carries the machine and the area its tag declares and
+the site its module declares, read from the site's own files and never from the shape of a
+tag path; forge-ot refused no tag definition; the hub counts no record as missing a context
+field; and the hub holds the newest version of the site's shift calendar and gives, for the
+time and the margin of each signal's newest record, a shift of that calendar that the
+answer's own times bear out. A shift is not stored on a record: it is asked for.
+
 Standard library only: it runs on a bare CI runner. ``--hub`` is the hub's address.
 """
 
@@ -39,6 +47,7 @@ from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_schedule
@@ -46,7 +55,8 @@ import machine_schedule
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    Get = Callable[[str, dict[str, str]], Any]
+    #: Ask the hub: a path and a query; with a third argument, that body is posted.
+    Get = Callable[..., Any]
 
 SITE = Path(__file__).resolve().parent
 #: The last part of a tag's path, and the signal of the schedule it carries.
@@ -718,13 +728,216 @@ def until_making(seconds: int, site: Path = SITE, *, limit: int = 900) -> int:
     raise LineBroken(f"the schedule has no {seconds} s of making parts in the next {limit} s")
 
 
-STAGES = (stage_1, stage_2, stage_3)
+# -- stage 7: each record names where it belongs, and the hub knows the site's shifts ------
+
+#: An instant far from any change of the clocks, at which the calendar is read the plain way.
+PLAIN_INSTANT = datetime(2026, 1, 15, 18, 0, 0, tzinfo=UTC)
+WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def declared(site: Path = SITE) -> tuple[str, dict[str, tuple[str, str]]]:
+    """What the site's files declare: its name, and each tag's machine and area."""
+    control = json.loads((site / "ot" / "ot-control.json").read_text(encoding="utf-8"))
+    places = {}
+    for file in sorted((site / "ot" / "tags").glob("*.tags.json")):
+        for tag in json.loads(file.read_text(encoding="utf-8")):
+            places[tag["path"]] = (tag.get("equipment_id"), tag.get("area"))
+    return control["site"], places
+
+
+def newest_calendar(site: Path = SITE) -> dict[str, Any]:
+    """The newest version of the site's shift calendar, as its files have it."""
+    documents = [
+        json.loads(file.read_text(encoding="utf-8"))
+        for file in sorted((site / "calendar").glob("*.json"))
+    ]
+    if not documents:
+        raise LineBroken("stage 7: the sample site has no shift calendar")
+    return max(documents, key=lambda document: document["version"])
+
+
+def plain_shift(calendar: dict[str, Any], instant: datetime) -> tuple[str, str] | None:
+    """The shift of an instant by the plainest reading of a calendar: its name and its date.
+
+    It reads the wall clock only, so it is right far from a change of the clocks and on a
+    date with no exception, which is where it is used.
+    """
+    local = instant.astimezone(ZoneInfo(calendar["timezone"]))
+    today, minute = local.date(), local.hour * 60 + local.minute
+    in_force = [p for p in calendar["patterns"] if p["from"] <= today.isoformat()][-1]
+    for shift in in_force["shifts"]:
+        days = shift.get("days", WEEK)
+        start, end = (int(shift[k][:2]) * 60 + int(shift[k][3:5]) for k in ("start", "end"))
+        over = end <= start
+        if WEEK[today.weekday()] in days and start <= minute < (1440 if over else end):
+            return shift["name"], today.isoformat()
+        if over and WEEK[(today.weekday() - 1) % 7] in days and minute < end:
+            return shift["name"], (today - timedelta(days=1)).isoformat()
+    return None
+
+
+def shift_differences(
+    get: Get, calendar: dict[str, Any], at: datetime, margin: float, what: str
+) -> list[str]:
+    """What the hub says of an instant's shift, held to the calendar and to its own times."""
+    said = get("/v1/context/shifts/resolve", {}, {"at": at.isoformat(), "margin_seconds": margin})
+    found = []
+    if (said["site"], said["calendar_version"]) != (calendar["site"], calendar["version"]):
+        found.append(
+            f"the hub answers by version {said['calendar_version']} of site {said['site']}; "
+            f"the site's newest calendar is version {calendar['version']} of {calendar['site']}"
+        )
+    names = {s["name"] for p in calendar["patterns"] for s in p["shifts"]}
+    names |= {s["name"] for e in calendar.get("exceptions", []) for s in e["shifts"]}
+    zone = ZoneInfo(calendar["timezone"])
+    first, last = at - timedelta(seconds=margin), at + timedelta(seconds=margin)
+
+    def wrong(shift: dict[str, Any]) -> str | None:
+        start, end = _moment(shift["start"]), _moment(shift["end"])
+        if shift["name"] not in names:
+            return f"shift {shift['name']!r} is not in the calendar"
+        if not start < end:
+            return f"shift {shift['name']!r} ends before it starts"
+        if shift["date"] != start.astimezone(zone).date().isoformat():
+            return f"shift {shift['name']!r} of {shift['date']} starts on another date"
+        if not (start <= last and end > first):
+            return f"shift {shift['name']!r} of {shift['date']} does not run then"
+        return None
+
+    if said["certain"]:
+        shift = said["shift"]
+        if shift is not None:
+            problem = wrong(shift)
+            if problem is None and not (
+                _moment(shift["start"]) <= first and last < _moment(shift["end"])
+            ):
+                problem = f"the hub is certain of shift {shift['name']!r}, and the margin leaves it"
+            if problem:
+                found.append(problem)
+    else:
+        if margin == 0:
+            found.append("the hub is not certain of the shift of an instant with no margin")
+        if len(said["candidates"]) + bool(said["none_planned"]) < 2:
+            found.append("the hub is not certain, and names fewer than two possibilities")
+        found += [problem for problem in map(wrong, said["candidates"]) if problem]
+    return [f"{what}: {one}" for one in found]
+
+
+def stage_7(
+    get: Get,
+    *,
+    site: Path = SITE,
+    wait: float = 90.0,
+    back: float = 120.0,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """Each record names where it belongs, and the hub knows the site's shifts.
+
+    Returns one line saying what it saw. What is right comes from the site's own files: its
+    tags, its module's configuration and its shift calendar.
+    """
+    site_name, places = declared(site)
+    tags = sample_tags(site)
+    calendar = newest_calendar(site)
+    deadline = time.monotonic() + wait
+    while True:
+        found: list[str] = []
+        seen = asked = 0
+        try:
+            info = get("/v1/info", {})
+            refused = ((info.get("ot_module") or {}).get("tags_refused") or {}).get("count")
+            if refused is None:
+                found.append("forge-ot's status does not say how many tag definitions it refused")
+            elif refused:
+                first = info["ot_module"]["tags_refused"]["first"][0]
+                found.append(
+                    f"forge-ot refused {refused} tag definition(s); the first, "
+                    f"{first['path']}: {first['cause']}"
+                )
+            holds = (info.get("shift_calendar") or {}).get("sites", {}).get(calendar["site"])
+            if holds is None:
+                cause = (info.get("shift_calendar") or {}).get("cause")
+                found.append(f"the hub holds no shift calendar of site {calendar['site']}: {cause}")
+            end = clock()
+            start = end - timedelta(seconds=back)
+            for path in tags:
+                expected = (*places[path], site_name)
+                name = path.rsplit("/", 1)[-1]
+                newest = get("/v1/records/latest", {"tag_path": path})["record"]
+                if newest is None:
+                    found.append(f"{name}: the store holds no record")
+                    continue
+                for record in (newest, *_history(get, path, start, end)):
+                    seen += 1
+                    context = record["context"]
+                    carried = (context["equipment_id"], context["area"], context["site"])
+                    if carried != expected:
+                        found.append(
+                            f"{name}: a record names machine, area and site {carried}; "
+                            f"its tag and its module declare {expected}"
+                        )
+                        break
+                    if context.get("shift_id") is not None:
+                        found.append(f"{name}: a record carries the shift {context['shift_id']!r}")
+                        break
+                if holds is not None:
+                    margin = newest["timestamp"].get("source_uncertainty_seconds") or 0.0
+                    found += shift_differences(get, calendar, _at(newest), margin, name)
+                    asked += 1
+            missing = get("/v1/ingest/stats", {})["pipeline"]["stats"]["missing_context"]
+            if missing:
+                found.append(
+                    f"the hub counts {missing} record(s) as missing a context field that "
+                    "their module's spec requires"
+                )
+            if holds is not None:
+                found += shift_differences(get, calendar, PLAIN_INSTANT, 0.0, "a plain instant")
+                said = get(
+                    "/v1/context/shifts/resolve",
+                    {},
+                    {"at": PLAIN_INSTANT.isoformat(), "margin_seconds": 0.0},
+                )["shift"]
+                plain = plain_shift(calendar, PLAIN_INSTANT)
+                if (None if said is None else (said["name"], said["date"])) != plain:
+                    found.append(
+                        f"at {PLAIN_INSTANT.isoformat()} the hub gives {said}; the calendar, "
+                        f"read plainly, gives {plain}"
+                    )
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+            found.append(f"the hub did not answer: {type(error).__name__}: {error}")
+        if not found:
+            break
+        if time.monotonic() >= deadline:
+            raise LineBroken(
+                "stage 7: a record does not name where it belongs, or the hub does not know "
+                "the site's shifts:\n  " + "\n  ".join(found[:8])
+            )
+        sleep(2.0)
+    return (
+        f"stage 7 holds: {seen} records of {len(tags)} signals each name the machine and area "
+        f"their tag declares and the site {site_name!r}, none read from a tag path and none "
+        "counted as missing context; the hub holds version "
+        f"{calendar['version']} of the site's shift calendar and gave the shift of {asked} "
+        "records' times with their margins, none stored on a record"
+    )
+
+
+STAGES = (stage_1, stage_2, stage_3, stage_7)
 
 
 def over_http(hub: str) -> Get:
-    def get(path: str, query: dict[str, str]) -> Any:
+    def get(path: str, query: dict[str, str], body: dict[str, Any] | None = None) -> Any:
         url = f"{hub.rstrip('/')}{path}?{urllib.parse.urlencode(query)}"
-        with urllib.request.urlopen(url, timeout=10) as answer:
+        request: Any = url
+        if body is not None:
+            request = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+        with urllib.request.urlopen(request, timeout=10) as answer:
             return json.loads(answer.read().decode("utf-8"))
 
     return get
@@ -759,6 +972,7 @@ def main(arguments: list[str] | None = None) -> int:
         stage_1,
         stage_2,
         partial(stage_3, store=options.record_store, kept=kept, outage=outage),
+        stage_7,
     )
     try:
         for stage in stages:

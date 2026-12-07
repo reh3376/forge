@@ -1,0 +1,16 @@
+{
+  "site": "sample01",
+  "version": 1,
+  "timezone": "America/Chicago",
+  "patterns": [
+    {
+      "from": "2020-01-01",
+      "shifts": [
+        {"name": "day", "start": "06:00", "end": "14:00"},
+        {"name": "late", "start": "14:00", "end": "22:00"},
+        {"name": "night", "start": "22:00", "end": "06:00"}
+      ]
+    }
+  ],
+  "exceptions": []
+}

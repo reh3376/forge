@@ -14,20 +14,16 @@ for correct interpretation.
 
 from forge_ot.context.record_builder import build_ot_record
 from forge_ot.context.resolvers import (
-    AreaResolver,
     BatchContextResolver,
     EnrichmentContext,
     EnrichmentPipeline,
-    EquipmentResolver,
     OperatingModeResolver,
 )
 
 __all__ = [
-    "AreaResolver",
     "BatchContextResolver",
     "EnrichmentContext",
     "EnrichmentPipeline",
-    "EquipmentResolver",
     "OperatingModeResolver",
     "build_ot_record",
 ]

@@ -62,8 +62,18 @@ def write_tags(tmp_path: Path) -> Path:
                     "data_type": "Float",
                     "opcua_node_id": "ns=2;s=TIT_2010.SP",
                     "connection_name": "WHK01",
+                    "equipment_id": "Cooker01",
+                    "area": "cooker",
                 },
-                {"tag_type": "memory", "path": "WH/WHK01/Cooker01/Note", "data_type": "String"},
+                {
+                    "tag_type": "memory",
+                    "path": "WH/WHK01/Cooker01/Note",
+                    "data_type": "String",
+                    "equipment_id": "Cooker01",
+                    "area": "cooker",
+                },
+                # a tag that does not say where it belongs is refused, and the module says so
+                {"tag_type": "memory", "path": "WH/WHK01/Cooker01/Stray", "data_type": "String"},
             ]
         ),
         encoding="utf-8",
@@ -87,6 +97,10 @@ def test_ot_module_is_mounted_started_and_stopped(tmp_path, monkeypatch, no_grpc
 
     with TestClient(app) as client:
         assert host.started and host.tags_loaded == 2
+        assert [str(refusal) for refusal in host.tags_refused] == [
+            "tag 'WH/WHK01/Cooker01/Stray' in cooker01.tags.json is refused: "
+            "it declares no machine (equipment_id)"
+        ]
         assert host.control_runtime is not None and host.control_runtime.started
 
         status = client.get("/api/v1/ot/control/status")
@@ -100,6 +114,17 @@ def test_ot_module_is_mounted_started_and_stopped(tmp_path, monkeypatch, no_grpc
         assert "forge-ot" in {a["adapter_id"] for a in adapters}
         info = client.get("/v1/info").json()
         assert info["ot_module"]["started"] is True and info["ot_module"]["tags_loaded"] == 2
+        assert info["ot_module"]["tags_refused"] == {
+            "count": 1,
+            "first": [
+                {
+                    "file": "cooker01.tags.json",
+                    "path": "WH/WHK01/Cooker01/Stray",
+                    "cause": "it declares no machine (equipment_id)",
+                }
+            ],
+        }
+        assert info["ot_module"]["adapter_state"] == "DEGRADED"
         # with the hub's link server off the hosted module sends nothing, and says so (FB-373)
         assert info["ot_module"]["hub_link"] == {
             "state": "not linked",

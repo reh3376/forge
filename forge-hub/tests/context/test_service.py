@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from forge_hub.context.calendar import Calendars, ShiftCalendar
 from forge_hub.context.service import create_context_app
 
 
@@ -203,30 +206,96 @@ class TestModeEndpoints:
         assert resp.status_code == 404
 
 
+CALENDAR = {
+    "site": "sample01",
+    "version": 1,
+    "timezone": "America/Chicago",
+    "patterns": [
+        {
+            "from": "2026-01-01",
+            "shifts": [
+                {"name": "day", "start": "06:00", "end": "14:00"},
+                {"name": "late", "start": "14:00", "end": "22:00"},
+                {"name": "night", "start": "22:00", "end": "06:00"},
+            ],
+        }
+    ],
+}
+
+
+def calendar_of(**changes):
+    return ShiftCalendar.model_validate_json(json.dumps({**CALENDAR, **changes}))
+
+
+@pytest.fixture
+async def with_calendar():
+    """The context routes of a hub that holds two versions of one site's calendar."""
+    moved = calendar_of(version=2, exceptions=[{"date": "2026-12-25", "shifts": []}])
+    app = create_context_app(calendars=Calendars.of(calendar_of(), moved))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
 class TestShiftEndpoint:
-    @pytest.mark.asyncio
-    async def test_resolve_day_shift(self, client):
-        resp = await client.post(
-            "/v1/context/shifts/resolve",
-            json={
-                "timestamp": "2026-04-15T14:00:00Z",
-                "site": "WHK-Main",
-            },
-        )
-        assert resp.status_code == 200
-        assert resp.json()["shift"] == "Day"
+    """The shift of an instant, worked out from the site's calendar (FB-375)."""
+
+    URL = "/v1/context/shifts/resolve"
 
     @pytest.mark.asyncio
-    async def test_resolve_night_shift(self, client):
-        resp = await client.post(
-            "/v1/context/shifts/resolve",
-            json={
-                "timestamp": "2026-04-15T23:00:00Z",
-                "site": "WHK-Main",
-            },
+    async def test_the_shift_of_an_instant_with_the_calendar_that_says_so(self, with_calendar):
+        resp = await with_calendar.post(self.URL, json={"at": "2026-12-07T16:00:00Z"})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["certain"] is True and body["candidates"] == [] and not body["none_planned"]
+        assert body["shift"] == {
+            "name": "day",
+            "date": "2026-12-07",
+            "start": "2026-12-07T12:00:00Z",
+            "end": "2026-12-07T20:00:00Z",
+        }
+        assert (body["site"], body["calendar_version"]) == ("sample01", 2)
+        assert body["calendar_hash"].startswith("sha256:") and body["margin_seconds"] == 0.0
+
+    @pytest.mark.asyncio
+    async def test_a_margin_that_crosses_an_edge_is_not_given_one_shift(self, with_calendar):
+        """The owner's example: 05:59:59.6 by the site's clock, known to within a second."""
+        resp = await with_calendar.post(
+            self.URL, json={"at": "2026-12-07T11:59:59.600Z", "margin_seconds": 1}
         )
-        assert resp.status_code == 200
-        assert resp.json()["shift"] == "Night"
+        body = resp.json()
+        assert resp.status_code == 200 and body["certain"] is False and body["shift"] is None
+        assert [c["name"] for c in body["candidates"]] == ["night", "day"]
+        assert body["candidates"][0]["date"] == "2026-12-06" and body["none_planned"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_named_version_answers_by_that_version(self, with_calendar):
+        christmas = {"at": "2026-12-25T16:00:00Z"}
+        newest = (await with_calendar.post(self.URL, json=christmas)).json()
+        first = (await with_calendar.post(self.URL, json={**christmas, "version": 1})).json()
+        assert newest["certain"] and newest["shift"] is None and newest["calendar_version"] == 2
+        assert first["shift"]["name"] == "day" and first["calendar_version"] == 1
+        assert first["calendar_hash"] != newest["calendar_hash"]
+
+    @pytest.mark.asyncio
+    async def test_what_the_hub_cannot_answer_is_refused_with_its_cause(self, with_calendar):
+        cases = [
+            ({"at": "2026-12-07T16:00:00Z", "version": 9}, 404, "has no calendar version 9"),
+            ({"at": "2026-12-07T16:00:00Z", "site": "elsewhere"}, 404, "holds no calendar of"),
+            ({"at": "2025-06-01T16:00:00Z"}, 422, "begins on 2026-01-01"),
+            ({"at": "2026-12-07T16:00:00"}, 422, "timezone"),
+            ({"at": "2026-12-07T16:00:00Z", "margin_seconds": -1}, 422, "greater than or equal"),
+            ({"timestamp": "2026-12-07T16:00:00Z"}, 422, "at"),
+        ]
+        for request, status, cause in cases:
+            resp = await with_calendar.post(self.URL, json=request)
+            assert resp.status_code == status, (request, resp.text)
+            assert cause in resp.text, (request, resp.text)
+
+    @pytest.mark.asyncio
+    async def test_a_hub_with_no_calendar_says_so(self, client):
+        resp = await client.post(self.URL, json={"at": "2026-12-07T16:00:00Z"})
+        assert resp.status_code == 503
+        assert "was given no place to read a shift calendar from" in resp.json()["detail"]
 
 
 class TestEnrichEndpoint:
@@ -246,7 +315,6 @@ class TestEnrichEndpoint:
             "/v1/context/enrich",
             json={
                 "equipment_id": "FERM-001",
-                "source_time": "2026-04-15T14:00:00Z",
             },
         )
         assert resp.status_code == 200

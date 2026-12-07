@@ -455,6 +455,7 @@ class TestControlComposition:
 
     def _control_doc(self):
         return {
+            "site": "site01",
             "mqtt": {"mode": "none"},
             "write_tags": [
                 {"tag_path": self.SP, "data_type": "FLOAT", "min_value": 0, "max_value": 212}
@@ -601,14 +602,27 @@ class TestControlComposition:
         assert manager.judge("WHK01").clock_id == "device:WHK01"
 
     @pytest.mark.asyncio
-    async def test_area_rules_configure_the_area_resolver(self, mock_registry):
-        adapter = OTModuleAdapter(registry=mock_registry)
-        await adapter.configure(
-            {
-                "area_rules": [
-                    {"pattern": r"WH/WHK01/Cooker01/.*", "area": "Cookhouse", "site": "WH"}
-                ]
-            }
+    async def test_the_site_of_every_record_is_the_one_the_control_config_declares(
+        self, mock_registry
+    ):
+        """Nothing about where a value belongs is read from its tag path (FB-375): the site is
+        the configuration's, the machine and the area are the tag's own."""
+        from forge_ot.control import ControlDependencies
+
+        adapter = OTModuleAdapter(
+            registry=mock_registry,
+            control=ControlDependencies(write_dispatcher=AsyncMock(), tag_io=self._Plc()),
         )
-        ctx = adapter._enrichment.enrich("WH/WHK01/Cooker01/TIT_2010/SP")
-        assert ctx.area == "Cookhouse" and ctx.site == "WH"
+        assert adapter._enrichment.site is None  # nothing has declared it yet
+        await adapter.configure({"control_config": self._control_doc()})
+        assert adapter._enrichment.site == "site01"
+        tag = StandardTag(
+            path="Other/Elsewhere/Deep/Down/Out_PV",
+            opcua_node_id="ns=2;s=x",
+            connection_name="PLC1",
+            equipment_id="Cooker01",
+            area="Cookhouse",
+        )
+        ctx = adapter._enrichment.enrich(tag)
+        assert (ctx.site, ctx.area, ctx.equipment_id) == ("site01", "Cookhouse", "Cooker01")
+        assert adapter.manifest.data_contract.context_fields == ["area", "equipment_id", "site"]

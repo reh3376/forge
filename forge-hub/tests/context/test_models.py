@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import time
-
 from forge_hub.context.models import (
     Batch,
     BatchStatus,
@@ -11,8 +9,6 @@ from forge_hub.context.models import (
     EquipmentStatus,
     ModeState,
     OperatingMode,
-    ShiftDefinition,
-    ShiftSchedule,
 )
 
 
@@ -68,22 +64,6 @@ class TestBatch:
 class TestBatchStatus:
     def test_values(self):
         assert len(BatchStatus) == 4
-
-
-class TestShiftDefinition:
-    def test_frozen(self):
-        sd = ShiftDefinition(name="Day", start_time=time(6, 0), end_time=time(18, 0))
-        assert sd.timezone == "America/Kentucky/Louisville"
-        import pytest
-
-        with pytest.raises(AttributeError):
-            sd.name = "Night"  # type: ignore[misc]
-
-
-class TestShiftSchedule:
-    def test_defaults(self):
-        ss = ShiftSchedule(site="WHK-Main")
-        assert ss.shifts == []
 
 
 class TestOperatingMode:

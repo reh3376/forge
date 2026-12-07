@@ -18,19 +18,20 @@ Endpoints:
     POST   /v1/context/batches/{id}/complete — Complete a batch
     POST   /v1/context/modes               — Set equipment mode
     GET    /v1/context/modes/{equipment_id} — Get equipment mode
-    POST   /v1/context/shifts/resolve       — Resolve shift for timestamp
+    POST   /v1/context/shifts/resolve       — The shift an instant falls in, by the site's calendar
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, AwareDatetime, BaseModel, Field
 
 from forge_core.models.contextual_record import RecordContext
 from forge_hub.context.batch import BatchStore, InMemoryBatchStore
+from forge_hub.context.calendar import Calendars, NoCalendarError, NotCoveredError, ShiftInstance
 from forge_hub.context.enrichment import ContextEnricher
 from forge_hub.context.equipment import EquipmentStore, InMemoryEquipmentStore
 from forge_hub.context.mode import InMemoryModeStore, ModeStore
@@ -40,9 +41,7 @@ from forge_hub.context.models import (
     EquipmentStatus,
     ModeState,
     OperatingMode,
-    ShiftSchedule,
 )
-from forge_hub.context.shift import build_louisville_schedule, resolve_shift
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -67,7 +66,6 @@ class EnrichRequest(BaseModel):
     event_type: str | None = None
     event_timestamp: datetime | None = None
     work_order_id: str | None = None
-    source_time: datetime | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -161,18 +159,49 @@ class ModeResponse(BaseModel):
 
 
 class ShiftResolveRequest(BaseModel):
-    """Request to resolve shift for a timestamp."""
+    """Which shift does an instant fall in, by a site's calendar (FB-375)?"""
 
-    timestamp: datetime
-    site: str = "WHK-Main"
+    #: the instant, with its zone; one without a zone is refused, never guessed (one clock)
+    at: AwareDatetime
+    #: how far the instant may lie from ``at``, either way: a record's
+    #: ``source_uncertainty_seconds``
+    margin_seconds: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    #: the site; may be left out when the hub holds the calendar of one site
+    site: str | None = None
+    #: the calendar version; the newest when left out
+    version: int | None = Field(default=None, ge=1)
+
+
+class ShiftOut(BaseModel):
+    """One shift on one date."""
+
+    name: str
+    date: date
+    start: datetime
+    end: datetime
 
 
 class ShiftResolveResponse(BaseModel):
-    """Shift resolution response."""
+    """The shift of an instant, and the calendar version that says so.
 
-    shift: str | None
+    ``certain`` with a ``shift``: the whole margin lies in that shift. ``certain`` with no
+    shift: the calendar plans none in the margin. Not ``certain``: the margin touches each
+    of ``candidates`` and, when ``none_planned`` is set, a time with no shift.
+    """
+
     site: str
-    timestamp: datetime
+    calendar_version: int
+    calendar_hash: str
+    at: datetime
+    margin_seconds: float
+    certain: bool
+    shift: ShiftOut | None
+    candidates: list[ShiftOut]
+    none_planned: bool
+
+
+def _shift_out(instance: ShiftInstance) -> ShiftOut:
+    return ShiftOut(name=instance.name, date=instance.date, start=instance.start, end=instance.end)
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +246,7 @@ def build_context_router(
     equipment_store: EquipmentStore | None = None,
     batch_store: BatchStore | None = None,
     mode_store: ModeStore | None = None,
-    shift_schedule: ShiftSchedule | None = None,
+    calendars: Calendars | None = None,
     *,
     write_dependencies: Sequence[Any] | None = None,
 ) -> APIRouter:
@@ -225,15 +254,16 @@ def build_context_router(
 
     ``write_dependencies`` (FastAPI ``Depends(...)`` objects) guard every
     route that changes state; ``enrich`` and ``shifts/resolve`` only compute
-    and stay open to any authenticated caller.
+    and stay open to any authenticated caller. ``calendars`` are the shift
+    calendars the hub holds; with none, ``shifts/resolve`` says why it cannot answer.
     """
     _equipment: EquipmentStore = equipment_store or InMemoryEquipmentStore()
     _batches: BatchStore = batch_store or InMemoryBatchStore()
     _modes: ModeStore = mode_store or InMemoryModeStore()
-    _schedule: ShiftSchedule = shift_schedule or build_louisville_schedule()
+    _calendars: Calendars = calendars if calendars is not None else Calendars()
     write = list(write_dependencies or ())
 
-    _enricher = ContextEnricher(_equipment, _batches, _modes, _schedule)
+    _enricher = ContextEnricher(_equipment, _batches, _modes)
 
     router = APIRouter(tags=["context"])
 
@@ -256,7 +286,7 @@ def build_context_router(
             work_order_id=req.work_order_id,
             extra=req.extra,
         )
-        result = await _enricher.enrich(context, source_time=req.source_time)
+        result = await _enricher.enrich(context)
         ctx = result.context
         return EnrichResponse(
             equipment_id=ctx.equipment_id,
@@ -416,11 +446,30 @@ def build_context_router(
     async def resolve_shift_endpoint(
         req: ShiftResolveRequest,
     ) -> ShiftResolveResponse:
-        shift_name = resolve_shift(_schedule, req.timestamp)
+        """The shift an instant falls in, worked out from the site's calendar (FB-375).
+
+        Nothing is read from a record and nothing is stored: the answer names the calendar
+        version and its hash, so whoever keeps it can say which calendar it came from.
+        """
+        try:
+            calendar = _calendars.get(req.site, req.version)
+        except NoCalendarError as error:
+            status = 503 if error.missing == "calendar" else 404
+            raise HTTPException(status_code=status, detail=str(error)) from error
+        try:
+            answer = calendar.shift_of(req.at, timedelta(seconds=req.margin_seconds))
+        except NotCoveredError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
         return ShiftResolveResponse(
-            shift=shift_name,
-            site=req.site,
-            timestamp=req.timestamp,
+            site=calendar.site,
+            calendar_version=calendar.version,
+            calendar_hash=calendar.hash,
+            at=req.at,
+            margin_seconds=req.margin_seconds,
+            certain=answer.certain,
+            shift=_shift_out(answer.shift) if answer.shift is not None else None,
+            candidates=[_shift_out(candidate) for candidate in answer.candidates],
+            none_planned=answer.none_planned,
         )
 
     return router
@@ -430,7 +479,7 @@ def create_context_app(
     equipment_store: EquipmentStore | None = None,
     batch_store: BatchStore | None = None,
     mode_store: ModeStore | None = None,
-    shift_schedule: ShiftSchedule | None = None,
+    calendars: Calendars | None = None,
 ) -> FastAPI:
     """Create the Context Engine as a standalone FastAPI application."""
     app = FastAPI(
@@ -438,7 +487,5 @@ def create_context_app(
         description="F21 — Context Engine Service for Forge",
         version="0.1.0",
     )
-    app.include_router(
-        build_context_router(equipment_store, batch_store, mode_store, shift_schedule)
-    )
+    app.include_router(build_context_router(equipment_store, batch_store, mode_store, calendars))
     return app

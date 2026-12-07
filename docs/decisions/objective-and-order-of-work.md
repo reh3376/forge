@@ -1,6 +1,6 @@
 # The primary objective, and the order of work it sets — design record
 
-**Status:** approved by reh3376 on 2026-12-03. The owner settled the objective and answered the eight decisions of §9 one at a time on 2026-12-02, said "go" to the first item (§4, item 0) on 2026-12-03, and signed the record: "signed, go"; the status line was set on that word. What is tagged **[PROPOSED]** is approved with it. The decisions listed in §9 as later, and O-9's timing (§4), stay the owner's, each at its own gate. **2026-12-04:** O-9's timing is answered by the owner, "With the alarm pipeline", as §4 proposed; it is recorded in `docs/decisions/ordering-events-across-clocks.md` §11.
+**Status:** approved by reh3376 on 2026-12-03. The owner settled the objective and answered the eight decisions of §9 one at a time on 2026-12-02, said "go" to the first item (§4, item 0) on 2026-12-03, and signed the record: "signed, go"; the status line was set on that word. What is tagged **[PROPOSED]** is approved with it. The decisions listed in §9 as later, and O-9's timing (§4), stay the owner's, each at its own gate. **2026-12-04:** O-9's timing is answered by the owner, "With the alarm pipeline", as §4 proposed; it is recorded in `docs/decisions/ordering-events-across-clocks.md` §11. **2026-12-07:** decision 9 is answered by the owner at FB-375's gate 1, "Worked out for the figure" (§9).
 **Participants:** reh3376 (owner, decides and signs), Claude (researches, proposes)
 
 Every statement is tagged **[OWNER]** (the owner's words or decision), **[FACT]** (what the code or a signed record shows, read on 2026-12-02 at `4185bf97`, a local commit that is not pushed), **[PROPOSED]** (Claude's proposal, for the owner to read before signing) or **[OPEN]** (a question still the owner's).
@@ -63,7 +63,7 @@ Three candidates, each working alone from the audit, converged on one shape: the
 
 2. **FB-419, at its own gate 1.** A value read again after a restart is stored twice. A stable record id is not enough: the store's key is the id with the record's time, and the two copies carry different judged times. What one observation is, and where a repeat is recognised, is a design question. It stays on the path: it can make the line's restart check fail at random and makes a figure's input count inexact. Size: medium.
 
-3. **Step 7, reduced (FB-375).** The machine comes from the tag's declared equipment, on arrival. **[OPEN]** Whether the shift is stamped on arrival, as `docs/VISION.md` says today, or worked out from master time and its margin against a versioned calendar when a figure is computed: §9, decision 9. Either way the calendar becomes versioned site data; today it is code. Size: medium.
+3. **Step 7, reduced (FB-375).** The machine comes from the tag's declared equipment, on arrival. **[OPEN]** Whether the shift is stamped on arrival, as `docs/VISION.md` says today, or worked out from master time and its margin against a versioned calendar when a figure is computed: §9, decision 9. *Answered 2026-12-07: worked out when a figure is computed (§9, decision 9).* Either way the calendar becomes versioned site data; today it is code. Size: medium.
 
 4. **Step 8 (FB-376): OEE as a data product, served first on the existing read route and the command line.** A figure carries its value, its window, the version of its definition (an OEE document and a governed state table), the calendar version and its input measure. Its identity is its product, definition version, calendar version and window, so computing it again replaces it. What the attack showed this needs:
    - **A read of each signal's value as of the window's start.** The machine writes a value only when it changes, and its design speed once. Without the value in force before the window the figure is wrong by up to 8,033 points. No such read exists (FB-435).
@@ -158,7 +158,7 @@ Answered:
 
 **[OPEN]** Later, each at its own gate:
 
-9. Step 7: the shift stamped on arrival, or worked out when a figure is computed (the second amends `docs/VISION.md`, lines 39, 43 and 231).
+9. Step 7: the shift stamped on arrival, or worked out when a figure is computed (the second amends `docs/VISION.md`, lines 39, 43 and 231). **[OWNER]** 2026-12-07, at FB-375's gate 1: "Worked out for the figure". A record keeps its time and its margin; the shift calendar is versioned site data; a figure says which calendar version it used; a corrected calendar is a new version and the figure is computed again, with no record rewritten; a value whose margin crosses a shift's edge counts in the figure's measure as uncertain. The vision is amended with a dated note: a record's shift is served on request, not stored on it.
 10. Step 5: the acting subject, and whether the strength of a sign-in follows the kind of credential instead of a person's role (D-21 SF-7), so that a participant that is not a person has a path.
 11. Step 6: the two schema releases and forge-display's module specs.
 12. After the line: the alarm pipeline's shape; whether the interim bridge is retired (FB-286).
