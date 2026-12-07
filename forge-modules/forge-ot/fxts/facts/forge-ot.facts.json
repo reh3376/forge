@@ -215,7 +215,7 @@
     "context_fields": [
       "area",
       "equipment_id",
-      "operating_mode"
+      "site"
     ],
     "optional_context_fields": [
       "tag_path",
@@ -224,7 +224,7 @@
       "server_timestamp",
       "data_type",
       "node_class",
-      "site",
+      "operating_mode",
       "batch_id",
       "lot_id",
       "recipe_id",
@@ -346,9 +346,9 @@
       "collected_at": "2026-04-08T10:30:00Z",
       "context": {
         "area": "Distillery01",
-        "equipment_id": "LIT_6050B",
+        "equipment_id": "Utility01",
         "operating_mode": "PRODUCTION",
-        "site": "WH",
+        "site": "sample01",
         "tag_path": "WH/WHK01/Distillery01/Utility01/LIT_6050B/Out_PV",
         "quality_code": "GOOD",
         "source_timestamp": "2026-04-08T10:29:59.842Z",
@@ -372,21 +372,24 @@
   "context_mapping": {
     "mappings": [
       {
-        "source_field": "node.tag_path",
+        "source_field": "tag.area",
         "context_field": "area",
-        "transform": "area_from_path",
-        "description": "The area the tag belongs to, from the tag path by the site's area rules, or from the path's hierarchy when no rule matches (AreaResolver)."
+        "description": "The area the tag's machine stands in, as the tag's definition declares it. Nothing is read from the shape of the tag path; a tag that declares no area is refused when the site's tags are loaded."
       },
       {
-        "source_field": "node.tag_path",
+        "source_field": "tag.equipment_id",
         "context_field": "equipment_id",
-        "transform": "equipment_from_path",
-        "description": "The equipment the tag belongs to, from the tag path by the site's equipment rules, or from the path's hierarchy when no rule matches (EquipmentResolver)."
+        "description": "The machine the tag belongs to, as the tag's definition declares it. Nothing is read from the shape of the tag path; a tag that declares no machine, or puts a machine in a second area, is refused when the site's tags are loaded."
+      },
+      {
+        "source_field": "config.site",
+        "context_field": "site",
+        "description": "The site the module runs at, as its control configuration declares it. It has no default: a configuration that declares none is refused."
       },
       {
         "source_field": "area.operating_mode",
         "context_field": "operating_mode",
-        "description": "The operating mode of the tag's area at the time of the value, set from PLC state tags or by the MES (OperatingModeResolver)."
+        "description": "The operating mode of the tag's area at the time of the value, when a PLC state tag or the MES has set one. The module states none until then, so the field is optional."
       },
       {
         "source_field": "node.value",
@@ -956,10 +959,19 @@
   },
   "integrity": {
     "hash_method": "sha256-c14n-v1",
-    "spec_hash": "1e70722f39a8d732764d934616f92d5220dce64281bdb6e566c18298b8737632",
+    "spec_hash": "5563f7367e89742eccc7ef9410143e7004fdba19365e2db1a3f8c5e460172a3c",
     "hash_state": "approved",
-    "previous_hash": "d05c30b6a6b1d720b6d42fbd4a8a581c94c3847930cf978261ea13173b65d893",
+    "previous_hash": "1e70722f39a8d732764d934616f92d5220dce64281bdb6e566c18298b8737632",
     "change_history": [
+      {
+        "previous_hash": "1e70722f39a8d732764d934616f92d5220dce64281bdb6e566c18298b8737632",
+        "new_hash": "5563f7367e89742eccc7ef9410143e7004fdba19365e2db1a3f8c5e460172a3c",
+        "changed_at": "2026-12-07T16:52:26Z",
+        "source": "agent",
+        "changed_by": "claude-mythos-5-2",
+        "change_type": "content",
+        "reason": "FB-375: a record's area and machine are what its tag declares and its site is what the module's configuration declares, never read from the tag path; site is required; operating_mode is optional, since the module states none until something sets it; the sample and the mappings say so"
+      },
       {
         "previous_hash": "d05c30b6a6b1d720b6d42fbd4a8a581c94c3847930cf978261ea13173b65d893",
         "new_hash": "1e70722f39a8d732764d934616f92d5220dce64281bdb6e566c18298b8737632",
@@ -977,20 +989,11 @@
         "changed_by": "claude-mythos-5-2",
         "change_type": "structural",
         "reason": "FB-079 (D-8, the owner 2026-11-23: only new meanings): written against FACTS 0.2.0. Existing words where the schema has one (tier OT, the six module states, auth none and basic, contextual_record with the adapter's three context fields, mqtt and rest for the acknowledgement topic and the bridge, computed and enum_normalize rules); the write source has mode write; what is not a source of data (alarm outputs, the write path and its audit, recipe write, the comparison, the script engine), the OPC UA specifics, the PLC connection states and two sample records are kept under metadata"
-      },
-      {
-        "previous_hash": "11ade06eeebfa480739b80c746e53e4254e7773bf364e23722ea873f29a0574d",
-        "new_hash": "e6548e1573f875475cfcf9b174a6044828b95060de68f802383e9744a87f81ab",
-        "changed_at": "2026-11-18T17:01:10Z",
-        "source": "agent",
-        "changed_by": "claude-mythos-5-2",
-        "change_type": "content",
-        "reason": "Owner review 2026-11-18: the OT module's one id is forge-ot (FB-144)"
       }
     ],
     "schema_version": "0.2.0",
     "schema_hash": "3bd3ba948e644e3f93d394fcb21390cb25799a9bd25ba298347ab3416dc24bac",
     "approved_by": "reh3376",
-    "approved_at": "2026-11-23T18:34:09Z"
+    "approved_at": "2026-12-07T17:38:24Z"
   }
 }

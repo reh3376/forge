@@ -7,7 +7,7 @@ and operating mode definitions.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -74,32 +74,6 @@ class Batch:
     ended_at: datetime | None = None
     material_ids: list[str] = field(default_factory=list)
     attributes: dict[str, Any] = field(default_factory=dict)
-
-
-# ---------------------------------------------------------------------------
-# Shift
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class ShiftDefinition:
-    """A named shift with start/end times.
-
-    Times are in the facility's local timezone.
-    """
-
-    name: str
-    start_time: time
-    end_time: time
-    timezone: str = "America/Kentucky/Louisville"
-
-
-@dataclass
-class ShiftSchedule:
-    """A set of shift definitions for a site."""
-
-    site: str
-    shifts: list[ShiftDefinition] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

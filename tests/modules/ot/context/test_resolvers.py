@@ -1,107 +1,18 @@
-"""Tests for context resolvers — area, equipment, batch, mode, and pipeline."""
+"""Tests for forge-ot's context: the batch and mode resolvers, and the pipeline.
+
+Where a value belongs is declared (FB-375): the machine and the area by the tag, the site by
+the module's configuration. Nothing is read from the shape of a tag path.
+"""
+
+import pytest
 
 from forge_ot.context.resolvers import (
-    AreaResolver,
-    AreaRule,
     BatchContextResolver,
     EnrichmentContext,
     EnrichmentPipeline,
-    EquipmentResolver,
-    EquipmentRule,
     OperatingModeResolver,
 )
-
-# ---------------------------------------------------------------------------
-# AreaResolver
-# ---------------------------------------------------------------------------
-
-
-class TestAreaResolver:
-    def test_default_extraction_from_path(self):
-        """Default heuristic: {site}/{connection}/{area}/..."""
-        resolver = AreaResolver()
-        area, site = resolver.resolve("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert area == "Distillery01"
-        assert site == "WH"
-
-    def test_default_extraction_short_path(self):
-        resolver = AreaResolver()
-        area, site = resolver.resolve("WH/WHK01")
-        assert area is None
-        assert site == "WH"
-
-    def test_explicit_rule_match(self):
-        resolver = AreaResolver(
-            rules=[
-                AreaRule(pattern="WH/WHK01/Distillery01/.*", area="Distillery", site="WHK"),
-                AreaRule(pattern="WH/WHK01/Granary01/.*", area="Granary", site="WHK"),
-            ]
-        )
-        area, site = resolver.resolve("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert area == "Distillery"
-        assert site == "WHK"
-
-    def test_explicit_rule_second_match(self):
-        resolver = AreaResolver(
-            rules=[
-                AreaRule(pattern="WH/WHK01/Distillery01/.*", area="Distillery", site="WHK"),
-                AreaRule(pattern="WH/WHK01/Granary01/.*", area="Granary", site="WHK"),
-            ]
-        )
-        area, _site = resolver.resolve("WH/WHK01/Granary01/TIT_1010/Out_PV")
-        assert area == "Granary"
-
-    def test_explicit_rule_no_match(self):
-        resolver = AreaResolver(
-            rules=[
-                AreaRule(pattern="WH/WHK01/Distillery01/.*", area="Distillery", site="WHK"),
-            ]
-        )
-        area, site = resolver.resolve("WH/WHK02/Unknown/Tag")
-        assert area is None
-        assert site is None
-
-    def test_empty_path(self):
-        resolver = AreaResolver()
-        area, _site = resolver.resolve("")
-        assert area is None
-
-
-# ---------------------------------------------------------------------------
-# EquipmentResolver
-# ---------------------------------------------------------------------------
-
-
-class TestEquipmentResolver:
-    def test_default_extraction(self):
-        """Default: equipment is second-to-last segment."""
-        resolver = EquipmentResolver()
-        equip = resolver.resolve("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert equip == "TIT_2010"
-
-    def test_default_short_path(self):
-        resolver = EquipmentResolver()
-        equip = resolver.resolve("Out_PV")
-        assert equip is None
-
-    def test_explicit_rule_with_named_group(self):
-        resolver = EquipmentResolver(
-            rules=[
-                EquipmentRule(pattern=r".*/(?P<equip>[A-Z]+_\d+)/Out_.*"),
-            ]
-        )
-        equip = resolver.resolve("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert equip == "TIT_2010"
-
-    def test_explicit_rule_static_id(self):
-        resolver = EquipmentResolver(
-            rules=[
-                EquipmentRule(pattern="WH/WHK01/Utility/.*", equipment_id="UTILITY-SYSTEM"),
-            ]
-        )
-        equip = resolver.resolve("WH/WHK01/Utility/Boiler/Temp")
-        assert equip == "UTILITY-SYSTEM"
-
+from forge_ot.tag_engine.models import MemoryTag
 
 # ---------------------------------------------------------------------------
 # BatchContextResolver
@@ -175,95 +86,82 @@ class TestOperatingModeResolver:
 # ---------------------------------------------------------------------------
 
 
+def declared(
+    path: str = "SMP/sample01/Packaging/Filler01/StateCurrent",
+    *,
+    equipment_id: str = "Filler01",
+    area: str = "Packaging",
+) -> MemoryTag:
+    return MemoryTag(path=path, equipment_id=equipment_id, area=area)
+
+
 class TestEnrichmentPipeline:
-    def test_full_enrichment(self):
-        """Pipeline resolves all context fields from a single tag path."""
-        batch_resolver = BatchContextResolver()
-        batch_resolver.set_active_batch(
-            "Distillery01", batch_id="B2026-0408-001", lot_id="L-001", recipe_id="R-BOURBON-01"
+    def test_the_place_is_what_is_declared(self):
+        """The machine and the area are the tag's; the site is the configuration's."""
+        ctx = EnrichmentPipeline(site="sample01").enrich(declared())
+        assert isinstance(ctx, EnrichmentContext)
+        assert (ctx.site, ctx.area, ctx.equipment_id) == ("sample01", "Packaging", "Filler01")
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "StateCurrent",
+            "Filler01/StateCurrent",
+            "SMP/sample01/Packaging/Filler01/StateCurrent",
+            "SMP/sample01/Packaging/Filler01/Status/StateCurrent",
+            "Other/Elsewhere/Warehouse/Crane07/Admin/Deep/StateCurrent",
+            "",
+        ],
+    )
+    def test_nothing_is_read_from_the_shape_of_the_path(self, path):
+        """A tag one level deeper, or named after another machine, belongs where it says."""
+        ctx = EnrichmentPipeline(site="sample01").enrich(declared(path))
+        assert (ctx.site, ctx.area, ctx.equipment_id) == ("sample01", "Packaging", "Filler01")
+
+    def test_a_pipeline_given_no_site_states_none(self):
+        """Before a configuration declares the site, a record names none: it is not guessed."""
+        pipeline = EnrichmentPipeline()
+        assert pipeline.site is None
+        ctx = pipeline.enrich(declared())
+        assert ctx.site is None and ctx.equipment_id == "Filler01" and ctx.area == "Packaging"
+
+    def test_a_tag_built_in_code_with_no_place_states_none(self):
+        """Such a tag cannot come from a site's files (the load refuses it); built in code it
+        states nothing, and nothing is made up for it."""
+        ctx = EnrichmentPipeline(site="sample01").enrich(MemoryTag(path="a/b/c/d/e"))
+        assert ctx.equipment_id is None and ctx.area is None
+
+    def test_at_site_keeps_what_production_set(self):
+        batches, modes = BatchContextResolver(), OperatingModeResolver()
+        batches.set_active_batch("Packaging", batch_id="B001")
+        modes.set_mode("Packaging", "PRODUCTION", source="plc")
+        pipeline = EnrichmentPipeline(batch_resolver=batches, mode_resolver=modes).at_site(
+            "sample01"
         )
-        mode_resolver = OperatingModeResolver()
-        mode_resolver.set_mode("Distillery01", "PRODUCTION", source="plc")
+        ctx = pipeline.enrich(declared())
+        assert (ctx.site, ctx.batch_id, ctx.operating_mode) == ("sample01", "B001", "PRODUCTION")
 
-        pipeline = EnrichmentPipeline(
-            batch_resolver=batch_resolver,
-            mode_resolver=mode_resolver,
-        )
+    def test_the_batch_and_the_mode_are_those_of_the_declared_area(self):
+        batches, modes = BatchContextResolver(), OperatingModeResolver()
+        batches.set_active_batch("Packaging", batch_id="B001", lot_id="L-001", recipe_id="R-01")
+        modes.set_mode("Packaging", "PRODUCTION", source="plc")
+        pipeline = EnrichmentPipeline(site="sample01", batch_resolver=batches, mode_resolver=modes)
 
-        ctx = pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-
-        assert ctx.site == "WH"
-        assert ctx.area == "Distillery01"
-        assert ctx.equipment_id == "TIT_2010"
-        assert ctx.batch_id == "B2026-0408-001"
-        assert ctx.lot_id == "L-001"
-        assert ctx.recipe_id == "R-BOURBON-01"
+        ctx = pipeline.enrich(declared())
+        assert (ctx.batch_id, ctx.lot_id, ctx.recipe_id) == ("B001", "L-001", "R-01")
         assert ctx.operating_mode == "PRODUCTION"
 
-    def test_partial_enrichment(self):
-        """Pipeline produces partial context when some resolvers have no data."""
-        pipeline = EnrichmentPipeline()
-        ctx = pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
+        elsewhere = pipeline.enrich(declared(equipment_id="Crane07", area="Warehouse"))
+        assert elsewhere.batch_id is None and elsewhere.operating_mode is None
 
-        assert ctx.site == "WH"
-        assert ctx.area == "Distillery01"
-        assert ctx.equipment_id == "TIT_2010"
-        assert ctx.batch_id is None  # No MES data
-        assert ctx.operating_mode is None  # No mode set
+    def test_the_batch_and_the_mode_are_resolved_live(self):
+        """What production changes is read at every call, never kept from an earlier one."""
+        batches, modes = BatchContextResolver(), OperatingModeResolver()
+        pipeline = EnrichmentPipeline(site="sample01", batch_resolver=batches, mode_resolver=modes)
+        first = pipeline.enrich(declared())
+        assert first.batch_id is None and first.operating_mode is None
 
-    def test_enrichment_returns_enrichment_context(self):
-        pipeline = EnrichmentPipeline()
-        ctx = pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert isinstance(ctx, EnrichmentContext)
-
-    def test_path_cache_populates(self):
-        """Path resolution is cached after first call."""
-        pipeline = EnrichmentPipeline()
-        assert pipeline.path_cache_size == 0
-        pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert pipeline.path_cache_size == 1
-        # Second call uses cache — still 1 entry
-        pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert pipeline.path_cache_size == 1
-
-    def test_path_cache_invalidate_all(self):
-        pipeline = EnrichmentPipeline()
-        pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        pipeline.enrich("WH/WHK01/Granary01/FIT_1010/Out_PV")
-        assert pipeline.path_cache_size == 2
-        pipeline.invalidate_path_cache()
-        assert pipeline.path_cache_size == 0
-
-    def test_path_cache_invalidate_single(self):
-        pipeline = EnrichmentPipeline()
-        pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        pipeline.enrich("WH/WHK01/Granary01/FIT_1010/Out_PV")
-        assert pipeline.path_cache_size == 2
-        pipeline.invalidate_path("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert pipeline.path_cache_size == 1
-
-    def test_dynamic_fields_resolve_live_despite_cache(self):
-        """Batch/mode changes are reflected even with cached paths."""
-        batch_resolver = BatchContextResolver()
-        mode_resolver = OperatingModeResolver()
-        pipeline = EnrichmentPipeline(
-            batch_resolver=batch_resolver,
-            mode_resolver=mode_resolver,
-        )
-
-        # First call — no batch or mode set
-        ctx1 = pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert ctx1.batch_id is None
-        assert ctx1.operating_mode is None
-
-        # Change dynamic state
-        batch_resolver.set_active_batch("Distillery01", batch_id="B001")
-        mode_resolver.set_mode("Distillery01", "CIP")
-
-        # Second call — path is cached but dynamic fields update
-        ctx2 = pipeline.enrich("WH/WHK01/Distillery01/TIT_2010/Out_PV")
-        assert ctx2.batch_id == "B001"
-        assert ctx2.operating_mode == "CIP"
-        # Path-based fields are still the same
-        assert ctx2.area == "Distillery01"
-        assert ctx2.site == "WH"
+        batches.set_active_batch("Packaging", batch_id="B001")
+        modes.set_mode("Packaging", "CIP")
+        second = pipeline.enrich(declared())
+        assert second.batch_id == "B001" and second.operating_mode == "CIP"

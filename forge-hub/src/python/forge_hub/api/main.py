@@ -28,6 +28,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID  # noqa: TC003 — a FastAPI query parameter type
 
@@ -58,6 +59,7 @@ from forge_hub.api.health import (
     probe_object_store,
 )
 from forge_hub.api.registry import AdapterRegistry
+from forge_hub.context.calendar import Calendars
 from forge_hub.context.service import build_context_router
 from forge_hub.curation.engine import CurationEngine
 from forge_hub.curation.lineage import LineageTracker
@@ -186,6 +188,7 @@ def create_app(
     equipment_store: EquipmentStore | None = None,
     record_store: RecordStore | None = None,
     alarm_engine: AlarmEngine | None = None,
+    calendars: Calendars | None = None,
 ) -> FastAPI:
     """Create the Forge Hub API application.
 
@@ -316,6 +319,34 @@ def create_app(
             )
 
         health_orch.register("record-store", _record_store_health)
+
+    # The site's shift calendars (FB-375): versioned site data, read once at start from the
+    # directory the environment names. A document that is refused, or a directory that holds
+    # none, is on the hub's info and health with its cause, and the hub starts either way:
+    # only the question "which shift" then goes unanswered.
+    if calendars is None:
+        calendar_dir = os.getenv("FORGE_SHIFT_CALENDAR_DIR", "").strip()
+        calendars = Calendars.load(Path(calendar_dir)) if calendar_dir else Calendars()
+    if calendars.source is not None:
+
+        async def _calendar_health() -> ComponentHealth:
+            held = calendars.describe()
+            if not held["sites"]:
+                status, message = ComponentStatus.UNREACHABLE, held["cause"]
+            elif held["refused"]:
+                last = held["refused"][-1]
+                status = ComponentStatus.DEGRADED
+                message = (
+                    f"{len(held['refused'])} calendar document(s) refused; the last, "
+                    f"{last['file']}: {last['cause']}"
+                )
+            else:
+                status, message = ComponentStatus.OK, "ready"
+            return ComponentHealth(
+                name="shift-calendar", status=status, message=message, details=held
+            )
+
+        health_orch.register("shift-calendar", _calendar_health)
     health_orch.register(
         "neo4j",
         partial(check_neo4j, config.neo4j.uri, config.neo4j.user, config.neo4j.password),
@@ -882,6 +913,9 @@ def create_app(
             # where records are kept, and whether it can be reached (FB-374); None means
             # this app was built with no store and keeps a bounded buffer in memory
             "record_store": record_store.describe() if record_store is not None else None,
+            # the shift calendar versions the hub holds, and each document it refused with
+            # its cause (FB-375); a hub given no place to read one from says so
+            "shift_calendar": calendars.describe(),
             "ot_module": ot_host.status() if ot_host is not None else None,
             "services": dict(services),
         }
@@ -896,6 +930,7 @@ def create_app(
     app.include_router(
         build_context_router(
             equipment_store=equipment_store,
+            calendars=calendars,
             write_dependencies=[Depends(require_scope("context:write"))],
         )
     )

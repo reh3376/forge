@@ -2,14 +2,15 @@
 
 Takes a ContextualRecord with partial context and fills in missing
 fields by cross-referencing the equipment registry, batch tracker,
-shift schedule, and operating mode state.
+and operating mode state.
 
 Pipeline steps (executed in order):
     1. Validate required fields via ContextFieldRegistry
     2. Resolve equipment hierarchy (site, area from equipment_id)
     3. Attach active batch/lot context
-    4. Resolve shift from timestamp + schedule
-    5. Detect operating mode
+    4. Detect operating mode
+
+A shift is not filled in: ``forge_hub.context.calendar`` works it out on request (FB-375).
 
 Supports both real-time enrichment (called by adapters at ingestion)
 and query-time enrichment (retrospective context for historical data).
@@ -22,14 +23,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from forge_hub.context.mode import infer_mode
-from forge_hub.context.shift import resolve_shift
 
 if TYPE_CHECKING:
     from forge_core.models.contextual_record import RecordContext
     from forge_hub.context.batch import BatchStore
     from forge_hub.context.equipment import EquipmentStore
     from forge_hub.context.mode import ModeStore
-    from forge_hub.context.models import ShiftSchedule
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +53,6 @@ class ContextEnricher:
         Batch tracker for active production run lookups.
     mode_store:
         Operating mode state store.
-    shift_schedule:
-        Shift definitions for the site.  If ``None``, shift
-        resolution is skipped.
     """
 
     def __init__(
@@ -64,28 +60,16 @@ class ContextEnricher:
         equipment_store: EquipmentStore,
         batch_store: BatchStore,
         mode_store: ModeStore,
-        shift_schedule: ShiftSchedule | None = None,
     ) -> None:
         self._equipment = equipment_store
         self._batches = batch_store
         self._modes = mode_store
-        self._schedule = shift_schedule
 
-    async def enrich(
-        self,
-        context: RecordContext,
-        *,
-        source_time: object | None = None,
-    ) -> EnrichmentResult:
-        """Enrich *context* by filling in missing fields.
+    async def enrich(self, context: RecordContext) -> EnrichmentResult:
+        """Enrich *context* by filling in missing fields (it is changed in place).
 
-        Parameters
-        ----------
-        context:
-            The partial context to enrich (mutated in place).
-        source_time:
-            Timestamp for shift resolution (datetime).  If ``None``,
-            shift resolution is skipped.
+        A shift is not among them (FB-375): it is worked out from a value's time, its margin
+        and a version of the site's calendar when it is asked for, and never stored.
         """
         added: list[str] = []
         warnings: list[str] = []
@@ -116,15 +100,9 @@ class ContextEnricher:
                     context.recipe_id = batch.recipe_id
                     added.append("recipe_id")
 
-        # 3. Shift resolution
-        if self._schedule and source_time and not context.shift_id:
-            from datetime import datetime as dt
-
-            if isinstance(source_time, dt):
-                shift_name = resolve_shift(self._schedule, source_time)
-                if shift_name:
-                    context.shift_id = shift_name
-                    added.append("shift_id")
+        # A shift is not filled in (FB-375): it is worked out from a value's time, its
+        # margin and a version of the site's calendar when it is asked for
+        # (``forge_hub.context.calendar``), and is never stored on a record.
 
         # 4. Operating mode
         if context.equipment_id and not context.operating_mode:

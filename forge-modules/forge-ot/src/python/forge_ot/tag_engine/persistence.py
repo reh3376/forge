@@ -25,16 +25,19 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from forge_ot.tag_engine.models import (
+    BaseTag,
     MemoryTag,
     TagUnion,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from forge_ot.tag_engine.registry import TagRegistry
@@ -44,49 +47,130 @@ logger = logging.getLogger(__name__)
 _tag_adapter = TypeAdapter(TagUnion)
 
 
+@dataclass(frozen=True)
+class TagRefusal:
+    """A tag definition that was not loaded, and why (FB-375).
+
+    A refused definition is never only a log line: the host shows each one on the module's
+    status and the adapter counts it on its health.
+    """
+
+    file: str
+    path: str | None  # the tag's path, when the definition got as far as naming one
+    cause: str
+
+    def describe(self) -> dict[str, str | None]:
+        return {"file": self.file, "path": self.path, "cause": self.cause}
+
+    def __str__(self) -> str:
+        name = f"tag {self.path!r}" if self.path else "a tag definition"
+        return f"{name} in {self.file} is refused: {self.cause}"
+
+
+@dataclass
+class TagLoad:
+    """What a load of tag definitions did: how many were loaded, and each one refused."""
+
+    loaded: int = 0
+    refused: list[TagRefusal] = field(default_factory=list)
+
+
+def place_refusal(tag: BaseTag, areas: Mapping[str, str]) -> str | None:
+    """Why the place a tag declares cannot be taken, or None when it can (FB-375).
+
+    Every value belongs to a machine in an area, and a tag says which: nothing is read from
+    the shape of its path. ``areas`` is the area each machine was put in by the tags loaded
+    before this one; a machine stands in one area.
+    """
+    for name, value in (("machine (equipment_id)", tag.equipment_id), ("area", tag.area)):
+        if not value.strip():
+            return f"it declares no {name}"
+        if value != value.strip():
+            return f"its {name} {value!r} begins or ends with a space"
+    known = areas.get(tag.equipment_id)
+    if known is not None and known != tag.area:
+        return (
+            f"it puts machine {tag.equipment_id!r} in area {tag.area!r}, and an earlier tag "
+            f"put it in area {known!r}"
+        )
+    return None
+
+
+def _why_invalid(error: ValidationError) -> str:
+    """A validation error in a line: where and what, without the values it was given."""
+    problems = [
+        f"{'.'.join(str(part) for part in problem['loc']) or 'the definition'}: {problem['msg']}"
+        for problem in error.errors(include_url=False, include_input=False)[:3]
+    ]
+    more = len(error.errors()) - len(problems)
+    return "; ".join(problems) + (f"; and {more} more" if more > 0 else "")
+
+
 async def load_tags_from_directory(
     registry: TagRegistry,
     directory: Path,
     *,
     recursive: bool = True,
-) -> int:
-    """Load tag definitions from JSON files in a directory.
+) -> TagLoad:
+    """Load the tag definitions of a site: every ``.tags.json`` file under a directory.
 
-    Each .tags.json file contains a list of tag definition objects.
-    Returns the total number of tags loaded.
+    Each file holds a list of definitions. A definition is loaded, or it is refused with its
+    cause and the others go on: one that is not valid, one that declares no machine or no
+    area, one that puts a machine in a second area, one whose path another tag has. A file
+    that cannot be read as a list is refused whole. Nothing is skipped in silence.
     """
+    load = TagLoad()
+
+    def refuse(file: Path, path: str | None, cause: str) -> None:
+        refusal = TagRefusal(file=file.name, path=path, cause=cause)
+        load.refused.append(refusal)
+        logger.warning("%s", refusal)
+
     if not directory.exists():
-        logger.warning("Tag directory does not exist: %s", directory)
-        return 0
+        refuse(directory, None, "the tag directory does not exist")
+        return load
+
+    areas: dict[str, str] = {}
+    for known in registry.paths:
+        held = await registry.get_definition(known)
+        if held is not None and held.equipment_id:
+            areas.setdefault(held.equipment_id, held.area)
 
     pattern = "**/*.tags.json" if recursive else "*.tags.json"
-    total = 0
-
     for tag_file in sorted(directory.glob(pattern)):
         try:
             data = json.loads(tag_file.read_text(encoding="utf-8"))
-            if not isinstance(data, list):
-                logger.warning("Expected list in %s, got %s", tag_file, type(data).__name__)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            refuse(tag_file, None, f"the file cannot be read as JSON: {error}")
+            continue
+        if not isinstance(data, list):
+            refuse(tag_file, None, f"the file holds a {type(data).__name__}, not a list of tags")
+            continue
+
+        loaded = 0
+        for item in data:
+            path = item.get("path") if isinstance(item, dict) else None
+            path = path if isinstance(path, str) else None
+            try:
+                tag = _tag_adapter.validate_python(item)
+            except ValidationError as error:
+                refuse(tag_file, path, _why_invalid(error))
                 continue
+            cause = place_refusal(tag, areas)
+            if cause is not None:
+                refuse(tag_file, tag.path, cause)
+                continue
+            try:
+                await registry.register(tag)
+            except ValueError:
+                refuse(tag_file, tag.path, "another tag has this path")
+                continue
+            areas[tag.equipment_id] = tag.area
+            loaded += 1
+        load.loaded += loaded
+        logger.info("Loaded %d tags from %s", loaded, tag_file.name)
 
-            tags: list[TagUnion] = []
-            for item in data:
-                try:
-                    tag = _tag_adapter.validate_python(item)
-                    tags.append(tag)
-                except Exception as e:
-                    logger.warning("Invalid tag definition in %s: %s", tag_file, e)
-
-            count = await registry.register_many(tags)
-            total += count
-            logger.info("Loaded %d tags from %s", count, tag_file.name)
-
-        except json.JSONDecodeError as e:
-            logger.error("JSON parse error in %s: %s", tag_file, e)
-        except Exception:
-            logger.exception("Failed to load %s", tag_file)
-
-    return total
+    return load
 
 
 async def save_tags_to_file(

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 import pytest
 
 from forge_core.models.contextual_record import RecordContext
@@ -17,7 +15,6 @@ from forge_hub.context.models import (
     ModeState,
     OperatingMode,
 )
-from forge_hub.context.shift import build_louisville_schedule
 
 
 @pytest.fixture
@@ -37,12 +34,7 @@ def mode_store():
 
 @pytest.fixture
 def enricher(equipment_store, batch_store, mode_store):
-    return ContextEnricher(
-        equipment_store,
-        batch_store,
-        mode_store,
-        shift_schedule=build_louisville_schedule(),
-    )
+    return ContextEnricher(equipment_store, batch_store, mode_store)
 
 
 class TestContextEnricher:
@@ -105,27 +97,14 @@ class TestContextEnricher:
         assert "batch_id" not in result.fields_added
 
     @pytest.mark.asyncio
-    async def test_enriches_shift(self, enricher):
-        from zoneinfo import ZoneInfo
-
-        lou = ZoneInfo("America/Kentucky/Louisville")
-        ctx = RecordContext(equipment_id=None)
-        # 10:00 Louisville = Day shift
-        ts = datetime(2026, 4, 15, 10, 0, 0, tzinfo=lou)
-        result = await enricher.enrich(ctx, source_time=ts)
-        assert result.context.shift_id == "Day"
-        assert "shift_id" in result.fields_added
-
-    @pytest.mark.asyncio
-    async def test_does_not_overwrite_existing_shift(self, enricher):
-        from zoneinfo import ZoneInfo
-
-        lou = ZoneInfo("America/Kentucky/Louisville")
-        ctx = RecordContext(shift_id="Custom")
-        ts = datetime(2026, 4, 15, 10, 0, 0, tzinfo=lou)
-        result = await enricher.enrich(ctx, source_time=ts)
-        assert result.context.shift_id == "Custom"
-        assert "shift_id" not in result.fields_added
+    async def test_a_shift_is_never_filled_in(self, enricher):
+        """A value's shift is worked out from its time and the site's calendar when it is
+        asked for, and is not stored on a record (FB-375): the enricher adds none, and leaves
+        one a source reported itself as it is."""
+        result = await enricher.enrich(RecordContext(equipment_id=None))
+        assert result.context.shift_id is None and "shift_id" not in result.fields_added
+        reported = await enricher.enrich(RecordContext(shift_id="Custom"))
+        assert reported.context.shift_id == "Custom" and "shift_id" not in reported.fields_added
 
     @pytest.mark.asyncio
     async def test_enriches_mode_from_store(self, enricher, mode_store):
@@ -158,20 +137,16 @@ class TestContextEnricher:
 
     @pytest.mark.asyncio
     async def test_full_enrichment(self, enricher, equipment_store, batch_store, mode_store):
-        from zoneinfo import ZoneInfo
-
-        lou = ZoneInfo("America/Kentucky/Louisville")
         await equipment_store.save(Equipment(equipment_id="E1", name="E1", site="S", area="A"))
         await batch_store.save(Batch(batch_id="B1", equipment_id="E1", lot_id="L1", recipe_id="R1"))
         await mode_store.set_mode(ModeState(equipment_id="E1", mode=OperatingMode.PRODUCTION))
         ctx = RecordContext(equipment_id="E1")
-        ts = datetime(2026, 4, 15, 10, 0, 0, tzinfo=lou)
-        result = await enricher.enrich(ctx, source_time=ts)
+        result = await enricher.enrich(ctx)
         assert result.context.site == "S"
         assert result.context.area == "A"
         assert result.context.batch_id == "B1"
         assert result.context.lot_id == "L1"
         assert result.context.recipe_id == "R1"
-        assert result.context.shift_id == "Day"
+        assert result.context.shift_id is None
         assert result.context.operating_mode == "PRODUCTION"
-        assert len(result.fields_added) == 7
+        assert len(result.fields_added) == 6

@@ -205,7 +205,9 @@ class OTControlConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    site: str = "whk01"
+    #: The site this module runs at. Every record it builds carries it as its site
+    #: (FB-375): it is declared here, once, and has no default.
+    site: str = Field(min_length=1)
     topic_root: str = "whk"
     #: First segment of Forge tag paths (``WH/WHK01/...``), for the path normaliser.
     site_prefix: str = "WH"

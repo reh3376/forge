@@ -109,6 +109,7 @@ async def play(sequence: str, end: str) -> tuple[int, list[ContextualRecord], in
     await adapter.configure(
         {
             "control_config": {
+                "site": "site01",
                 "mqtt": {"mode": "none"},
                 "connections": [connection],
                 "connection_poll_seconds": 0,

@@ -34,8 +34,12 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
     from forge_ot.control.runtime import ControlRuntime
+    from forge_ot.tag_engine.persistence import TagRefusal
 
 logger = logging.getLogger(__name__)
+
+#: How many refused tag definitions the status shows in full; the count is always whole.
+_REFUSALS_SHOWN = 50
 
 CONFIG_ENV = "FORGE_OT_CONTROL_CONFIG"
 TAGS_DIR_ENV = "FORGE_OT_TAGS_DIR"
@@ -71,6 +75,7 @@ class OTModuleHost:
             ),
         )
         self.tags_loaded = 0
+        self.tags_refused: list[TagRefusal] = []
         self.started = False
         # The module's link to its hub (FB-373): made at start, when the hub gives its address.
         self.link: ModuleLink | None = None
@@ -92,7 +97,12 @@ class OTModuleHost:
         if self.tags_dir is not None:
             from forge_ot.tag_engine.persistence import load_tags_from_directory
 
-            self.tags_loaded = await load_tags_from_directory(self.registry, self.tags_dir)
+            load = await load_tags_from_directory(self.registry, self.tags_dir)
+            self.tags_loaded = load.loaded
+            # A definition that was refused is on the module's status and on its health, each
+            # with its cause (FB-375): the module is not reading what the site declared.
+            self.tags_refused = list(load.refused)
+            self.adapter.tags_refused(self.tags_refused)
             logger.info(
                 "OT module: %d tag definitions loaded from %s", self.tags_loaded, self.tags_dir
             )
@@ -200,6 +210,12 @@ class OTModuleHost:
             "config_path": str(self.config_path),
             "tags_dir": str(self.tags_dir) if self.tags_dir else None,
             "tags_loaded": self.tags_loaded,
+            # every tag definition that was not loaded, with its cause; the first of them in
+            # full, since a site's whole tag file can be wrong at once
+            "tags_refused": {
+                "count": len(self.tags_refused),
+                "first": [refusal.describe() for refusal in self.tags_refused[:_REFUSALS_SHOWN]],
+            },
             "adapter_state": self.adapter.state.value,
             # values stored as not reliable for sequence, and values let go before the next
             # reading of their clock, by cause (FB-389; the alert and the issue are FB-420)

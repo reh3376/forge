@@ -114,6 +114,7 @@ def hosted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         path.write_text(json.dumps(config), encoding="utf-8")
         monkeypatch.setenv("FORGE_OT_CONTROL_CONFIG", str(path))
         monkeypatch.setenv("FORGE_OT_TAGS_DIR", str(site / "ot" / "tags"))
+        monkeypatch.setenv("FORGE_SHIFT_CALENDAR_DIR", str(site / "calendar"))
         monkeypatch.setenv("FORGE_GRPC_ENABLED", "true" if link else "false")
         monkeypatch.setenv("FORGE_GRPC_PORT", str(free_port()))
         # a store with the database's promises, as the stack's hub has its database
@@ -132,6 +133,7 @@ def site_at(tmp_path: Path):
     def make(seconds: int) -> Path:
         site = tmp_path / f"site-at-{seconds}"
         shutil.copytree(SITE / "ot", site / "ot")
+        shutil.copytree(SITE / "calendar", site / "calendar")
         document = json.loads((SITE / "schedule.json").read_text(encoding="utf-8"))
         period = sum(segment["seconds"] for segment in document["segments"])
         epoch = datetime.now(UTC) - timedelta(seconds=3 * period + seconds)
@@ -145,8 +147,8 @@ def site_at(tmp_path: Path):
 def over(client: TestClient):
     """The line's check reads the hub through its HTTP surface."""
 
-    def get(path: str, query: dict[str, str]) -> Any:
-        answer = client.get(path, params=query)
+    def get(path: str, query: dict[str, str], body: dict[str, Any] | None = None) -> Any:
+        answer = client.get(path, params=query) if body is None else client.post(path, json=body)
         answer.raise_for_status()
         return answer.json()
 

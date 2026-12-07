@@ -111,8 +111,17 @@ def test_parses_into_control_objects() -> None:
     assert parse_control_config(cfg) is cfg
 
 
+def test_a_config_that_declares_no_site_is_refused() -> None:
+    """Every record the module builds carries the site its configuration declares (FB-375),
+    so there is no default to carry in its place."""
+    with pytest.raises(ConfigError, match="site"):
+        parse_control_config({})
+    with pytest.raises(ConfigError, match="site"):
+        parse_control_config({"site": ""})
+
+
 def test_defaults_are_minimal() -> None:
-    cfg = parse_control_config({})
+    cfg = parse_control_config({"site": "site01"})
     assert cfg.mqtt.mode == "local" and cfg.mqtt.port == 1883
     assert cfg.requested_by == "forge-ot"
     assert cfg.changeover_areas == [] and cfg.cip_specs() == {}

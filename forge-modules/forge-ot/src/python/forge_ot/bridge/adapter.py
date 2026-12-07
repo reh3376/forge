@@ -11,8 +11,10 @@ operation validation) and removed in Phase 7.3 (Ignition decommission).
 Architecture:
     IgnitionBridgeAdapter
         ├── IgnitionRestClient  (HTTP transport to Ignition)
-        ├── TagMapper           (Ignition ↔ Forge path translation)
-        └── EnrichmentPipeline  (context resolution, shared with OT Module)
+        └── TagMapper           (Ignition ↔ Forge path translation)
+
+Where a bridged tag belongs is not declared anywhere yet, and it is never read from the
+shape of a path (FB-375): a bridged record states no machine and no area (FB-468).
 """
 
 from __future__ import annotations
@@ -49,7 +51,6 @@ from forge_ot.bridge.models import (
     IgnitionQuality,
     IgnitionTagValue,
 )
-from forge_ot.context.resolvers import EnrichmentPipeline
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -102,7 +103,7 @@ class IgnitionBridgeAdapter(AdapterBase, DiscoveryProvider):
         data_contract=DataContract(
             schema_ref=_BRIDGE_SCHEMA_REF,
             output_format="contextual_record",
-            context_fields=["area", "equipment_id", "operating_mode"],
+            context_fields=[],
         ),
         health_check_interval_ms=5000,
     )
@@ -112,13 +113,11 @@ class IgnitionBridgeAdapter(AdapterBase, DiscoveryProvider):
         config: BridgeConfig,
         client: IgnitionRestClient,
         mapper: TagMapper,
-        enrichment: EnrichmentPipeline | None = None,
     ) -> None:
         super().__init__()
         self._config = config
         self._client = client
         self._mapper = mapper
-        self._enrichment = enrichment or EnrichmentPipeline()
         self._bridge_health = BridgeHealth()
         self._started_at: datetime | None = None
 
@@ -359,9 +358,6 @@ class IgnitionBridgeAdapter(AdapterBase, DiscoveryProvider):
         # Map Ignition quality to core quality
         core_quality = _map_ignition_quality(tag_value.quality)
 
-        # Resolve enrichment context
-        enrichment = self._enrichment.enrich(forge_path)
-
         # Build record sections
         source = RecordSource(
             adapter_id=_BRIDGE_ADAPTER_ID,
@@ -383,18 +379,10 @@ class IgnitionBridgeAdapter(AdapterBase, DiscoveryProvider):
             data_type=tag_value.data_type,
         )
 
+        # No machine and no area: the bridge's mapping declares none (FB-468), and nothing is
+        # read from the shape of the path (FB-375).
         context = RecordContext(
-            equipment_id=enrichment.equipment_id,
-            area=enrichment.area,
-            site=enrichment.site,
-            batch_id=enrichment.batch_id,
-            lot_id=enrichment.lot_id,
-            recipe_id=enrichment.recipe_id,
-            operating_mode=enrichment.operating_mode,
-            shift_id=enrichment.shift_id,
-            operator_id=enrichment.operator_id,
             extra={
-                **enrichment.extra,
                 "bridge_source": "ignition",
                 "ignition_path": tag_value.path,
             },
@@ -404,7 +392,7 @@ class IgnitionBridgeAdapter(AdapterBase, DiscoveryProvider):
             schema_ref=_BRIDGE_SCHEMA_REF,
             adapter_id=_BRIDGE_ADAPTER_ID,
             adapter_version=_BRIDGE_ADAPTER_VERSION,
-            transformation_chain=["ignition_rest_poll", "tag_mapper", "context_enrichment"],
+            transformation_chain=["ignition_rest_poll", "tag_mapper"],
         )
 
         return ContextualRecord(
