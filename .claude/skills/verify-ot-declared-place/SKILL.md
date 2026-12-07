@@ -27,7 +27,7 @@ Run the check when a change touches any of these.
 | `forge-modules/forge-ot/fxts/facts/forge-ot.facts.json`, `forge_ot/manifest.json` | the required context (`area`, `equipment_id`, `site`) and its mapping |
 | `deploy/sample-site/ot/`, `deploy/sample-site/line_check.py` | the sample site's tags and configuration; stage 7's `declared` and its comparison of every record with them |
 
-**Sync commit:** this change (2026-12-07, FB-375: the rule and its check are new). See what changed since:
+**Sync commit:** `d67f73d6` (2026-12-07, FB-375, PR 237: the rule and its check are new). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-modules/forge-ot/src/python/forge_ot/context/ forge-modules/forge-ot/src/python/forge_ot/tag_engine/persistence.py forge-modules/forge-ot/src/python/forge_ot/tag_engine/models.py forge-modules/forge-ot/src/python/forge_ot/control/config.py forge-modules/forge-ot/src/python/forge_ot/adapter.py forge-modules/forge-ot/src/python/forge_ot/host.py deploy/sample-site/
