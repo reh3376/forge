@@ -66,7 +66,7 @@ So installation has two phases: the person installing stands up forge-core and t
 | # | Rule |
 |---|---|
 | I-11 | **One active hub, fenced.** A hub runs an active and a standby replica on two nodes; only the active one serves the link, sessions and the audit chain, fenced by compare-and-swap on the chain's number (leader election alone does not fence), and readiness means being active. Each replica's signer holds its own intermediate on its own device (D-23 T-2), so the standby can issue the moment it takes over; a change of active replica, and of its audit key, is itself a chain entry. forge-core's manager runs the same way, with two freshness keys on two devices (§9). Rollouts never surge onto a device another pod holds (a StatefulSet, or `maxSurge: 0`). |
-| I-12 | **A node lost.** The out-of-service taint and the release of its local volume claim are the site's act (its hub's administrator, or forge-core's change rolled down the chain, D-17 C-1), audited; the standby takes over; the replacement node's keys are generated, attested and wait for an anchor version (D-23 step 1b counts later versions). |
+| I-12 | **A node lost.** The out-of-service taint and the release of its local volume claim are the site's act (its hub's administrator, or forge-core's change rolled down the chain, D-17 C-1), audited; the standby takes over; the replacement node's keys are generated, attested and wait for an anchor version (D-23 step 1b counts later versions). *Noted 2026-12-07 (the owner, FB-450 Q-1 and Q-2, `a-hub-that-does-not-stop.md`): the standby takes over by itself, with no person acting, within the takeover bound of 10 seconds; the site's act clears up the lost node and frees its volume, and is not a condition of the takeover.* |
 
 **Development**
 

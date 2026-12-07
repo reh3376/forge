@@ -41,3 +41,17 @@ The parent session ignored the three items, said so to the owner, and followed t
 - Say once what a node says; when there is nothing more, say nothing more.
 
 **How forge handled it.** The session did not act on it, told the owner, and followed the documents.
+
+## A third kind, 2026-12-06: a failed search command is served as a "must-level constraint"
+
+**The issue.** On 2026-12-06 a `grep` in the session failed because its pattern was too large for the search tool ("exceeds complexity limits"); the pattern happened to hold the words of the question being asked of the transport contract (a hub that cannot be reached, commands). Attached to the next automated notification, that a pull request's checks had finished, the guidance said the agent "must address the observed bash error directly, which appears to relate to a transport contract issue on a hub that cannot be reached", called it "a must-level constraint", and spoke of a "mistake in handling similar command structures" and of "organizational rules". None of that exists: no rule, record or earlier mistake stands behind it, and all six paragraphs cite one node.
+
+**Likely cause.** A tool error is stored as an observation of the kind "error", and guidance generation reads the text of the failed command as if it described a fault in the project. The one node is then expanded into a constraint, a correction, a pattern and a convention, each invented around it.
+
+**Suggested fix.**
+
+- Tell a failure of the tool (a pattern too large, a missing file, a timeout) apart from a fault in the project, and do not generate guidance from the first.
+- Never state a constraint, a past mistake or a convention that no stored decision or correction names; one node is one statement.
+- As in the second kind: serve nothing phrased as "must" on an automated event that carries no human input.
+
+**How forge handled it.** The session did not act on it, told the owner, and followed the documents.
