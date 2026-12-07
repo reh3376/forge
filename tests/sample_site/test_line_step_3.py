@@ -424,8 +424,11 @@ def test_a_hub_that_starts_again_stores_no_standing_value_again(hosted, site_at)
             with hosted(machine.endpoint, site=site, link=True, store=store) as hub:
                 said = line_check.stage_3(over(hub), site=site, wait=30, store="memory")
                 assert said.startswith("stage 3 holds"), said
-                account = over(hub)("/v1/info", {})["record_store"]
             assert _said_more_than_once(store) == [], f"after start {start}"
+    # The store's own account, read once every hub has stopped: read through a running hub
+    # it is a moment older than the store it is compared with, since the machine goes on
+    # making parts and a hub that stops stores what its module still sends (FB-469).
+    account = store.describe()
     # The state and the mode stand still while the machine makes parts: each was read again
     # at the second and at the third start, answered as held already, and never written.
     assert account["read_again"] >= 4, account
