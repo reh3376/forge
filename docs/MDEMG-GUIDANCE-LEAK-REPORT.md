@@ -71,3 +71,23 @@ The parent session ignored the three items, said so to the owner, and followed t
 
 **How forge handled it.** The session did not act on it, told the owner, and followed its own record of the lesson and the repository's documents.
 
+## A fifth kind, 2026-12-08: guidance for code the work does not touch is served as a "MUST"
+
+**The issue.** On 2026-12-07 and 2026-12-08 the session designed the hub's first figure: the record store, the clock judgement and the read routes. A prompt that was only the notification of a finished test run was answered with: "WARNING: You MUST manage MQTT session state and error handling as defined in the established knowledge. This includes using functions like `_allocate_packet_id` and `_handle_puback`". Those functions exist (`forge-core/src/python/forge_core/broker/session.py`); nothing in the prompt or in the work concerned the broker. The same block gave its own age as 319 seconds and said it "may be stale".
+
+**Likely cause.** A prompt with no content of its own is scored against the graph and its nearest nodes are served however far they are; the word "MUST" comes from the node and not from how well the node fits the prompt.
+
+**Suggested fix.**
+
+- A floor of relevance below which nothing is served.
+- No guidance for a prompt that is a system notification.
+- "MUST" only when the files a node is about meet the files the session is working on; otherwise at most a note.
+
+**How forge handled it.** The session did not act on it and followed the repository's documents.
+
+## Seen again, 2026-12-08
+
+- **The third kind, with a command that had succeeded.** A shell command the session had just run to read a test's output was served back two prompts later as "You MUST execute the specified bash command exactly as provided", with "Do not alter the command structure". It was the session's own command, not a rule of the repository.
+- **The fourth kind, from a memory file.** The session saved a lesson (work out the definition a question depends on before asking the owner). The guidance returned it as "Do not assume the meaning of terms without explicit clarification from the user", which is the opposite habit: asking sooner, where the lesson was to think further first.
+
+Neither was acted on.
