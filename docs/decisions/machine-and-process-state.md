@@ -299,6 +299,8 @@ Each on the owner's word, with a dated note in the older record.
 
 *Amended 2026-11-30 by the owner (A-23, the line, `docs/ROADMAP.md` §4): the order of Q-14 gives way to the line. The framework's first pieces (FB-337) wait until the line reaches them, and so does the design record on machine-checked proofs (FB-367). The line's first metric, OEE for one machine, reads the machine's state code as an ordinary tag value and takes running time from it by one small declared table of which states count as running, down or not planned. That table is a hand-written list of the kind O-4 names: it is kept as such, with the item that replaces it (FB-376), until the framework takes it over. Nothing else in this record changes.*
 
+*Note of 2026-12-08, by the owner (the first figure's design, `docs/decisions/the-first-figure.md`, Q-2: "Planned time, ISO 22400"): the table classes each state as running or down, and only Execute is running. "Not planned" is not a class of a state. Whether time is planned is a fact of the plan and never of what the machine did, so the figure takes it from the signal that carries the plan and from the site's calendar. Nothing else in this record changes.*
+
 ## 11. What this does not decide
 
 - The schema itself: field names, the closed form of a condition, the masks. That is the schema's design, under the FxTS design checklist.
