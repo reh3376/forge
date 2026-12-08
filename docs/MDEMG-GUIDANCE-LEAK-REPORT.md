@@ -57,3 +57,17 @@ The parent session ignored the three items, said so to the owner, and followed t
 **Seen again the same day, 2026-12-07, with a command that did not fail.** After a `git add` of ten named paths followed by a commit, both of which succeeded, the guidance attached to the next automated notification called the command "malformed", said "you MUST NOT attempt to execute the command as written without clarification" and warned of "a risk associated with executing this command". The command had already run and the commit existed. So the trigger is not only a failed command: any command text can come back as an error to address, with a constraint invented around it.
 
 **How forge handled it.** The session did not act on it, told the owner, and followed the documents.
+
+## A fourth kind, 2026-12-07: a lesson is served back turned round
+
+**The issue.** On 2026-12-07 a test failed CI on `main` because it compared a count read through a running hub with the store after the hub had stopped (BACKLOG FB-469). The session wrote the lesson down: both sides of such a comparison must come from one moment. Minutes later the guidance said: "You MUST ensure that real-wire tests properly compare count reads through a running hub with the store state after the hub stops, as demonstrated by the failed CI in the previous FB-469 incident." That is the fault itself, stated as the rule.
+
+**Likely cause.** The observation of the incident (what the test did) and the correction (what it must do instead) are kept as one node, and generation states the first as the constraint.
+
+**Suggested fix.**
+
+- Keep what went wrong and what to do instead apart, and generate a constraint only from the second.
+- When a constraint is generated from an incident, check it against the incident's own correction before serving it.
+
+**How forge handled it.** The session did not act on it, told the owner, and followed its own record of the lesson and the repository's documents.
+
