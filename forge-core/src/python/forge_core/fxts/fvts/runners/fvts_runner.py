@@ -23,10 +23,10 @@ Keyword arguments to ``run`` (all optional):
 
 from __future__ import annotations
 
-import json
 import re
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from forge_core import c14n
 from forge_core.fxts import locations
 from forge_core.fxts.fvts import REPO_ROOT
 from forge_core.fxts.fvts.checks import CHECKS as FVTS_CHECKS
@@ -167,7 +167,7 @@ def load_facts_specs(directory: Path | None = None) -> FactsSpecs:
     )
     specs = FactsSpecs()
     for file in files:
-        spec = json.loads(file.read_text(encoding="utf-8"))
+        spec = c14n.read_path(file).value
         adapter_id = spec.get("adapter_identity", {}).get("adapter_id")
         if adapter_id:
             specs[adapter_id] = spec
@@ -551,8 +551,6 @@ class FVTSRunner(FxTSRunner):
         """
         import jsonschema
 
-        from forge_core.fxts.shared.runner import sha256_hex_obj
-
         owner = spec.get("view_identity", {}).get("owner_module", "")
         declared = spec.get("data_bindings", {}).get("objects", [])
         violations: list[SpecViolation] = []
@@ -583,8 +581,16 @@ class FVTSRunner(FxTSRunner):
                 continue
             read.append(reached_file(path))
             try:
-                document = json.loads(path.read_text(encoding="utf-8"))
+                document = c14n.read_path(path).value
                 jsonschema.Draft202012Validator.check_schema(document)
+            except c14n.Refused as refused:
+                violations.append(
+                    SpecViolation(
+                        field=f"{where}.schema_path",
+                        message=f"object '{oid}': the hash form refuses its schema ({refused})",
+                    )
+                )
+                continue
             except (ValueError, jsonschema.SchemaError) as exc:
                 violations.append(
                     SpecViolation(
@@ -615,7 +621,7 @@ class FVTSRunner(FxTSRunner):
                         message=f"object '{oid}': {ref} is not a schema of '{owner}'",
                     )
                 )
-            found = sha256_hex_obj(document)
+            found = c14n.of_value(document).digest
             if found != entry.get("schema_hash"):
                 violations.append(
                     SpecViolation(

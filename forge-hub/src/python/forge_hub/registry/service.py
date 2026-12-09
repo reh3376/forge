@@ -29,9 +29,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from forge_core import c14n
 from forge_core.schema_ref import require_schema_id
 from forge_hub.registry.compatibility import (
     CompatibilityResult,
@@ -220,9 +221,28 @@ def build_registry_router(
 
     router = APIRouter(tags=["schemas"])
 
+    async def read_strictly(request: Request) -> None:
+        """A body that carries a schema is read by the hash form's strict reader before the
+        schema is hashed (the admission record's section 13). The framework's own JSON reader
+        takes a key written twice and ``NaN``; a body the form refuses is answered with its
+        cause, and nothing of it is hashed or stored."""
+        try:
+            c14n.read(await request.body())
+        except c14n.Refused as refused:
+            raise HTTPException(
+                422,
+                {
+                    "cause": refused.cause,
+                    "offset": refused.offset,
+                    "message": f"the body is refused by the hash form: {refused}",
+                },
+            ) from refused
+
+    hashed = [*write, Depends(read_strictly)]
+
     # -- Register a new schema -----------------------------------------------
 
-    @router.post("/v1/schemas", response_model=SchemaResponse, status_code=201, dependencies=write)
+    @router.post("/v1/schemas", response_model=SchemaResponse, status_code=201, dependencies=hashed)
     async def register_schema(req: RegisterSchemaRequest) -> SchemaResponse:
         existing = await _store.get(req.schema_id)
         if existing is not None:
@@ -274,7 +294,7 @@ def build_registry_router(
         "/v1/schemas/{schema_id:path}/versions",
         response_model=SchemaVersionResponse,
         status_code=201,
-        dependencies=write,
+        dependencies=hashed,
     )
     async def add_version(schema_id: str, req: AddVersionRequest) -> SchemaVersionResponse:
         metadata = await _store.get(schema_id)

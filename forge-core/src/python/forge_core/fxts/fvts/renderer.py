@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from forge_core import c14n
 from forge_core.fxts.fvts.profiles import (
     NO_SITE_POLICY,
     PROFILE_BASELINE,
@@ -216,7 +217,7 @@ class ReferenceRenderer:
 
             path = REPO_ROOT / declared["schema_path"]
             try:
-                self._object_schemas[object_id] = json.loads(path.read_text(encoding="utf-8"))
+                self._object_schemas[object_id] = c14n.read_path(path).value
             except (OSError, ValueError) as exc:
                 msg = f"object {object_id}: its schema {declared['schema_path']} cannot be read"
                 raise GoldenRenderError(msg) from exc

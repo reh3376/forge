@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 import typer
 
 import forge_core.fxts as _fxts
-from forge_core import contract
+from forge_core import c14n, contract
 from forge_core.fxts import locations
 from forge_core.fxts.shared import gaps as accepted_gaps
 from forge_core.fxts.shared import schemas
@@ -86,8 +86,11 @@ def utc_stamp(now: datetime | None = None) -> str:
 
 
 def load_spec(path: Path) -> tuple[str, dict[str, Any]]:
+    """A governed document's text and its value, read by the hash form's strict reader (the
+    admission record's section 13). A document the form refuses raises
+    :class:`forge_core.c14n.Refused`, a ``ValueError`` that names its cause."""
     text = path.read_text(encoding="utf-8")
-    return text, json.loads(text)
+    return text, c14n.read(text.encode("utf-8")).value
 
 
 def render_integrity(text: str, integrity: dict[str, Any]) -> str:
@@ -171,17 +174,30 @@ def schema_record(spec_file: Path, spec: dict[str, Any]) -> dict[str, str]:
 
 
 def describe(path: Path) -> dict[str, Any] | None:
-    """One row for ``specs``; ``None`` for a file without an integrity block."""
+    """One row for ``specs``; ``None`` for a file without an integrity block. A file that
+    cannot be read, or that the hash form refuses, is a row that says so with the cause: it
+    is never left out of the listing in silence."""
+    framework = "lists" if path.parent.name == "lists" else framework_dir_of(path).name
     try:
         _, spec = load_spec(path)
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError) as exc:
+        return {
+            "framework": framework,
+            "spec": path.name,
+            "hash_state": "refused",
+            "approved_by": "",
+            "approved_at": "",
+            "verified": False,
+            "spec_hash": "",
+            "path": path,
+            "refused": str(exc),
+        }
     integrity = spec.get("integrity")
     if not isinstance(integrity, dict):
         return None
     verified, _ = verify_spec_hash(spec)
     return {
-        "framework": "lists" if path.parent.name == "lists" else framework_dir_of(path).name,
+        "framework": framework,
         "spec": path.name,
         "hash_state": integrity.get("hash_state") or "unknown",
         "approved_by": integrity.get("approved_by") or "",
@@ -189,6 +205,7 @@ def describe(path: Path) -> dict[str, Any] | None:
         "verified": verified,
         "spec_hash": integrity.get("spec_hash") or "",
         "path": path,
+        "refused": "",
     }
 
 
@@ -221,14 +238,18 @@ def specs(
     )
     for r in rows:
         ok = {True: "yes", False: "NO", None: "-"}[r["verified"]]
-        approver = f"{r['approved_by']} {r['approved_at']}".strip() or "-"
+        approver = f"{r['approved_by']} {r['approved_at']}".strip() or r["refused"] or "-"
         typer.echo(
             f"{r['framework']:<9} {r['spec']:<{width}} {r['hash_state']:<15} "
             f"{_short(r['spec_hash']):<13} {ok:<3} {approver}"
         )
-    waiting = sum(1 for r in rows if r["hash_state"] != "approved" or not r["approved_by"])
-    broken = sum(1 for r in rows if r["verified"] is False)
-    typer.echo(f"{len(rows)} spec(s): {waiting} awaiting approval, {broken} with a hash mismatch.")
+    read = [r for r in rows if not r["refused"]]
+    waiting = sum(1 for r in read if r["hash_state"] != "approved" or not r["approved_by"])
+    broken = sum(1 for r in read if r["verified"] is False)
+    summary = f"{len(rows)} spec(s): {waiting} awaiting approval, {broken} with a hash mismatch."
+    if len(read) < len(rows):
+        summary += f" {len(rows) - len(read)} not read: refused, with the cause in its row."
+    typer.echo(summary)
 
 
 def stamp(
@@ -508,14 +529,16 @@ def resolve_spec(
     """
     path = Path(target)
     if path.is_file():
-        spec = json.loads(path.read_text(encoding="utf-8"))
+        spec = c14n.read_path(path).value
         return path, spec, identity_of(spec, framework.identity) or path.stem
     directories = (specs_dir,) if specs_dir else framework.specs_dirs
     found: list[tuple[Path, dict[str, Any]]] = []
+    unread: list[str] = []
     for file in framework_specs(framework, directories):
         try:
-            spec = json.loads(file.read_text(encoding="utf-8"))
-        except ValueError:
+            spec = c14n.read_path(file).value
+        except ValueError as exc:
+            unread.append(f"{file.name}: {exc}")
             continue
         if target in (key_of(spec, framework), identity_of(spec, framework.identity)):
             found.append((file, spec))
@@ -531,6 +554,9 @@ def resolve_spec(
         raise AmbiguousSpecError(msg)
     where = ", ".join(str(directory) for directory in directories)
     msg = f"no {framework.label} spec for '{target}' in {where} (pass a spec file instead)"
+    if unread:
+        # The spec asked for may be one of these: it is never reported as absent in silence.
+        msg += f". Not read, so not looked at: {'; '.join(unread)}"
     raise FileNotFoundError(msg)
 
 
@@ -610,7 +636,7 @@ def schema_rows(names: list[str] | None = None) -> list[dict[str, Any]]:
         else:
             written = framework_specs(FRAMEWORKS[name])
         for file in written:
-            declared = json.loads(file.read_text(encoding="utf-8")).get("spec_version", "")
+            declared = c14n.read_path(file).value.get("spec_version", "")
             counts[declared] = counts.get(declared, 0) + 1
         rows.extend(
             {
@@ -699,7 +725,7 @@ def schema_diff(
     schema_dir = _framework_schema_dir(framework)
     before = _version_row(schema_dir, old).load()
     if new is None:
-        after = json.loads(schemas.current_file(schema_dir).read_text(encoding="utf-8"))
+        after = c14n.read_path(schemas.current_file(schema_dir)).value
         label = "the working file"
     else:
         after = _version_row(schema_dir, new).load()
@@ -873,8 +899,8 @@ def validate_spec(
         against = schema_version
     else:
         schema_file = schemas.schema_for_spec(schema_dir, spec)
-        against = json.loads(schema_file.read_text(encoding="utf-8")).get("$id", "?")
-    errors = validation_errors(spec, json.loads(schema_file.read_text(encoding="utf-8")))
+        against = c14n.read_path(schema_file).value.get("$id", "?")
+    errors = validation_errors(spec, c14n.read_path(schema_file).value)
     if schema_version is not None:
         # The spec says which version it is written for; that one line is expected to differ.
         errors = [e for e in errors if not e.startswith("spec_version:")]
@@ -1108,7 +1134,7 @@ def closed_set_problems(repo_root: Path = REPO_ROOT, files: list[str] | None = N
         entity, version = stem.rsplit(".", 1)
         want = f"forge://schemas/{kind.owner}/{entity}/{version}"
         try:
-            found = json.loads((repo_root / rel).read_text(encoding="utf-8")).get("$id")
+            found = c14n.read_path(repo_root / rel).value.get("$id")
         except (OSError, ValueError) as exc:
             problems.append(f"{rel}: not readable as JSON ({exc})")
             continue
@@ -1263,7 +1289,7 @@ def gap_approve(
         typer.echo(f"No accepted gap with the id: {', '.join(unknown)}")
         raise typer.Exit(code=1)
     at = utc_stamp()
-    document = json.loads(GAPS_PATH.read_text(encoding="utf-8"))
+    document = c14n.read_path(GAPS_PATH).value
     for index, gap in enumerate(entries):
         if gap.id in ids:
             document["gaps"][index]["approval"] = gap.approved_by(by, at).approval.model_dump()

@@ -56,6 +56,7 @@ These documents are the authority (A-12). Where Jiminy or MDEMG guidance injecte
 - **Configuration comes from the environment.** Never hardcode credentials, addresses or keys.
 - **The value checked is the value acted on.** A value from outside is coerced once, to its declared type, and refused when it is ambiguous. No truthiness: `bool("false")` is true, so a boolean takes a boolean, 0 or 1, or a word for one. Every layer after that, and the write itself, uses the coerced value, never the value as it was spelled (FB-215, FB-217). New code follows this.
 - **Role-level security is built into everything as it is built.** The owner, 2026-11-23: "We do not need to have all roles defined, we just need to account for the fact that security at role level will be needed, so we build it in to everything as we go." Every function that reads protected data or changes state names the permission it needs (a scope, such as `ot:tag:create`) and asks for it at one check point handed to it, as the OT control routes do with `require_scope`. Which roles hold which scopes is decided later and changes nothing in the function. New work does not wait for the role model, and nothing is built without the check point. A check point that is not wired to anything is visible as such, never a silent allow.
+- **One form for every hash.** Every hash in Forge is taken over `sha256-c14n-v1` (`forge-core/docs/fxts/sha256-c14n-v1.md`; the admission record's §13): a governed document is read by `forge_core.c14n`, strictly, and one it refuses is never hashed and is refused by one cause of the governed list `c14n-refusals`. No other code writes the form or reads a governed document (`tests/c14n/test_one_reader.py` fails on one). A byte rule never changes, a refusal is never added, and a limit is raised or a refusal lifted only by an amendment the owner signs; the Go reader (`forge-core/src/go/c14n`) and any reader in another repository are held to the same vectors.
 - **A law is proved, not only tested.** A statement of the form "this happens exactly once", "this never happens" or "this always holds" gets an exhaustive check on the real code and a project skill under `.claude/skills/verify-*` that says what it covers, how to run it and how to read a failure (made with the pstack plugin's `create-formal-verification-skill`). Run the skill when a change touches the code it covers; a finding is reported with its counterexample and the check is never weakened to pass.
 
 ## How work is done here (A-8)
@@ -128,7 +129,7 @@ Not adopted: `poteto-mode` and its delivery playbooks, `poteto-agent`, `figure-i
 
 ```bash
 uv sync --locked --extra dev --extra ot      # install from the lock file
-uv run pytest -q -rsx                        # the Python suite (tests/ and forge-core/tests), about a minute; lists each skip with its reason
+uv run pytest -q -rsx                        # the Python suite (tests/, forge-core/tests and forge-hub/tests), about six and a half minutes here and eight and a half in CI; lists each skip with its reason
 uv run ruff check . && uv run ruff format --check .   # the whole repository, as CI does
 uv run forge governance specs                # spec states and hash checks
 uv run forge governance check                # the gate CI runs: every framework over every governed spec; only the owner's accepted gaps get through

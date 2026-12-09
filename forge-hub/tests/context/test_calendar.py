@@ -421,6 +421,19 @@ class TestTheVersionsAHubHolds:
         assert "is not known" in causes["no-zone.json"]
         assert "Mars/Olympus" not in causes["not-json.json"]
 
+    def test_a_file_the_hash_form_refuses_is_named_with_that_cause(self, tmp_path: Any) -> None:
+        """The calendar's own JSON reader takes a key written twice and ``NaN``. The file is
+        read by the hash form's strict reader first, so neither is ever hashed (FB-478)."""
+        good = json.dumps(document())
+        write(tmp_path, "good.json", good)
+        write(tmp_path, "twice.json", good.replace('"version": 1', '"version": 9, "version": 2', 1))
+        write(tmp_path, "nan.json", json.dumps(document(version=3))[:-1] + ', "margin": NaN}')
+        held = Calendars.load(tmp_path)
+        assert held.get().version == 1
+        causes = {refusal.file: refusal.cause for refusal in held.refused}
+        assert "duplicate-key" in causes["twice.json"]
+        assert "non-number" in causes["nan.json"]
+
     def test_documents_that_differ_and_claim_one_version_are_all_refused(
         self, tmp_path: Any
     ) -> None:

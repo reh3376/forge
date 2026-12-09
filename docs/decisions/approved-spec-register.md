@@ -194,3 +194,77 @@ How approvals and promotions travel between hubs (FB-232; the data class says la
 - **A sixth door.** **[FACT]** A hub puts every stored manifest back into its registry when it starts, with no check (`forge_hub/api/registry.py`, FB-430); §3 does not list it. It is held to the same rule as the others: what is restored grants nothing, and a module is admitted when it registers.
 - **§9 step 1 comes before any Go code.** It is built with the agreement at Register, for the doors the running hub has, FB-263 first as §9 already orders. The interim MES bridge, whose module spec is not approved, is refused with its cause until it is replaced or retired (the owner, 2026-12-02: "Accept the refusal").
 
+## 13. Amendment of 2026-12-09: strict reading is defined, built now, and refuses by named cause
+
+**Status:** approved by reh3376 on 2026-12-09. Asked whether the amendment is signed, the owner answered: "Signed". Everything above stands as signed, except as said here.
+
+**[OWNER]** 2026-12-08, at gate 1 for the spec hash's byte form (FB-478):
+
+- "The added refusals. Yes, as an amendment to the admission record, each with its cause. Keep the nesting limit and the digit limit tight: a limit can be raised later without touching a stored hash. Before you fix them, measure every document on every path that hashes, schemas and calendars included, not only the 74. Show me the numbers and the reason for each before I sign."
+- "Python strict. Yes. I pull \"strict reading before hashing\" forward out of step 3 of the admission record's build order, for this item. Signed approval records and the one-time signing stay in step 3. Record that change in the same amendment. Strict means the whole refusal list."
+- On the limits, the same day: "Nesting 32, not 16. Nesting is a cost bound like size." "Keep 15 digits and 256 KiB." "\"exact as a double\" means at most 15 significant digits. Say it that way. Then a decimal's written form is a text rule: plain digits, no trailing zeros, at least one digit after the point." "Keep the range, and refuse an exponent in the source."
+- On the order of work, the same day: "I want to finish the work for [another of the owner's projects] before we continue with forge specific development."
+
+**The clauses this touches:** AD-7 ("A spec is read strictly before it is hashed: a duplicated key, a non-number, or an unknown hash method is refused. The method named is the method run."); §9 step 3 ("Signed approval records, strict reading before hashing, the one-time signing of what exists."); and §3's fact that "Two texts with a duplicated key, or a non-number, hash without complaint."
+
+### What changes
+
+- **AD-7 is made precise.** "Read strictly" means read by the definition of `sha256-c14n-v1` (`forge-core/docs/fxts/sha256-c14n-v1.md`), on every Forge path that takes a hash over JSON: specs and governed lists, schema versions, object schemas, accepted gaps, the trust anchor's pin, the hub's two schema registries and the shift calendar. A refused document is never hashed. Its refusal names exactly one cause from the governed list `c14n-refusals` (`forge-core/contract/lists/c14n-refusals.list.json`), whose hash the owner approves when it is built.
+- **The refusals.** AD-7's three keep their meaning and become `duplicate-key`, `non-number` and `hash-method-unknown`. Sixteen are added:
+
+  | Cause | Refused |
+  |---|---|
+  | `document-too-large` | more than 262,144 bytes, refused unread |
+  | `byte-order-mark` | the bytes begin with a UTF-8 byte-order mark |
+  | `not-utf8` | the bytes are not well-formed UTF-8 |
+  | `not-json` | not one RFC 8259 JSON text, as the definition restricts it |
+  | `top-level-not-object` | the document is not a JSON object |
+  | `too-deep` | more than 32 open objects and arrays |
+  | `lone-surrogate` | a `\u` surrogate escape without its partner |
+  | `key-not-ascii` | a key holding a character above U+007F |
+  | `number-has-exponent` | a number written with an exponent |
+  | `negative-zero` | a zero written with a minus sign |
+  | `integer-too-long` | an integer of more than 15 digits |
+  | `decimal-too-long` | a decimal of more than 15 significant digits |
+  | `number-out-of-range` | a decimal that is not 0 and not of a magnitude from 0.0001 up to 10^16 |
+  | `integrity-not-object` | on verifying: the integrity block is not an object |
+  | `hash-method-missing` | on verifying: the integrity block names no hash method |
+  | `spec-hash-malformed` | on verifying: the recorded hash is not 64 lower-case hex characters |
+
+  When several apply, the definition's order names one (its §3.4): a reader that reads once from left to right names it, in any language.
+- **The limits, and the reason for each.** Measured on 2026-12-08 over every tracked document on every path that hashes (116 governed documents, the shift calendar, the fixtures that carry a hash and 163 trust anchors), and over all 215 tracked JSON files for context:
+
+  | Limit | Value | Largest real value | Reason |
+  |---|---|---|---|
+  | Nesting | 32 | 11 (the FACTS schema; a view fixture) | A cost bound, like size. Any stated limit below every reader's own makes the limit decide and not the language: Python 3.12 refuses a depth that 3.14 reads, and one JSON library stops at 128. Real screens, which nest deepest, are not built yet |
+  | Integer digits | 15 | 6 on a governed document, 9 in a test fixture | Every integer of 15 digits is below 2^53, so it is exact as a double, in Go, in Rust and in a browser. 16 digits is the first length that is not |
+  | Document size | 262,144 bytes | 41,199 bytes (forge-ot's FACTS spec) | A cost bound: every reader holds the whole document |
+  | Decimals | at most 15 significant digits; 0, or a magnitude from 0.0001 up to 10^16; no exponent | 12 decimals in 4 specs, from 1.065 to 847.3 | A double keeps any two decimals of 15 digits apart, so the written form is a rule on the text and needs no floating point in any language. Outside the range, languages spell an exponent differently |
+
+  The three smaller refusals each remove a rule the languages would have to agree on: a negative zero, a key that is not ASCII (the one place a program that sorts by UTF-16 units orders keys differently) and a top level that is not an object. None of the 215 tracked files has any of them, a duplicated key, a non-number or a byte-order mark.
+- **The definition is named, and it changes no stored hash.** `sha256-c14n-v1` is the byte form every stored hash already has. A program written from the definition's text alone reproduced 161 of 161 stored hashes. Nothing is stamped again and nothing is approved again. A limit may be raised and a refusal lifted later without touching a stored hash; a byte rule never changes, and a refusal is never added under this name (the definition's §11).
+- **§3's fact stops being true in part.** The label stays: `sha256-jcs` remains in three released schemas, and no schema is released in this item. "Two texts with a duplicated key, or a non-number, hash without complaint" no longer holds once this is built.
+- **AD-7's "the method named is the method run" waits for the approvals record's "one name"** (AE-7). Until then one state stays reachable, and the owner accepts it (FB-478): a spec approved under the label `sha256-jcs`, or with no method named. Forge's own verifier runs the same form for it. A stricter verifier refuses it with `hash-method-unknown` or `hash-method-missing`.
+- **The build order (§9).** Step 3 keeps signed approval records and the one-time signing. Strict reading before hashing leaves step 3 and is built as its own item (FB-478), before the line continues: the definition, one reader and one writer in forge-core used by every path above, the vectors, the governed list, and a Go program held to the vectors that takes bytes and gives bytes and a digest, with no method name in it. Step 1's admission decision, when it is built, reads a module's spec through that same reader.
+- **Law 5 (§8).** Every Forge path that takes a hash over JSON reads the document by the one strict reader; a document it refuses is never hashed, and its refusal names one cause from the list.
+
+### How it was designed
+
+- **Two shapes were weighed.** A checking layer over the JSON library costs a twentieth of the time, but the reading rules then live in two places and the cause it names follows the library's callbacks: for three of four inputs with two faults it differed from a reader that reads left to right. Chosen: a document that owns its bytes, read by one hand-written reader with no JSON library, no floating point and no recursion. All 116 governed documents are read and hashed in about 120 ms; the largest, at a Register, in about 3.5 ms.
+- **The cases changed four things.** Each limit is refused before work is done. The hub's schema registry answers a refused body with its cause. The generator of the vectors never walks a hashed collection, since doing so changed its output between two runs. The shift calendar, whose own reader accepts a key written twice, is read through the one reader.
+- **The proofs.** Exhaustive where the domain is finite: every character in both spellings, every pair of one-character ASCII keys, every pair of causes that can meet. A rule on the text for decimals, with its argument in the definition. Python against Go on a frozen, seeded set of generated documents. A deliberate fault for each rule, which the vectors must catch. Kept tests that every stored hash still verifies unchanged, that no tracked governed document is refused, that no other place in Forge hashes JSON or reads a governed document, and that the canonical bytes, read again, give themselves. The project skill `verify-c14n` holds them.
+- **What shows it right, other than its authors:** the 161 hashes Python wrote before the definition existed; the published SHA-256 examples for the digest; and the values a second JSON reader gives for every accepted document.
+
+### Choices made, for the owner to read before signing
+
+1. The names of the sixteen new causes, and of the list, `c14n-refusals`.
+2. The three paths another repository pins: the definition under `forge-core/docs/fxts/`, the vectors under `forge-core/src/go/c14n/testdata/`, the list under `forge-core/contract/lists/`. The definition is a document and not a governed kind: the vectors, which tests hold, are what decides.
+3. A refusal is never added under this name; a tighter form is a new method.
+4. The cause codes are checked against the governed list by a test in each language, and not read from it when a document is read: the reader cannot depend on a list that is itself read as JSON.
+5. Published parsing test data from outside the repository is not imported.
+
+### What stays the owner's
+
+- The hash of the governed list, when it is built.
+- **How the same answer on Python 3.12 and 3.14 is kept.** CI runs 3.12 and `make prepush` runs the local environment, which is 3.14 today, so every pushed commit runs every vector on both; but nothing pins the local version. Prepush prints the version it ran on, and a step in CI runs the form's tests on 3.14 as well. That step is a change to the workflow; asked on 2026-12-09, the owner answered: "Add the CI step".
+

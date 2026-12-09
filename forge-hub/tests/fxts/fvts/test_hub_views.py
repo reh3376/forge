@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from tests.governance.evidence import expected_not_run
 
+from forge_core import c14n
 from forge_core.fxts.fvts import REPO_ROOT, SCHEMA_PATH
 from forge_core.fxts.fvts.renderer import (
     GoldenRenderError,
@@ -26,7 +27,7 @@ from forge_core.fxts.fvts.renderer import (
     render_golden_set,
 )
 from forge_core.fxts.fvts.runners.fvts_runner import HUB_OWNER, FVTSRunner
-from forge_core.fxts.shared.runner import VerdictStatus, sha256_hex_obj
+from forge_core.fxts.shared.runner import VerdictStatus
 from forge_hub import fxts as hub_fxts
 from forge_hub.cli import governance as governance_cli
 
@@ -93,7 +94,7 @@ class TestTheHubsContract:
         for entry in hub["data_bindings"]["objects"]:
             document = json.loads((REPO_ROOT / entry["schema_path"]).read_text(encoding="utf-8"))
             assert document["$id"] == entry["schema_ref"]
-            assert sha256_hex_obj(document) == entry["schema_hash"], entry["object_id"]
+            assert c14n.of_value(document).digest == entry["schema_hash"], entry["object_id"]
             assert entry["key_field"] in document["required"]
             assert document["additionalProperties"] is False
 

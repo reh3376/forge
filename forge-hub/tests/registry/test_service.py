@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from forge_core import c14n
 from forge_hub.registry.service import (
     AddVersionRequest,
     CompatibilityCheckRequest,
@@ -394,3 +396,69 @@ class TestSchemaJsonIsTheWireName:
             check=False,
         )
         assert run.returncode == 0 and run.stderr == "", run.stderr
+
+
+class TestABodyIsReadStrictly:
+    """A body that carries a schema is read by the hash form's strict reader before the
+    schema is hashed (the admission record's section 13; FB-478). The framework's own JSON
+    reader takes a key written twice and ``NaN``; such a body is answered with its cause."""
+
+    @staticmethod
+    def _body(**overrides) -> str:
+        return json.dumps(_register_payload(**overrides))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("spoil", "cause"),
+        [
+            (lambda body: body.replace('{"', '{"name": "first", "', 1), "duplicate-key"),
+            (lambda body: body[:-1] + ', "limit": NaN}', "non-number"),
+            (lambda body: body[:-1] + ', "limit": 1e5}', "number-has-exponent"),
+            (lambda body: body[:-1] + ', "étiquette": 1}', "key-not-ascii"),
+            (lambda body: "﻿" + body, "byte-order-mark"),
+        ],
+    )
+    async def test_a_body_the_form_refuses_is_answered_with_its_cause(self, client, spoil, cause):
+        body = spoil(self._body()).encode("utf-8")
+        resp = await client.post(
+            "/v1/schemas", content=body, headers={"content-type": "application/json"}
+        )
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"]["cause"] == cause
+        assert (await client.get("/v1/schemas")).json()["total"] == 0  # nothing was stored
+
+    @pytest.mark.asyncio
+    async def test_a_body_with_no_white_space_just_under_the_limit_is_stored(self, client):
+        """What the form read it also hashes: the schema's value, written again for its
+        hash, is not longer than the body was. Found by the blast-radius check of FB-478:
+        written with spaces, a body of 200 KB was read and then answered 500."""
+        names = [f"m{number:05d}" for number in range(27_500)]  # nine bytes each with its comma
+        payload = _register_payload(schema_json={"type": "string", "enum": names})
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        assert 240_000 < len(body) < 262_144
+        assert len(json.dumps(payload["schema_json"])) > 262_144  # with spaces: over the limit
+        resp = await client.post(
+            "/v1/schemas", content=body, headers={"content-type": "application/json"}
+        )
+        assert resp.status_code == 201, resp.text
+        assert (await client.get("/v1/schemas")).json()["total"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_new_version_in_a_refused_body_is_not_added(self, client):
+        await client.post("/v1/schemas", json=_register_payload())
+        body = '{"schema_json": {"type": "object"}, "schema_json": {"type": "string"}}'
+        resp = await client.post(
+            "/v1/schemas/forge://schemas/test/Widget/versions",
+            content=body.encode("utf-8"),
+            headers={"content-type": "application/json"},
+        )
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"]["cause"] == "duplicate-key"
+
+    @pytest.mark.asyncio
+    async def test_the_hash_of_a_registered_schema_is_the_forms_digest(self, client):
+        payload = _register_payload()
+        resp = await client.post("/v1/schemas", json=payload)
+        assert resp.status_code == 201
+        stored = resp.json()["versions"][0]["integrity_hash"]
+        assert stored == c14n.of_value(payload["schema_json"]).digest

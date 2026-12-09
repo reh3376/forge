@@ -13,12 +13,11 @@ A list is ``forge-core/contract/lists/<name>.list.json`` with ``list``, ``title`
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from forge_core import contract
+from forge_core import c14n, contract
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -41,6 +40,9 @@ TIME_DOUBTS = "time-doubts"
 CERTIFICATE_ROLES = "certificate-roles"
 AUTHENTICATOR_MODELS = "authenticator-models"
 DEVICE_ATTESTATION_ROOTS = "device-attestation-roots"
+#: Why the hash form refuses a document (the admission record's section 13): the causes a
+#: reader and a verifier of ``sha256-c14n-v1`` give, in Python, in Go and in any other language.
+C14N_REFUSALS = "c14n-refusals"
 #: Lists whose entries are held to a shape in the list schema's ``$defs``, bound here by
 #: name: a new branch of the schema's top-level ``allOf`` is a major step that would send
 #: every list back for review (FB-301).
@@ -52,7 +54,7 @@ ENTRY_SHAPES = {
 #: The lists a module spec (FMTS) chooses from.
 NAMES = (MODULE_FUNCTIONS, APPLICATION_PROTOCOLS, DATA_CLASSES, PRUNING_STRATEGIES)
 #: Every governed list in the tree.
-ALL_NAMES = (*NAMES, CONTAINER_KINDS, HARD_LIMITS, CERTIFICATE_ROLES, TIME_DOUBTS)
+ALL_NAMES = (*NAMES, CONTAINER_KINDS, HARD_LIMITS, CERTIFICATE_ROLES, TIME_DOUBTS, C14N_REFUSALS)
 
 
 @dataclass(frozen=True)
@@ -181,7 +183,7 @@ def _format_problems(name: str, document: dict[str, Any]) -> list[str]:
             f"{name}: it is written in list format {declared!r}, which this forge-core does "
             f"not know (it knows {', '.join(known) or 'none'}); it is refused"
         ]
-    schema = json.loads(schemas.schema_for_spec(SCHEMA_DIR, document).read_text(encoding="utf-8"))
+    schema = c14n.read_path(schemas.schema_for_spec(SCHEMA_DIR, document)).value
     errors = sorted(
         Draft202012Validator(schema).iter_errors(document), key=lambda e: list(e.absolute_path)
     )
@@ -203,9 +205,7 @@ def _entry_shape_problems(name: str, document: dict[str, Any]) -> list[str]:
     if shape is None or not isinstance(document, dict):
         return []
     try:
-        schema = json.loads(
-            schemas.schema_for_spec(SCHEMA_DIR, document).read_text(encoding="utf-8")
-        )
+        schema = c14n.read_path(schemas.schema_for_spec(SCHEMA_DIR, document)).value
     except (OSError, ValueError, KeyError):
         return []  # an unknown format is refused by _format_problems, by name
     defs = schema.get("$defs", {})
@@ -257,8 +257,8 @@ def load(name: str, lists_dir: Path | None = None) -> GovernedList:
 
     path = list_path(name, lists_dir)
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        document = c14n.read_path(path).value
+    except (OSError, c14n.Refused) as exc:
         return GovernedList(name, path, {}, [f"{name}: not readable as JSON: {exc}"])
     problems = _format_problems(name, document) + _shape_problems(name, document)
     if name == DATA_CLASSES:

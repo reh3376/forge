@@ -12,10 +12,9 @@ is stale. Nothing in it is typed by hand.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
-from forge_core import contract
+from forge_core import c14n, contract
 from forge_core.fxts.shared import lists, schemas
 
 if TYPE_CHECKING:
@@ -55,7 +54,7 @@ def render() -> str:
         "|---|---|---|---|---|---|---|",
     ]
     for name in sorted(lists.ALL_NAMES):
-        document = json.loads(lists.list_path(name).read_text(encoding="utf-8"))
+        document = c14n.read_path(lists.list_path(name)).value
         integrity = document.get("integrity", {})
         lines.append(
             f"| [`{name}`](../contract/lists/{name}{lists.SUFFIX}) | {document.get('title', '')} "

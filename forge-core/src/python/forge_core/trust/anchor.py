@@ -42,7 +42,7 @@ from pydantic import (
     model_validator,
 )
 
-from forge_core.fxts.shared.runner import sha256_hex_obj
+from forge_core import c14n
 from forge_core.trust.ids import NAME_PATTERN
 from forge_core.trust.keys import KeyRefusedError, certificate_key_der, public_key_der
 from forge_core.trust.stages import Stage, release_refusal
@@ -196,7 +196,7 @@ class AnchorRefusedError(Exception):
 
 def pin_of(document: dict[str, Any]) -> str:
     """The pin of an anchor: the hash of its canonical JSON (sha256-c14n-v1)."""
-    return sha256_hex_obj(document)
+    return c14n.of_value(document).digest
 
 
 def accept(document: dict[str, Any], *, pin: str | None, release: bool) -> Anchor:

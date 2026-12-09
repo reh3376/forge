@@ -22,9 +22,7 @@ Laws (``.claude/skills/verify-shift-calendar``):
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import itertools
-import json
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
@@ -39,6 +37,8 @@ from pydantic import (
     field_serializer,
     model_validator,
 )
+
+from forge_core import c14n
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -200,8 +200,7 @@ class ShiftCalendar(_Document):
         self._zone = zone
         self._days = {exception.date: exception.shifts for exception in self.exceptions}
         document = self.model_dump(mode="json", by_alias=True)
-        text = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-        self._hash = "sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
+        self._hash = "sha256:" + c14n.of_value(document).digest
         return self
 
     # -- what a version is -------------------------------------------------------------
@@ -441,7 +440,14 @@ class Calendars:
         read: dict[tuple[str, int], list[tuple[str, ShiftCalendar]]] = {}
         for file in sorted(directory.glob("*.json")):
             try:
-                calendar = ShiftCalendar.model_validate_json(file.read_text(encoding="utf-8"))
+                # Read by the hash form's strict reader, which refuses what the model's own
+                # JSON reader takes (a key written twice, NaN), then validated from the
+                # canonical bytes: the model is strict, so it is built from JSON, and the
+                # JSON it is built from is the document that was accepted.
+                calendar = ShiftCalendar.model_validate_json(c14n.read_path(file).canonical)
+            except c14n.Refused as refused:
+                held._refuse(file.name, f"the hash form refuses the file: {refused}")
+                continue
             except ValidationError as error:
                 held._refuse(file.name, _why_invalid(error))
                 continue

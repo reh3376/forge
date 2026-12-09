@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import ValidationError
 
+from forge_core import c14n
 from forge_core.fxts.shared import gaps as g
 from forge_core.fxts.shared.gaps import AcceptedGap, Finding, GateResult, judge
 
@@ -93,8 +94,9 @@ def _covers(entry: AcceptedGap, finding: Finding) -> bool:
 
 
 def _usable(entry: AcceptedGap, backlog: Mapping[str, bool]) -> bool:
-    signed = entry.approval.by != "" and entry.approval.hash == g.sha256_hex_obj(
-        {k: v for k, v in entry.model_dump().items() if k != "approval"}
+    signed = entry.approval.by != "" and (
+        entry.approval.hash
+        == c14n.of_value({k: v for k, v in entry.model_dump().items() if k != "approval"}).digest
     )
     return signed and backlog.get(entry.backlog_item, False) is True
 
@@ -304,7 +306,8 @@ def test_two_entries_that_cover_the_same_findings_are_refused(tmp_path: Path) ->
     ("text", "says"),
     [
         ("{", "not readable as JSON"),
-        ('{"title": "t", "title": "u", "description": "d", "gaps": []}', "written twice"),
+        # a key written twice: the hash form's reader refuses the file by its cause (FB-478)
+        ('{"title": "t", "title": "u", "description": "d", "gaps": []}', "duplicate-key"),
         ('{"title": "t", "description": "d"}', "gaps"),
         ('{"title": "t", "description": "d", "gaps": [], "more": 1}', "more"),
     ],

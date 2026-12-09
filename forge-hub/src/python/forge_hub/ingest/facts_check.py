@@ -17,12 +17,13 @@ Severity:
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from forge_core import c14n
 from forge_core.fxts import locations
+from forge_core.fxts.shared.runner import verify_spec_hash
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -74,29 +75,26 @@ class FactsCheckResult:
         }
 
 
-def load_facts_spec(
-    adapter_id: str, specs_dir: Path | None = None
-) -> tuple[dict[str, Any] | None, Path | None]:
-    """Return ``(spec, path)`` for ``adapter_id`` or ``(None, None)``."""
+def facts_spec_path(adapter_id: str, specs_dir: Path | None = None) -> Path | None:
+    """Where the FACTS spec of ``adapter_id`` is, or None when there is none."""
     name = f"{adapter_id}.facts.json"
     # A module keeps its own spec (D-17 A-3): without a folder, every module's is searched.
     path = specs_dir / name if specs_dir is not None else locations.find_spec("facts", name)
-    if path is None or not path.is_file():
+    return path if path is not None and path.is_file() else None
+
+
+def load_facts_spec(
+    adapter_id: str, specs_dir: Path | None = None
+) -> tuple[dict[str, Any] | None, Path | None]:
+    """Return ``(spec, path)`` for ``adapter_id`` or ``(None, None)``.
+
+    The spec is read by the hash form's strict reader (the admission record's section 13): a
+    spec it refuses raises :class:`forge_core.c14n.Refused` with its cause.
+    """
+    path = facts_spec_path(adapter_id, specs_dir)
+    if path is None:
         return None, None
-    with path.open(encoding="utf-8") as fh:
-        return json.load(fh), path
-
-
-def _verify_integrity(spec: dict[str, Any]) -> tuple[bool | None, str]:
-    """Delegate to the governance hash verifier when available."""
-    try:
-        from forge_core.fxts.shared.runner import verify_spec_hash
-    except Exception:  # pragma: no cover - governance package optional at runtime
-        return None, "integrity verifier unavailable"
-    try:
-        return verify_spec_hash(spec)
-    except Exception as exc:  # pragma: no cover - defensive
-        return None, f"integrity check error: {exc}"
+    return c14n.read_path(path).value, path
 
 
 def _norm(value: Any) -> str:
@@ -110,7 +108,18 @@ def check_manifest_against_facts(
     require_spec: bool = False,
 ) -> FactsCheckResult:
     """Compare a manifest with the FACTS spec of the same adapter id."""
-    spec, path = load_facts_spec(manifest.adapter_id, specs_dir)
+    try:
+        spec, path = load_facts_spec(manifest.adapter_id, specs_dir)
+    except c14n.Refused as refused:
+        # A spec that cannot be read strictly is never hashed and never compared: the module
+        # is told why, as a problem, whatever else the check would have found.
+        result = FactsCheckResult(
+            adapter_id=manifest.adapter_id,
+            spec_found=True,
+            spec_path=facts_spec_path(manifest.adapter_id, specs_dir),
+        )
+        result.problems.append(f"FACTS spec is refused by the hash form ({refused})")
+        return result
     result = FactsCheckResult(
         adapter_id=manifest.adapter_id, spec_found=spec is not None, spec_path=path
     )
@@ -122,7 +131,7 @@ def check_manifest_against_facts(
     identity = spec.get("adapter_identity") or {}
     result.spec_version = identity.get("version")
 
-    verified, detail = _verify_integrity(spec)
+    verified, detail = verify_spec_hash(spec)
     if verified is False:
         result.problems.append(f"FACTS spec integrity hash does not verify ({detail})")
     elif verified is None:

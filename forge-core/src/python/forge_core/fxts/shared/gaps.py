@@ -27,11 +27,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from forge_core.fxts.shared.runner import sha256_hex_obj
+from forge_core import c14n
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -101,7 +101,7 @@ class AcceptedGap(BaseModel):
     @property
     def content_hash(self) -> str:
         """The hash of everything the owner approves: every field but the approval."""
-        return sha256_hex_obj(self.model_dump(exclude={"approval"}))
+        return c14n.of_value(self.model_dump(exclude={"approval"})).digest
 
     @property
     def approved(self) -> bool:
@@ -142,10 +142,10 @@ def load(path: Path) -> tuple[list[AcceptedGap], list[str]]:
     come back empty and the problem is named, so the gate fails with the cause.
     """
     try:
-        document = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates)
+        document = c14n.read_path(path).value
     except OSError as exc:
         return [], [f"{path.name}: not readable ({exc})"]
-    except ValueError as exc:
+    except c14n.Refused as exc:
         return [], [f"{path.name}: not readable as JSON ({exc})"]
     try:
         gaps = AcceptedGaps.model_validate(document).gaps
@@ -196,15 +196,6 @@ def accepted_checks(
         and gap.approved
         and backlog.get(gap.backlog_item) is True
     }
-
-
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    keys = [key for key, _ in pairs]
-    twice = sorted({key for key in keys if keys.count(key) > 1})
-    if twice:
-        msg = f"a key is written twice: {', '.join(twice)}"
-        raise ValueError(msg)
-    return dict(pairs)
 
 
 @dataclass(frozen=True)

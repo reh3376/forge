@@ -11,6 +11,7 @@ carries a hash, and only the owner approves one.
 | List | What it is | Entries | Format | State | Hash | Approved by |
 |---|---|---|---|---|---|---|
 | [`application-protocols`](../contract/lists/application-protocols.list.json) | Application-side protocols | 7 | 0.2.0 | approved | `290d54d1d329` | reh3376 |
+| [`c14n-refusals`](../contract/lists/c14n-refusals.list.json) | Why a document is not read for a hash | 19 | 0.2.0 | approved | `c69cf14b4e45` | reh3376 |
 | [`certificate-roles`](../contract/lists/certificate-roles.list.json) | The roles of certificate in the trust root | 4 | 0.2.0 | approved | `c1483a35614a` | reh3376 |
 | [`container-kinds`](../contract/lists/container-kinds.list.json) | Container kinds | 3 | 0.2.0 | approved | `049cef6925ba` | reh3376 |
 | [`data-classes`](../contract/lists/data-classes.list.json) | Data classes | 13 | 0.2.0 | approved | `359f970a080e` | reh3376 |
