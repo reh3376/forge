@@ -39,11 +39,11 @@ Keyword arguments to ``run`` (all optional):
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from forge_core import c14n
 from forge_core.fxts.facts import SCHEMA_PATH as FACTS_SCHEMA_PATH
 from forge_core.fxts.fmts import REPO_ROOT
 from forge_core.fxts.fmts.checks import CHECKS as FMTS_CHECKS
@@ -227,8 +227,8 @@ def _load_json(path: Path) -> tuple[Any, str]:
     if not path.is_file():
         return None, "file not found"
     try:
-        return json.loads(path.read_text(encoding="utf-8")), ""
-    except (OSError, json.JSONDecodeError) as exc:
+        return c14n.read_path(path).value, ""
+    except (OSError, c14n.Refused) as exc:
         return None, f"not readable as JSON: {exc}"
 
 

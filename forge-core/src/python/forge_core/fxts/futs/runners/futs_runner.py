@@ -13,11 +13,11 @@ runner cannot, and says so on every run with a ``NOT_RUN`` verdict.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import jsonschema
 
+from forge_core import c14n
 from forge_core.fxts import locations
 from forge_core.fxts.futs import REPO_ROOT
 from forge_core.fxts.futs.checks import CHECKS as FUTS_CHECKS
@@ -82,10 +82,10 @@ _DEFS = frozenset(
 
 def _load(path: Path) -> tuple[Any, str]:
     try:
-        return json.loads(path.read_text(encoding="utf-8")), ""
+        return c14n.read_path(path).value, ""
     except FileNotFoundError:
         return None, "not found"
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, c14n.Refused) as exc:
         return None, f"not readable as JSON: {exc}"
 
 

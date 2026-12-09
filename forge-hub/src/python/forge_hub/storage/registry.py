@@ -8,14 +8,13 @@ retention policies, and integrity hashes.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from forge_core import c14n
 from forge_core.schema_ref import SchemaRef, SchemaRefError
 
 logger = logging.getLogger(__name__)
@@ -105,9 +104,9 @@ class SchemaEntry:
             self.integrity_hash = self.compute_hash()
 
     def compute_hash(self) -> str:
-        """Compute SHA-256 integrity hash of the schema JSON."""
-        canonical = json.dumps(self.schema_json, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode()).hexdigest()
+        """The digest of the schema's canonical bytes (``sha256-c14n-v1``). A schema the
+        form refuses is refused here with its cause (:class:`forge_core.c14n.Refused`)."""
+        return c14n.of_value(self.schema_json).digest
 
     def verify_integrity(self) -> bool:
         """Check if current schema_json matches the stored hash."""

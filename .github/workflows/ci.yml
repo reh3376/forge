@@ -55,6 +55,14 @@ jobs:
         env:
           # Here a missing SoftHSM fails the run; on a machine without it those tests skip, saying why.
           FORGE_TEST_SOFTHSM_REQUIRED: "true"
+      - name: the hash form's vectors on Python 3.14
+        # The canonical form of a governed document gives the same bytes on every Python (the
+        # admission record's section 13; .claude/skills/verify-c14n). This job runs 3.12, and
+        # here the same reader is held to every vector on 3.14 as well (the owner, 2026-12-09).
+        # The reader needs the standard library only, so nothing is installed but the interpreter.
+        run: uv run --no-project --python 3.14 python -m forge_core.c14n hold forge-core/src/go/c14n/testdata
+        env:
+          PYTHONPATH: forge-core/src/python
       - name: governance gate
         # Every framework over every governed spec. A check that fails or did not run gets
         # through only by an accepted gap the owner approved (forge-core/fxts/accepted-gaps.json,
@@ -208,7 +216,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: >
           .github/scripts/changed-paths.sh hub-go
-          forge-core/src/go/ forge-core/contract/proto/ .github/workflows/ci.yml .github/scripts/
+          forge-core/src/go/ forge-core/contract/proto/ forge-core/contract/lists/ .github/workflows/ci.yml .github/scripts/
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}

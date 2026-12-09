@@ -20,7 +20,7 @@ When an FxTS spec declares something, that declaration is a contractual commitme
 
 3. **Runners produce structured verdicts.** Not bare pass/fail, but evidence-backed verdicts with check IDs, spec references, violation details, and timing data.
 
-4. **Hashing lock ensures spec integrity.** Every spec carries a self-contained SHA-256 hash in its `integrity` block. The hash is computed over the canonical JSON representation of the spec excluding the hash field itself. Hash verification is **independent from assertion execution** — a spec can PASS all assertions but have `hash_verified=false` if it was modified. These are orthogonal governance signals. (Inherited from UxTS.)
+4. **Hashing lock ensures spec integrity.** Every spec carries a self-contained SHA-256 hash in its `integrity` block. The hash is the SHA-256 of the spec's canonical bytes with the whole `integrity` block left out; the bytes, the limits and the refusals are defined in [`sha256-c14n-v1.md`](sha256-c14n-v1.md). Hash verification is **independent from assertion execution** — a spec can PASS all assertions but have `hash_verified=false` if it was modified. These are orthogonal governance signals. (Inherited from UxTS.)
 
 5. **CI gates enforce compliance.** Hard-fail frameworks block merges. Soft-fail frameworks warn but don't block. No framework is advisory-only.
 

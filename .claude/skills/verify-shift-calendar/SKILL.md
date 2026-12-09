@@ -28,7 +28,7 @@ Run the check when a change touches any of these.
 | `deploy/sample-site/calendar/` | the sample site's calendar documents |
 | `uv.lock` (`tzdata`, `pydantic`) | the reader takes clock changes from the zone database; the documents are read in pydantic's strict JSON mode |
 
-**Sync commit:** `d67f73d6` (2026-12-07, FB-375, PR 237: the calendar, its reader, the route and stage 7 are new). See what changed since:
+**Sync commit:** this change (2026-12-09, FB-478: `Calendars.load` reads each file through the hash form's strict reader and builds the model from the canonical bytes, so a key written twice or `NaN` is refused by its cause; the calendar's hash is the form's digest of the model's dump, unchanged; checked: 135 passed, one of them new); before it `d67f73d6` (2026-12-07, FB-375, PR 237: the calendar, its reader, the route and stage 7 are new). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-hub/src/python/forge_hub/context/ forge-hub/src/python/forge_hub/api/main.py deploy/sample-site/line_check.py deploy/sample-site/calendar/
@@ -42,7 +42,7 @@ If that prints commits you did not check, the verification needs a look before y
 uv run pytest forge-hub/tests/context/test_calendar_exhaustive.py forge-hub/tests/context/test_calendar.py forge-hub/tests/context/test_service.py forge-hub/tests/api/test_shift_calendar_api.py tests/sample_site/test_line_step_7.py -q
 ```
 
-About two minutes; most of it is the exhaustive file (45 s) and the real-wire cases. It needs nothing beyond the locked dependencies and no running service. The expected result at the sync commit is `134 passed`; the deeper run gives `36 passed`.
+About two minutes; most of it is the exhaustive file (45 s) and the real-wire cases. It needs nothing beyond the locked dependencies and no running service. The expected result at the sync commit is `135 passed`; the deeper run gives `36 passed`.
 
 The deeper run, for a change to `_instant` or `_two_shifts_at_once`: the three-shift family in every zone, about a minute more.
 

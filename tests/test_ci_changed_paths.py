@@ -171,7 +171,10 @@ class TestTheWorkflow:
     @pytest.mark.parametrize(
         ("job", "paths"),
         [
-            ("hub-go", ["forge-core/src/go/", "forge-core/contract/proto/"]),
+            (
+                "hub-go",
+                ["forge-core/src/go/", "forge-core/contract/proto/", "forge-core/contract/lists/"],
+            ),
             ("mes-module", ['"forge-modules/forge-mes/bridge/"', *MES[1:]]),
             # FB-231: everything the hub image is built from (deploy/docker/Dockerfile.forge)
             (

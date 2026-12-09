@@ -101,6 +101,40 @@ def test_specs_flags_a_hash_mismatch(root: Path) -> None:
     assert re.search(r"forge-nms\.facts\.json\s+pending_review\s+\S+\s+NO", out)
 
 
+def _written_twice(path: Path) -> None:
+    """Give a spec a key written twice, which the hash form refuses."""
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("{", '{"twice": 1, "twice": 2, ', 1), encoding="utf-8")
+
+
+def test_specs_lists_a_spec_the_hash_form_refuses_with_its_cause(root: Path) -> None:
+    """A spec that cannot be read is a row that says so, never left out of the listing
+    (no silent failure). Found by the blast-radius check of FB-478."""
+    _written_twice(root / "facts" / "specs" / "forge-nms.facts.json")
+    code, out = run("specs", "--root", str(root))
+    assert code == 0, out
+    assert re.search(
+        r"forge-nms\.facts\.json\s+refused\s+-\s+NO\s+duplicate-key at byte \d+", out
+    ), out
+    assert "4 spec(s): 2 awaiting approval, 0 with a hash mismatch. 1 not read" in out
+
+    code, out = run("specs", "--root", str(root), "--pending")
+    assert code == 0 and "forge-nms.facts.json" in out and "3 spec(s)" in out
+
+
+def test_a_spec_looked_up_by_its_id_is_not_reported_absent_when_it_was_refused(
+    root: Path,
+) -> None:
+    folder = root / "facts" / "specs"
+    _written_twice(folder / "forge-nms.facts.json")
+    facts = governance.FRAMEWORKS["facts"]
+    with pytest.raises(FileNotFoundError) as caught:
+        governance.resolve_spec(facts, "forge-nms", folder)
+    assert "forge-nms.facts.json: duplicate-key at byte" in str(caught.value)
+    file, _, _ = governance.resolve_spec(facts, "forge-wms", folder)  # the others are found
+    assert file.name == "forge-wms.facts.json"
+
+
 # -- approve ----------------------------------------------------------------
 
 

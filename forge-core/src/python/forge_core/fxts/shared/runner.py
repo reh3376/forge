@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import abc
 import functools
-import hashlib
-import json
 import re
 import traceback
 from dataclasses import dataclass
@@ -30,6 +28,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, computed_field
+
+from forge_core import c14n
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -224,8 +224,8 @@ SHARED_CHECKS: tuple[Check, ...] = (
 # Hashing lock — spec integrity verification (from UxTS lineage)
 #
 # Every FxTS spec can carry a self-contained integrity hash in its
-# "integrity" block. The hash is computed over the canonical JSON
-# representation of the spec *excluding* the hash field itself.
+# "integrity" block. The hash is the SHA-256 of the spec's canonical bytes with the
+# whole integrity block left out (sha256-c14n-v1, forge-core/docs/fxts/sha256-c14n-v1.md).
 # Hash verification is INDEPENDENT from assertion execution:
 #   - hash_verified=True  → spec matches its stored hash
 #   - hash_verified=False → spec was modified since hash was computed
@@ -291,99 +291,39 @@ class SpecIntegrityBlock(BaseModel):
     change_history: list[HashHistoryEntry] = Field(default_factory=list)  # Last N changes
 
 
-def canonical_json_bytes(obj: Any) -> bytes:
-    """Serialize JSON data into deterministic bytes.
+def compute_spec_hash(spec: dict[str, Any]) -> str:
+    """The spec hash: the digest of the spec's canonical bytes with its whole top-level
+    ``integrity`` block left out, whatever that block holds (the definition's §6).
 
-    Uses sorted keys, compact separators, and ensure_ascii=True to produce
-    the same byte sequence regardless of whitespace, key ordering, or
-    platform Unicode handling in the source file. ASCII-escaping non-ASCII
-    characters (e.g., em-dashes → \\u2014) ensures the canonical form is
-    identical across all Python builds and JSON parsers.
+    The block is left out because it holds what is said about the content (the hash itself,
+    its history, who approved it), not the content.
     """
-    return json.dumps(
-        obj,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-    ).encode("utf-8")
-
-
-def sha256_hex(data: bytes) -> str:
-    """Compute SHA-256 hex digest of raw bytes."""
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_hex_obj(obj: Any) -> str:
-    """Compute SHA-256 hex digest of a JSON-serializable object."""
-    return sha256_hex(canonical_json_bytes(obj))
-
-
-def _drop_path(obj: dict[str, Any], path: tuple[str, ...]) -> None:
-    """Remove a nested key from a dict by dotted path."""
-    if len(path) == 1:
-        obj.pop(path[0], None)
-    elif path[0] in obj and isinstance(obj[path[0]], dict):
-        _drop_path(obj[path[0]], path[1:])
-        # Clean up empty parent dicts left behind
-        if not obj[path[0]]:
-            del obj[path[0]]
-
-
-def compute_spec_hash(
-    spec: dict[str, Any],
-    hash_field_path: tuple[str, ...] = ("integrity",),
-) -> str:
-    """Compute deterministic SHA-256 hash for a spec, excluding the integrity block.
-
-    The entire integrity block is excluded from the hash input because it
-    contains self-referential fields (spec_hash, change_history[].new_hash)
-    that would create a circular dependency. The integrity block is metadata
-    ABOUT the spec, not governed content OF the spec.
-
-    This matches the UxTS/UNTS hash convention: hash the specification
-    content, store the proof in a separate integrity envelope.
-
-    Args:
-        spec: The full spec dict (including the integrity block).
-        hash_field_path: Path to the block to exclude (default: entire integrity).
-
-    Returns:
-        Hex-encoded SHA-256 digest.
-    """
-    # Deep copy to avoid mutating the original
-    spec_copy = json.loads(json.dumps(spec))
-    _drop_path(spec_copy, hash_field_path)
-    return sha256_hex_obj(spec_copy)
+    return c14n.of_value(spec).spec_hash
 
 
 def verify_spec_hash(spec: dict[str, Any]) -> tuple[bool | None, str]:
-    """Verify a spec's integrity hash.
+    """Verify a spec's integrity hash (the definition's §7, as Forge's own verifier).
 
     Returns:
         (hash_verified, message) where:
           - True, msg  → hash matches
-          - False, msg → hash mismatch (spec was modified)
-          - None, msg  → no integrity block in spec
+          - False, msg → hash mismatch (spec was modified), or a verifying cause of the
+            governed list ``c14n-refusals`` refuses it; the message then begins with the cause
+          - None, msg  → the spec is not hashed (no integrity block, or none with a hash)
     """
-    integrity = spec.get("integrity")
-    if integrity is None:
-        return None, "No integrity block in spec — hash verification skipped."
-
-    stored_hash = integrity.get("spec_hash")
-    if stored_hash is None:
+    document = c14n.of_value(spec)
+    verdict = c14n.verify(document)
+    if verdict.verified is None:
+        if "integrity" not in spec:
+            return None, "No integrity block in spec — hash verification skipped."
         return None, "Integrity block present but no spec_hash field."
-
-    hash_method = integrity.get("hash_method", "sha256-c14n-v1")
-    if hash_method not in SUPPORTED_HASH_METHODS:
-        return False, f"Unsupported hash method: '{hash_method}'."
-
-    computed = compute_spec_hash(spec)
-    if computed == stored_hash:
+    if verdict.verified:
         return True, "Spec hash verified — no modifications detected."
-
+    if verdict.cause is not None:
+        return False, f"{verdict.cause}: {verdict.message}."
     return False, (
         f"Spec hash mismatch — spec was modified since hash was computed. "
-        f"Stored: {stored_hash[:16]}… Computed: {computed[:16]}…"
+        f"Stored: {spec['integrity']['spec_hash'][:16]}… Computed: {document.spec_hash[:16]}…"
     )
 
 
@@ -741,11 +681,10 @@ class FxTSReport(BaseModel):
 def load_schema(schema_path: Path) -> dict[str, Any]:
     """Load and return a JSON schema file.
 
-    Raises FileNotFoundError if the schema does not exist,
-    and json.JSONDecodeError if the schema is malformed.
+    Raises FileNotFoundError if the schema does not exist, and
+    :class:`forge_core.c14n.Refused` if the hash form does not read it.
     """
-    with schema_path.open() as f:
-        return json.load(f)
+    return c14n.read_path(schema_path).value
 
 
 def check_schema_runner_parity(
@@ -1240,7 +1179,7 @@ def _cached_units(file: str, schema_hash: str, honour_marks: bool) -> tuple[tupl
     of the key."""
     from forge_core.fxts.shared import schemas
 
-    schema = json.loads(Path(file).read_text(encoding="utf-8"))
+    schema = c14n.read_path(file).value
     return tuple(schemas.mark_units(schema, honour_marks=honour_marks))
 
 

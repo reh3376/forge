@@ -91,3 +91,20 @@ def test_tampered_spec_file_fails_integrity(mes_manifest: AdapterManifest, tmp_p
     assert any("integrity" in p for p in result.problems)
     assert any("capabilities differ" in p for p in result.problems)
     assert result.to_dict()["spec_path"] == str(tmp_path / "forge-mes.facts.json")
+
+
+def test_a_spec_the_hash_form_refuses_is_a_problem_with_its_cause(
+    mes_manifest: AdapterManifest, tmp_path: Path
+) -> None:
+    """A spec that cannot be read strictly is never hashed and never compared (the admission
+    record's section 13): the module is told why, as a problem and never as a warning."""
+    spec, path = load_facts_spec("forge-mes")
+    assert spec is not None and path is not None
+    twice = path.read_text(encoding="utf-8").replace("{", '{"spec_version": "0", ', 1)
+    (tmp_path / "forge-mes.facts.json").write_text(twice, encoding="utf-8")
+    result = check_manifest_against_facts(mes_manifest, specs_dir=tmp_path)
+    assert not result.ok
+    assert result.spec_found
+    assert any("refused by the hash form" in p and "duplicate-key" in p for p in result.problems)
+    assert result.warnings == []
+    assert result.to_dict()["spec_path"] == str(tmp_path / "forge-mes.facts.json")

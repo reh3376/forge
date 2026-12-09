@@ -1,0 +1,95 @@
+{
+  "spec_version": "0.2.0",
+  "list": "c14n-refusals",
+  "title": "Why a document is not read for a hash",
+  "description": "The cause a reader of sha256-c14n-v1 names when it refuses a document, and a verifier when it refuses a recorded hash (forge-core/docs/fxts/sha256-c14n-v1.md, §3.3 and §7; the admission record's §13). A refusal names exactly one of these, the one the definition's §3.4 orders first, and a reader in any language names the same. The reading causes come first, then the verifying causes. A cause is never added under this name: what the form accepts once, it accepts for good (§11).",
+  "entries": [
+    {
+      "id": "document-too-large",
+      "description": "The document is more than 262,144 bytes; it is refused before it is read (§3.1)."
+    },
+    {
+      "id": "byte-order-mark",
+      "description": "The bytes begin with a UTF-8 byte-order mark, EF BB BF (§3.1)."
+    },
+    {
+      "id": "not-utf8",
+      "description": "The bytes are not well-formed UTF-8: an overlong form, an encoded surrogate, a value above U+10FFFF, or a truncated or stray continuation byte (§3.1)."
+    },
+    {
+      "id": "not-json",
+      "description": "The text is not JSON as §3.2 restricts it: no value, a raw character below U+0020 in a string, an unknown escape, a malformed \\u, an unterminated string, a leading zero, a point or an exponent with no digits, data after the document, or white space other than space, tab, line feed and carriage return (§3.3)."
+    },
+    {
+      "id": "top-level-not-object",
+      "description": "The first character after leading white space is not the opening brace of an object (§3.3)."
+    },
+    {
+      "id": "too-deep",
+      "description": "An object or array would be the 33rd open at once; the top-level object counts as the first (§3.3)."
+    },
+    {
+      "id": "lone-surrogate",
+      "description": "A \\u escape of a high surrogate is not followed at once by one of a low surrogate, or a low surrogate's escape is not preceded by one (§3.3)."
+    },
+    {
+      "id": "key-not-ascii",
+      "description": "A key holds a character above U+007F, written as it is or escaped (§3.3)."
+    },
+    {
+      "id": "duplicate-key",
+      "description": "A key equals, after unescaping, a key earlier in the same object (§3.3; AD-7's duplicated key)."
+    },
+    {
+      "id": "non-number",
+      "description": "NaN, Infinity or -Infinity where a value is due (§3.3; AD-7's non-number)."
+    },
+    {
+      "id": "number-has-exponent",
+      "description": "A number is written with an exponent (§3.3)."
+    },
+    {
+      "id": "negative-zero",
+      "description": "A number is written with a minus sign and every digit is zero (§3.3)."
+    },
+    {
+      "id": "integer-too-long",
+      "description": "An integer has more than 15 digits (§3.3)."
+    },
+    {
+      "id": "decimal-too-long",
+      "description": "A decimal has more than 15 significant digits, counted from its first non-zero digit to its last (§3.3)."
+    },
+    {
+      "id": "number-out-of-range",
+      "description": "A decimal is not zero and its magnitude is below 0.0001 or at least 10^16 (§3.3)."
+    },
+    {
+      "id": "integrity-not-object",
+      "description": "On verifying: the document's integrity member is not an object (§7)."
+    },
+    {
+      "id": "hash-method-missing",
+      "description": "On verifying: the integrity block names no hash method. Forge's own verifier does not raise it while its released schemas give a missing method a default; a stricter verifier does (§7)."
+    },
+    {
+      "id": "hash-method-unknown",
+      "description": "On verifying: the integrity block names a hash method the verifier does not run (§7; AD-7's unknown hash method)."
+    },
+    {
+      "id": "spec-hash-malformed",
+      "description": "On verifying: the recorded spec hash is not 64 lower-case hex characters (§7)."
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": null,
+    "change_history": [],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "c69cf14b4e455f9dbbcb016f7155540dd6bba8455ed059ff870174f2bb0929d1",
+    "schema_version": "0.2.0",
+    "schema_hash": "25f1ba6351ab9ce6d18bee66ae560353917e5ee1b9baed8d24c93ba122040f20",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-09T15:51:02Z"
+  }
+}

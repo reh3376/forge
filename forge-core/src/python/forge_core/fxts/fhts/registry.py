@@ -22,7 +22,6 @@ Design goals:
 
 from __future__ import annotations
 
-import json
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +29,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from forge_core import c14n
 from forge_core.fxts.shared.runner import (
     MAX_HASH_HISTORY,
     compute_spec_hash,
@@ -147,7 +147,7 @@ class FHTSRegistry:
             if not registry_path.exists():
                 return
 
-            data = json.loads(registry_path.read_text(encoding="utf-8"))
+            data = c14n.read_path(registry_path).value
             rf = RegistryFile(**data)
             self._files = {f.path: f for f in rf.files}
 
@@ -354,8 +354,8 @@ class FHTSRegistry:
     def verify(self, path: str) -> dict[str, Any]:
         """Verify a single tracked file against its on-disk content.
 
-        Reads the spec JSON from disk, computes its hash (excluding the
-        integrity block's spec_hash field), and compares to the expected hash.
+        Reads the spec JSON from disk, computes its hash (the whole integrity
+        block left out), and compares to the expected hash.
 
         Returns a result dict with path, status, expected_hash, actual_hash.
         """
@@ -369,8 +369,8 @@ class FHTSRegistry:
             now = datetime.now(UTC).isoformat()
 
             try:
-                spec = json.loads(full_path.read_text(encoding="utf-8"))
-            except (FileNotFoundError, json.JSONDecodeError) as exc:
+                spec = c14n.read_path(full_path).value
+            except (FileNotFoundError, c14n.Refused) as exc:
                 record.status = UNKNOWN
                 record.updated_at = now
                 return {
@@ -421,8 +421,8 @@ class FHTSRegistry:
             if not spec_path.is_file():
                 continue
             try:
-                spec = json.loads(spec_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+                spec = c14n.read_path(spec_path).value
+            except (c14n.Refused, OSError):
                 continue
 
             spec_hash = compute_spec_hash(spec)

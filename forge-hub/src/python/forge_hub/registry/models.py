@@ -9,13 +9,12 @@ Defines the core types for the F20 Schema Registry Service:
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from forge_core import c14n
 from forge_core.schema_ref import require_schema_id
 
 
@@ -61,9 +60,9 @@ class SchemaVersion:
 
     @staticmethod
     def compute_hash(schema_json: dict[str, Any]) -> str:
-        """Compute SHA-256 integrity hash of the schema JSON."""
-        canonical = json.dumps(schema_json, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode()).hexdigest()
+        """The digest of the schema's canonical bytes (``sha256-c14n-v1``). A schema the
+        form refuses is refused here with its cause (:class:`forge_core.c14n.Refused`)."""
+        return c14n.of_value(schema_json).digest
 
 
 @dataclass

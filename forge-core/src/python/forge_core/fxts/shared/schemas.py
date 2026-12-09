@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
+from forge_core import c14n
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -56,10 +58,9 @@ ROOT_MARK = "claim"
 
 
 def schema_hash(schema: dict[str, Any]) -> str:
-    """The hash of a whole schema document, by the method spec hashes use."""
-    from forge_core.fxts.shared.runner import sha256_hex_obj
-
-    return sha256_hex_obj(schema)
+    """The hash of a whole schema document: the digest of its canonical bytes, by the form
+    spec hashes use (``sha256-c14n-v1``)."""
+    return c14n.of_value(schema).digest
 
 
 def parse_version(version: str) -> tuple[int, int, int]:
@@ -101,7 +102,7 @@ class SchemaVersion:
         return self.hash_state == "approved" and bool(self.approved_by)
 
     def load(self) -> dict[str, Any]:
-        return json.loads(self.file.read_text(encoding="utf-8"))
+        return c14n.read_path(self.file).value
 
 
 def frozen_name(framework: str, version: str) -> str:
@@ -112,7 +113,7 @@ def read_registry(schema_dir: Path) -> dict[str, Any]:
     path = schema_dir / REGISTRY_NAME
     if not path.is_file():
         return {"framework": schema_dir.parent.name, "hash_method": HASH_METHOD, "versions": []}
-    return json.loads(path.read_text(encoding="utf-8"))
+    return c14n.read_path(path).value
 
 
 def write_registry(schema_dir: Path, registry: dict[str, Any]) -> None:
@@ -334,7 +335,7 @@ def registry_problems(schema_dir: Path) -> list[str]:
         problems.append(f"{framework}: no live version is registered")
     elif not working.is_file():
         problems.append(f"{framework}: {working.name} is missing")
-    elif schema_hash(json.loads(working.read_text(encoding="utf-8"))) != head.schema_hash:
+    elif schema_hash(c14n.read_path(working).value) != head.schema_hash:
         problems.append(
             f"{framework}: {working.name} differs from version {head.version}; a schema change "
             f"needs a new version: forge governance schema-release {framework}"
@@ -404,7 +405,7 @@ def release(schema_dir: Path, *, summary: str, released_at: str) -> SchemaVersio
     """
     framework = schema_dir.parent.name
     working = current_file(schema_dir)
-    schema = json.loads(working.read_text(encoding="utf-8"))
+    schema = c14n.read_path(working).value
     match = ID_FORM.match(str(schema.get("$id", "")))
     if not match or match["framework"] != framework:
         msg = f"$id is {schema.get('$id')!r}; it must be {schema_id(framework, '<version>')}"

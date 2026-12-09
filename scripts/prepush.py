@@ -30,7 +30,11 @@ EXCEPTION = "FORGE_PUSH_TO_OPEN_PR"
 STAMP = "forge-prepush-passed"
 
 #: What CI's hub-python job runs, the tutorial's checks and the secrets scan, in this order.
+#: First the Python the checks run on is printed: CI runs one version and this machine
+#: another, and the canonical form of a governed document must give the same bytes on
+#: both (the admission record's section 13), so the version a push was proved on is shown.
 CHECKS: tuple[tuple[str, ...], ...] = (
+    ("uv", "run", "python", "--version"),
     ("uv", "run", "ruff", "check", "."),
     ("uv", "run", "ruff", "format", "--check", "."),
     ("uv", "run", "pytest", "-q", "-rsx", "-p", "no:cacheprovider"),

@@ -57,7 +57,7 @@ Every FxTS spec carries its own integrity block inside the spec JSON:
 }
 ```
 
-This makes each spec a portable, self-describing artifact. The hash is computed over the canonical JSON representation of the spec excluding the `integrity.spec_hash` field itself.
+This makes each spec a portable, self-describing artifact. The hash is the SHA-256 of the spec's canonical bytes with the whole `integrity` block left out ([`sha256-c14n-v1.md`](sha256-c14n-v1.md) defines the form).
 
 ### Layer 2: Cross-Cutting Registry (Centralized)
 
@@ -105,7 +105,7 @@ The FHTS registry (`fhts/specs/fhts-registry.json`) maintains a central record a
 | Field | Type | Description |
 |-------|------|-------------|
 | `hash_method` | string | `"sha256-c14n-v1"` (normative) or `"sha256-jcs"` (legacy alias) |
-| `spec_hash` | string | SHA-256 hex digest of canonical JSON (excluding this field) |
+| `spec_hash` | string | SHA-256 hex digest of the spec's canonical bytes, the whole `integrity` block left out |
 | `hash_state` | enum | `approved` · `modified` · `pending_review` · `reverted` · `unknown` |
 | `previous_hash` | string \| null | Hash before most recent change (single-step drift detection) |
 | `approved_by` | string | Identifier of actor who approved current state |

@@ -24,6 +24,8 @@ import json
 import time
 from typing import TYPE_CHECKING, Any
 
+from forge_core import c14n
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -302,7 +304,7 @@ class FHTSRunner(FxTSRunner):
             if not spec_path.is_file():
                 continue
             try:
-                spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                spec = c14n.read_path(spec_path).value
                 old_hash = spec.get("integrity", {}).get("spec_hash")
                 add_spec_hash(
                     spec,
@@ -340,7 +342,7 @@ class FHTSRunner(FxTSRunner):
             if not spec_path.is_file():
                 continue
             try:
-                spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                spec = c14n.read_path(spec_path).value
                 verified, msg = verify_spec_hash(spec)
                 if verified is None:
                     results.append((spec_path.name, False, "No hash in spec"))
