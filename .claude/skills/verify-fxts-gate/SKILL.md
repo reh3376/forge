@@ -21,7 +21,7 @@ description: "Check a change to the FxTS gate (what `forge governance check` let
 
 It does **not** cover whether a runner gives the right verdict (the frameworks' own tests, FB-278), whether a check can fail at all (FB-278), or whether the approval is the owner's: it is a name in a field, as every spec approval is today (FB-267, FB-280).
 
-**Sync commit:** this change (2026-12-09, FB-478: `gaps.load` reads the file through the hash form's strict reader, so a key written twice is refused as `duplicate-key`, and `AcceptedGap.content_hash` is the form's digest of the entry; the 57 approvals are unchanged; checked: 44 passed); before it `61d986d5` (2026-11-23, the change that closed FB-266). See what changed since:
+**Sync commit:** `e959d1c1` (2026-12-09, FB-478, PR 241: `gaps.load` reads the file through the hash form's strict reader, so a key written twice is refused as `duplicate-key`, and `AcceptedGap.content_hash` is the form's digest of the entry; the 57 approvals are unchanged; checked: 44 passed); before it `61d986d5` (2026-11-23, the change that closed FB-266). See what changed since:
 
 ```bash
 git log --oneline 61d986d5..HEAD -- forge-core/src/python/forge_core/fxts/shared/gaps.py forge-hub/src/python/forge_hub/cli/governance.py

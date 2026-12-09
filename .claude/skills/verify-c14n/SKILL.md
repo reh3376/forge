@@ -37,7 +37,7 @@ Run the check when a change touches any of these.
 | every reading of a governed document | `schemas.py`, `lists.py`, `gaps.py`, the runners, `fhts/`, `trust/anchor.py` (`pin_of`), `forge_hub/cli/governance.py`, `forge_hub/ingest/facts_check.py`, `forge_hub/context/calendar.py`, `forge_hub/registry/` (the routes read a request's body strictly) |
 | `.github/workflows/ci.yml` | the step "the hash form's vectors on Python 3.14", and `hub-go`'s paths |
 
-**Sync commit:** this change (2026-12-09, FB-478: the form, its two readers, the vectors and the list are new). See what changed since:
+**Sync commit:** `e959d1c1` (2026-12-09, FB-478, PR 241: the form, its two readers, the vectors and the list are new). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/c14n/ forge-core/src/go/c14n/ forge-core/contract/lists/c14n-refusals.list.json forge-core/docs/fxts/sha256-c14n-v1.md forge-core/src/python/forge_core/fxts/shared/runner.py
