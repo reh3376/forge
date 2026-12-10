@@ -28,16 +28,16 @@ Run the check when a change touches any of these.
 | File | What the check covers in it |
 |---|---|
 | `forge-core/src/python/forge_core/c14n/reader.py` | the reader and the writer: `read_tree`, `_Text` (the grammar, each cause and the order in which causes are named), `write`, `escape`, `without_member`, the limits (`MAX_BYTES`, `MAX_DEPTH`, `MAX_INTEGER_DIGITS`, `MAX_SIGNIFICANT_DIGITS`), `READING_CAUSES`, `VERIFYING_CAUSES`. It uses no `json` module, no floating point and no recursion, and a test keeps it so |
-| `forge-core/src/python/forge_core/c14n/__init__.py` | `Document` (its value is each document's own), `read`, `read_path`, `of_value` and `_written` (a value is written with no white space, so it is never longer than the document it came from), `verify`, and the kept readings (`_reading`, `_Kept`, `KEPT_BYTES`): the same bytes are read once, and what is kept is bounded by the bytes of its documents |
+| `forge-core/src/python/forge_core/c14n/__init__.py` | `Document` (its value is each document's own), `read`, `read_path`, `of_value` and `_written` (a value is written with no white space, so it is never longer than the document it came from), `Document.without` (the canonical bytes with a top-level member left out: what the spec hash takes for `integrity`, and a signed manifest for `signatures`), `verify`, and the kept readings (`_reading`, `_Kept`, `KEPT_BYTES`): the same bytes are read once, and what is kept is bounded by the bytes of its documents |
 | `forge-core/src/python/forge_core/c14n/__main__.py` | `python -m forge_core.c14n hold <folder>`: the reader held to every vector with the standard library only, as CI runs it on Python 3.14 |
-| `forge-core/src/go/c14n/` | `Read`, `Document` (`Canonical`, `Digest`, `SpecHash`), `Refused`, `Causes`; `testdata/` (`vectors.json`, `chars.json`, `chars/`, `generated.json`), which Python writes and both languages read |
+| `forge-core/src/go/c14n/` | `Read`, `Document` (`Canonical`, `Digest`, `SpecHash`, `Without`), `Refused`, `Causes`; `testdata/` (`vectors.json`, `chars.json`, `chars/`, `generated.json`), which Python writes and both languages read |
 | `forge-core/contract/lists/c14n-refusals.list.json` | the 19 causes; its hash is the owner's to approve |
 | `forge-core/docs/fxts/sha256-c14n-v1.md` | the definition. Where it and the vectors disagree, the vectors decide and the text is corrected |
 | `forge-core/src/python/forge_core/fxts/shared/runner.py` | `compute_spec_hash`, `verify_spec_hash`, `add_spec_hash`, `load_schema`: each goes through the form |
 | every reading of a governed document | `schemas.py`, `lists.py`, `gaps.py`, the runners, `fhts/`, `trust/anchor.py` (`pin_of`), `forge_hub/cli/governance.py`, `forge_hub/ingest/facts_check.py`, `forge_hub/context/calendar.py`, `forge_hub/registry/` (the routes read a request's body strictly) |
 | `.github/workflows/ci.yml` | the step "the hash form's vectors on Python 3.14", and `hub-go`'s paths |
 
-**Sync commit:** this change (2026-12-09, FB-478: the form, its two readers, the vectors and the list are new). See what changed since:
+**Sync commit:** this change (2026-12-09, FB-485: `Document.without` in Python and `Document.Without` in Go give the canonical bytes with a top-level member left out; the spec hash takes the same operation and its bytes are unchanged; a test holds the two equal over every accepted vector). Before it `e959d1c1` (2026-12-09, FB-478, PR 241: the form, its two readers, the vectors and the list are new). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/c14n/ forge-core/src/go/c14n/ forge-core/contract/lists/c14n-refusals.list.json forge-core/docs/fxts/sha256-c14n-v1.md forge-core/src/python/forge_core/fxts/shared/runner.py
@@ -52,7 +52,7 @@ uv run pytest forge-core/tests/c14n tests/c14n -q
 cd forge-core/src/go && go test ./c14n/ -count=1
 ```
 
-About five seconds for Python and one for Go. Nothing beyond the locked dependencies and the Go toolchain, and no running service. The expected result at the sync commit is `351 passed` and `ok`.
+About five seconds for Python and one for Go. Nothing beyond the locked dependencies and the Go toolchain, and no running service. The expected result at the sync commit is `352 passed` and `ok`.
 
 The same vectors with the standard library only, as CI runs them on a second Python:
 

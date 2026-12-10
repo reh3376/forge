@@ -43,6 +43,10 @@ DEVICE_ATTESTATION_ROOTS = "device-attestation-roots"
 #: Why the hash form refuses a document (the admission record's section 13): the causes a
 #: reader and a verifier of ``sha256-c14n-v1`` give, in Python, in Go and in any other language.
 C14N_REFUSALS = "c14n-refusals"
+#: Why a signed approval does not count, and what one means (``approval-signing.md`` §14):
+#: the causes and meanings of ``forge-approval/1``, the same in every language.
+APPROVAL_REFUSALS = "approval-refusals"
+APPROVAL_MEANINGS = "approval-meanings"
 #: Lists whose entries are held to a shape in the list schema's ``$defs``, bound here by
 #: name: a new branch of the schema's top-level ``allOf`` is a major step that would send
 #: every list back for review (FB-301).
@@ -54,7 +58,16 @@ ENTRY_SHAPES = {
 #: The lists a module spec (FMTS) chooses from.
 NAMES = (MODULE_FUNCTIONS, APPLICATION_PROTOCOLS, DATA_CLASSES, PRUNING_STRATEGIES)
 #: Every governed list in the tree.
-ALL_NAMES = (*NAMES, CONTAINER_KINDS, HARD_LIMITS, CERTIFICATE_ROLES, TIME_DOUBTS, C14N_REFUSALS)
+ALL_NAMES = (
+    *NAMES,
+    CONTAINER_KINDS,
+    HARD_LIMITS,
+    CERTIFICATE_ROLES,
+    TIME_DOUBTS,
+    C14N_REFUSALS,
+    APPROVAL_REFUSALS,
+    APPROVAL_MEANINGS,
+)
 
 
 @dataclass(frozen=True)

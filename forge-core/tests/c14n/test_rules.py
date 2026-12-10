@@ -27,6 +27,7 @@ The definition (``forge-core/docs/fxts/sha256-c14n-v1.md``) promises, and these 
 from __future__ import annotations
 
 import base64
+import hashlib
 import itertools
 import json
 import os
@@ -387,6 +388,18 @@ def test_a_value_nested_deeper_than_the_limit_is_refused_before_it_is_written() 
     for _ in range(c14n.LIMITS.depth - 1):
         inside = {"a": inside}
     assert c14n.of_value(inside).canonical.count(b"{") == c14n.LIMITS.depth
+
+
+def test_without_a_member_is_what_the_spec_hash_takes() -> None:
+    """Leaving out a top-level member, as the spec hash does for ``integrity`` and a signed
+    manifest for ``signatures`` (``forge-approval-v1.md`` §5.2; FB-485)."""
+    inputs = accepted_inputs()
+    for data in inputs:
+        document = c14n.read(data)
+        assert hashlib.sha256(document.without("integrity")).hexdigest() == document.spec_hash
+        assert document.without("not a member") == document.canonical
+    document = c14n.read(b'{"b": 1, "signatures": ["x"], "a": 2}')
+    assert document.without("signatures") == b'{"a":2,"b":1}'
 
 
 def test_the_same_bytes_are_read_once_and_each_document_has_its_own_value() -> None:

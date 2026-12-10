@@ -1,0 +1,187 @@
+{
+  "spec_version": "0.2.0",
+  "list": "approval-refusals",
+  "title": "Why a signed approval does not count",
+  "description": "The cause a verifier of forge-approval/1 names when a signature, a manifest, a chain or a record does not count (forge-core/docs/fxts/forge-approval-v1.md; docs/decisions/approval-signing.md §14, AC-7). A refusal names exactly one of these, the first in the order of the definition's procedures, and a verifier in any language names the same. They are in that order: the signature (§3.3), the manifest (§5.3), the offered chain (§5.4), the record (§6). A cause is never added to these procedures: a stricter rule is a new form.",
+  "entries": [
+    {
+      "id": "signature-malformed",
+      "description": "A signature is not standard base64 in its one spelling, is not an SSHSIG, or does not hold the layout of the definition's §3.1 for its key type: a string cut short, a byte left over, a key of the wrong length, a compressed point, an mpint not in its one spelling or not between 1 and the order of P-256 (§3.3 steps 1, 2, 4, 5, 6 and 13)."
+    },
+    {
+      "id": "sshsig-version",
+      "description": "The SSHSIG's version is not 1 (§3.3 step 3)."
+    },
+    {
+      "id": "key-type-not-allowed",
+      "description": "The signing key is a security key of a type the definition does not admit, such as sk-ecdsa-sha2-nistp384 (§3.3 step 5)."
+    },
+    {
+      "id": "not-a-security-key",
+      "description": "The signing key is not a security key: a plain key, which carries no touch and no PIN (§3.3 step 5)."
+    },
+    {
+      "id": "key-not-enrolled",
+      "description": "The signing key is not, byte for byte, a credential the anchor enrols (§3.3 step 7)."
+    },
+    {
+      "id": "key-wrong-role",
+      "description": "The signing key is enrolled in another role: a root key signing an approval act, or a release key where a root key is needed (§3.3 step 8)."
+    },
+    {
+      "id": "wrong-application",
+      "description": "The signing key is for another application than ssh:forge- and the deployment's name (§3.3 step 9)."
+    },
+    {
+      "id": "wrong-namespace",
+      "description": "The SSHSIG's namespace is not forge-approval (§3.3 step 10)."
+    },
+    {
+      "id": "reserved-not-empty",
+      "description": "The SSHSIG's reserved string is not empty (§3.3 step 11)."
+    },
+    {
+      "id": "hash-not-sha512",
+      "description": "The SSHSIG's hash algorithm is not sha512 (§3.3 step 12)."
+    },
+    {
+      "id": "no-user-presence",
+      "description": "The authenticator did not report a touch: the flags byte lacks user present, 0x01 (§3.3 step 14)."
+    },
+    {
+      "id": "no-user-verification",
+      "description": "The authenticator did not report the PIN: the flags byte lacks user verified, 0x04 (§3.3 step 15)."
+    },
+    {
+      "id": "backed-up-credential",
+      "description": "The flags byte says the credential may be or is backed up, 0x08 or 0x10: a synced credential, not one held on one device (§3.3 step 16)."
+    },
+    {
+      "id": "flag-not-allowed",
+      "description": "The flags byte has a bit set other than user present and user verified, so it is not exactly 0x05 (§3.3 step 17)."
+    },
+    {
+      "id": "high-s",
+      "description": "An ECDSA signature's s is above half the order of P-256 (§3.3 step 18)."
+    },
+    {
+      "id": "signature-invalid",
+      "description": "The signature does not verify over what the authenticator signs for the message (§3.3 step 19)."
+    },
+    {
+      "id": "counter-not-risen",
+      "description": "The credential's counter has not risen since its last signature in the chain, where either is not zero (§3.3 step 20)."
+    },
+    {
+      "id": "manifest-unreadable",
+      "description": "A manifest is refused by sha256-c14n-v1 (§5.3 step 1)."
+    },
+    {
+      "id": "manifest-malformed",
+      "description": "A manifest is not the form forge-manifest/1 of §5.1 (§5.3 step 2)."
+    },
+    {
+      "id": "other-deployment",
+      "description": "A manifest names another deployment than the anchor's (§5.3 step 3)."
+    },
+    {
+      "id": "other-authorities-version",
+      "description": "A manifest names another authorities version than the anchor's (§5.3 step 4)."
+    },
+    {
+      "id": "number-not-next",
+      "description": "A manifest's number is not its place in the chain (§5.3 step 5)."
+    },
+    {
+      "id": "previous-not-last",
+      "description": "A manifest does not name the digest of the manifest before it, or manifest 1 names one (§5.3 step 6)."
+    },
+    {
+      "id": "empty-act",
+      "description": "A manifest approves nothing and withdraws nothing (§5.3 step 7)."
+    },
+    {
+      "id": "subject-twice",
+      "description": "A subject appears twice among a manifest's approvals, or twice among its withdrawals (§5.3 step 8)."
+    },
+    {
+      "id": "record-twice",
+      "description": "A record hash appears twice in one manifest (§5.3 step 9)."
+    },
+    {
+      "id": "record-already-listed",
+      "description": "A manifest approves a record hash the chain approved before (§5.3 step 10)."
+    },
+    {
+      "id": "withdrawal-not-approved",
+      "description": "A manifest withdraws a record hash the chain did not approve for that subject, or withdrew already (§5.3 step 11)."
+    },
+    {
+      "id": "unsigned",
+      "description": "A manifest carries no signature (§5.3 step 12)."
+    },
+    {
+      "id": "key-twice",
+      "description": "One credential signs one manifest twice (§5.3 step 13)."
+    },
+    {
+      "id": "below-accepted",
+      "description": "An offered chain holds fewer manifests than the chain already accepted (§5.4 step 1)."
+    },
+    {
+      "id": "fork",
+      "description": "An offered chain holds another manifest at a place the accepted chain holds (§5.4 step 2)."
+    },
+    {
+      "id": "record-unreadable",
+      "description": "A record is refused by sha256-c14n-v1 (§6 step 1)."
+    },
+    {
+      "id": "record-malformed",
+      "description": "A record is not the form forge-approval/1 of §4 (§6 step 2)."
+    },
+    {
+      "id": "other-authority",
+      "description": "A record names another authority than the chain's deployment (§6 step 3)."
+    },
+    {
+      "id": "not-listed",
+      "description": "The chain does not approve the record's hash for its subject (§6 step 4)."
+    },
+    {
+      "id": "withdrawn",
+      "description": "The chain withdrew the record's hash (§6 step 5)."
+    },
+    {
+      "id": "content-changed",
+      "description": "The subject's content hash now is not the one the record approved (§6 step 6)."
+    },
+    {
+      "id": "schema-changed",
+      "description": "The subject's schema version or hash now is not the one the record approved (§6 step 7)."
+    },
+    {
+      "id": "binding-changed",
+      "description": "The subject's binding now is not the one the record approved (§6 step 8)."
+    },
+    {
+      "id": "seq-below-main",
+      "description": "The record's seq is below the highest seq on main for its subject (§6 step 9)."
+    },
+    {
+      "id": "run-not-let-through",
+      "description": "The record's run failed, or the gate does not let it through now (§6 step 10)."
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": null,
+    "change_history": [],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "f130d1ff832dfab7ee72ee0e359dc0c8531318307365d0fbfd7bb45d9ec3a299",
+    "schema_version": "0.2.0",
+    "schema_hash": "25f1ba6351ab9ce6d18bee66ae560353917e5ee1b9baed8d24c93ba122040f20",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-10T14:10:46Z"
+  }
+}

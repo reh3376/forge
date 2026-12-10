@@ -28,7 +28,7 @@ Run the check when a change touches any of these.
 | `deploy/sample-site/calendar/` | the sample site's calendar documents |
 | `uv.lock` (`tzdata`, `pydantic`) | the reader takes clock changes from the zone database; the documents are read in pydantic's strict JSON mode |
 
-**Sync commit:** this change (2026-12-09, FB-478: `Calendars.load` reads each file through the hash form's strict reader and builds the model from the canonical bytes, so a key written twice or `NaN` is refused by its cause; the calendar's hash is the form's digest of the model's dump, unchanged; checked: 135 passed, one of them new); before it `d67f73d6` (2026-12-07, FB-375, PR 237: the calendar, its reader, the route and stage 7 are new). See what changed since:
+**Sync commit:** `e959d1c1` (2026-12-09, FB-478, PR 241: `Calendars.load` reads each file through the hash form's strict reader and builds the model from the canonical bytes, so a key written twice or `NaN` is refused by its cause; the calendar's hash is the form's digest of the model's dump, unchanged; checked: 135 passed, one of them new); before it `d67f73d6` (2026-12-07, FB-375, PR 237: the calendar, its reader, the route and stage 7 are new). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-hub/src/python/forge_hub/context/ forge-hub/src/python/forge_hub/api/main.py deploy/sample-site/line_check.py deploy/sample-site/calendar/
