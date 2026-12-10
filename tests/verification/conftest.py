@@ -53,6 +53,10 @@ def barrel_event() -> dict[str, Any]:
         "operating_mode": "PRODUCTION",
         "timestamp": datetime.now(UTC).isoformat(),
         "operator_id": "jdoe",
+        # forge-wms reads these two only in this spelling; without them a record lacks two
+        # of its spec's required context fields (FB-490).
+        "warehouse_id": "WH-01",
+        "event_type": "transfer",
     }
 
 

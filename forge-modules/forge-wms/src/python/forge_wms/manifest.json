@@ -16,12 +16,12 @@
     "schema_ref": "forge://schemas/forge-wms/v0.1.0",
     "output_format": "contextual_record",
     "context_fields": [
-      "equipment_id",
+      "manufacturing_unit_id",
       "lot_id",
-      "batch_id",
-      "operator_id",
-      "shift",
-      "operating_mode"
+      "physical_asset_id",
+      "business_entity_id",
+      "event_timestamp",
+      "event_type"
     ]
   },
   "health_check_interval_ms": 30000,

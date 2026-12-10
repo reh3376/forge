@@ -22,7 +22,9 @@
       "event_type",
       "operation_type",
       "sync_state",
-      "event_timestamp"
+      "transaction_initiator",
+      "data_flow_direction",
+      "entity_category"
     ]
   },
   "health_check_interval_ms": 30000,

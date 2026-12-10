@@ -142,11 +142,10 @@ class TestManifest:
         assert "cross_system_id" in fields
         assert "source_system" in fields
         assert "entity_type" in fields
+        # The manifest states its FACTS spec's required context fields, and no others (FB-263).
         assert "event_type" in fields
-        assert "device_ip" in fields
-        assert "device_category" in fields
-        assert "severity" in fields
-        assert "blast_radius" in fields
+        assert "operation_context" in fields
+        assert "device_ip" not in fields  # optional in the spec, so not stated here
 
     def test_connection_params_count(self):
         adapter = ForgeNmsAdapter()
