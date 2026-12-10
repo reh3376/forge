@@ -173,3 +173,62 @@ AE-8 (one authorities file; any current key) is replaced by SG-1 to SG-3; AE-9 i
 ## 13. What this does not decide
 
 How bundles travel to hubs and when a hub imports (FB-232); the hub's approver store and screens (FB-189, FB-181, FB-254); a public append-only log of manifests (Sigstore's Rekor), worth revisiting after the beta; in-toto attestations by CI that the gate ran.
+
+## 14. Amendment of 2026-12-09: part 1 of the build, the forms and the signature check
+
+**Status:** approved by reh3376 on 2026-12-09. Asked whether the amendment is signed, the owner answered: "Signed". Everything above stands as signed, except as said here.
+
+**[OWNER]** 2026-12-09:
+
+- Asked what comes after the spec hash's byte form (FB-478, PR 241) among the five pieces of FxTS work another of the owner's projects needs from Forge, the owner chose "Signed approvals next": then a working register of approved specs and a conformance driver for a module in any language, then that project's frameworks when its hand-overs say what they need, each through its own gate 1.
+- At gate 1: "+standard+laws". The problem, restated as part 1 below: "confirmed, no corrections necessary."
+- Asked whether a manifest lists every approval or one act, after the measurements in "How it was designed": "One page per act, chained".
+
+**The clauses this touches:** §10 step 1; SG-4, SG-6, SG-9 and SG-10; D-19 AE-5 and AE-12 as §11 amended them; D-21 §11's note of 2026-11-30 ("steps 1b to 7 wait until the line runs"); D-23 §7's note that step 1b "builds D-20's FIDO core".
+
+### What changes
+
+| # | Amends | Rule |
+|---|---|---|
+| AC-1 | §10 step 1; D-21 §11; D-23 §7 | **Step 1 is built in two parts.** *Part 1, now, with no device:* a written definition of the approval record, the release manifest and the security-key signature check; the FIDO core for `sshsig-sk` (SG-9), one strict verifier in Python and one in Go held to the same vectors; the verdict of AC-6; the two governed lists of AC-5 and AC-7. Part 1 reads no file of the repository and changes no approval: the fields of today's integrity blocks keep counting. *Part 2, when the owner's devices exist:* the development genesis (D-23 T-10), the approve command, the readers, the closed set's new kinds, the old fields out of the integrity block (D-19 AE-7), and every current approval signed as the first manifest. Both parts are off the line on the owner's word of 2026-12-09, and D-21 §11 and D-23 §7 carry a dated note saying so. |
+| AC-2 | SG-4, SG-6 | **One manifest per approval act, chained.** A manifest holds that act's approvals (for each subject, the record hashes approved) and its withdrawals (for each subject, the record hashes withdrawn, each one approved before), and the digest of the manifest before it. Manifest 1 names none. The approvals in force are the chain read in order from manifest 1, and "the current manifest lists its hash" (SG-6) reads "the chain up to the current manifest lists its hash and no later manifest withdrew it". SG-5's ordering pair stays; a manifest whose number is not one more than the last, or that names another digest than the last, is refused, so two manifests in one place are both refused. A manifest carries no expiry (D-21 FR-1). |
+| AC-3 | D-19 AE-5, AE-12 | **The signature is the manifest's.** A record carries no signature of its own: SG-4's one touch and one PIN sign the act, and a record counts through the chain that lists its hash (SG-6). AE-5's `signature` and AE-12's "its signature verifies" are read as the signature of the manifest that approved the record. |
+| AC-4 | SG-4, SG-9 | **What is signed, and how it is kept.** A manifest's signed bytes are its canonical bytes under `sha256-c14n-v1` with its top-level `signatures` member left out. Each signature is an SSHSIG (OpenSSH's `PROTOCOL.sshsig`, version 1) over those bytes, with the namespace `forge-approval`, the inner hash `sha512` and an empty `reserved`; any other value is refused. It is kept as the base64 of the SSHSIG blob in strict form, not as armour. A document may carry several, as a code release (D-24 I-2) and a root change (SG-2) need. |
+| AC-5 | SG-10 | **The record.** Its fields are AE-5's without the signature (kind, framework, id, binds, content hash and method, schema, run, seq, scope) and SG-10's signer (id, printed name, role) and meaning. The meaning is an entry of the governed list `approval-meanings`: `released`, `authored`, `reviewed`, `approved`. SG-10's `accept-expired` is left out, since D-21 FR-1 removed expiry. A record holds no time. A record's hash is its digest under `sha256-c14n-v1`. |
+| AC-6 | SG-9; D-20 law 4 | **A signature counts only if** it parses strictly, every byte read and none left over; its key is byte for byte a credential the anchor enrols in the role the act needs, of type `sk-ssh-ed25519@openssh.com` or `sk-ecdsa-sha2-nistp256@openssh.com`, with the application `ssh:forge-<deployment>` (D-23 T-8's anchor id is the deployment's name, the only id the anchor holds); its flags byte is exactly user present and user verified (`0x05`), so a backup flag or any other bit is refused; an ECDSA signature is low-S; and, per credential along the chain, a counter that is not zero has risen (WebAuthn §7.2's rule). The scheme `webauthn` waits for deployment approvals (SG-12). |
+| AC-7 | — | **One cause per refusal.** A refused signature, manifest or record is refused by exactly one cause of the governed list `approval-refusals`, the first in a fixed order, so a verifier in any language gives the same answer. |
+
+### Laws
+
+Each gets an exhaustive check on the real code, a broken variant shown caught, and the skill `verify-fxts-approvals`.
+
+| # | Law | How it is proved |
+|---|---|---|
+| AL-1 | D-20 law 4, as AC-6 makes it precise | All 256 flag bytes on both key types; every truncation, every one-byte extension and every single-byte change of each good signature; every pair of counters in a small domain |
+| AL-2 | A record counts if and only if the chain up to the current manifest lists its hash for its subject, no later manifest withdrew it, and every condition of D-19 AE-12 holds (D-20 law 1, D-19 law 1) | Every combination of the conditions, and every chain of acts in a bound, against a direct oracle |
+| AL-3 | Any change to a field of a record, or to its subject, schema or binding, makes it count for nothing (D-19 law 2) | Every field of every record vector, changed once |
+| AL-4 | No manifest is accepted below the highest place already accepted, and of two different manifests in one place, neither (D-20 law 3, without expiry) | Every sequence of offers in a bound, forks among them |
+| AL-5 | Python and Go give the same verdict and the same cause for every vector, and OpenSSH's `ssh-keygen -Y verify` accepts every vector that counts | The vectors, in both languages and through OpenSSH |
+| AL-6 | No time enters a verdict (C-6; D-21 FR-1) | A test that fails if the verifier reads a clock |
+
+### How it was designed
+
+- **The grounding, run on the real tree.** 150 approvals by the owner today: 63 specs, 9 governed lists, 21 schema versions, 57 accepted gaps. Thirteen source files read the integrity block's approval fields, `fmts:m2`, the FUTS widget specs and every governed list among them, beyond the `hash-approved` checks AE-11 names. The anchor's form holds the authorities' FIDO credentials only as a shape: no signature is checked, and the anchor has no id of its own, no mark of the owner's root key (SG-2) and no attestation for a credential (SG-1).
+- **OpenSSH is not a judge of Forge's refusals.** `ssh-keygen -Y verify` (OpenSSH 10.2p1) accepted a signature with no touch flag, one with both backup flags set, and an ECDSA signature with a high S; a changed message was refused. So every refusal of AC-6 is Forge's own rule, held by Forge's vectors in Python and Go, and OpenSSH is the independent check that a signature which counts verifies.
+- **Vectors need no device.** Signatures made by a test signer in Python, as an authenticator makes them, were accepted by the real `ssh-keygen`; the locked `cryptography` 50.0.2 signs Ed25519 and P-256 (RFC 6979) deterministically, so the vectors can be made again and compared; Go's standard library verified all 33 with no new dependency.
+- **The measurements behind AC-2.** In the hash form's canonical bytes, a manifest listing every approval takes 168 bytes per subject with one version: 24.7 KiB for today's 150 subjects, 295 KiB for 1,000 subjects with three versions, past the form's 256 KiB limit at about 1,560 subjects with one, and 2.4 to 4.4 MB at a hundred times today. A chained manifest is bounded by its own act. A signature check takes 34 µs (Ed25519) or 33 µs (P-256), and each manifest's verdict is kept by its digest (SG-11).
+- **The cases.** Scale: AC-2. Change while in use: a subject edited, a schema released again or a binding moved makes its record count for nothing, with its cause. A hub cut off: the verdict is a function of bytes alone. No person acting: CI and agents verify and sign nothing; the test signer works only under a `test` chain, which every hub release refuses (D-23 T-7). Failure and recovery: part 1 writes nothing outside its tests. Renaming: a record names its subject by kind, framework and id, never by path (SG-6). Before it is complete: nothing in Forge reads the new forms until part 2, and the old fields count until then. The wrong thing: no field says approved; counting is computed. What it pins: SSHSIG version 1, the security-key formats, the namespace `forge-approval`, the forms' names and the two lists, each versioned so a later one is added beside it.
+
+### Choices made, for the owner to read before signing
+
+1. The names: the forms `forge-approval/1` (a record) and `forge-manifest/1` (a manifest); the lists `approval-meanings` and `approval-refusals`; the skill `verify-fxts-approvals`.
+2. The paths another repository pins, as for the hash form: the definition under `forge-core/docs/fxts/`, the vectors under the Go package's `testdata/`, the two lists under `forge-core/contract/lists/`.
+3. The flags byte is held to exactly `0x05`, stricter than WebAuthn, which ignores its reserved bits: an authenticator signing for OpenSSH with a PIN sets no others, and a byte with one meaning leaves nothing for another language to read differently.
+4. A manifest's `previous` names the digest of the manifest before it over that manifest's signed bytes, so the chain binds what was signed, not who signed it. *Amended 2026-12-10 by the owner, at gate 2 of part 1: an adversary showed that a signature taken off an accepted manifest left its digest unchanged, so a party that had seen the whole chain forgot how far that credential's counter had reached, and a cloned key's lower counter then counted (run in Python and in Go). Asked how to close it, the owner chose "Fingerprint the whole page": the digest covers the whole manifest, its signatures included, so the chain binds every signature and each credential's counter; a manifest's signatures cannot be added once the next manifest exists, which SG-13 already forbids.*
+5. Key rotation is not in part 1. Only the pinned genesis counts until the anchor can name the owner's root key and each credential's attestation, which part 2 or step 1b adds by a new form of the anchor.
+
+### What stays the owner's
+
+- The hashes of `approval-meanings` and `approval-refusals`, when they are built. *Approved by reh3376 on 2026-12-10* (`6100eaafac22`, `f130d1ff832d`).
+- The devices for part 2 (D-23 T-2: three YubiKey 5 keys and one YubiHSM 2), and the genesis ceremony with them.
+- Part 2's own gate 1.

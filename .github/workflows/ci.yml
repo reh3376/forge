@@ -55,6 +55,9 @@ jobs:
         env:
           # Here a missing SoftHSM fails the run; on a machine without it those tests skip, saying why.
           FORGE_TEST_SOFTHSM_REQUIRED: "true"
+          # The same for OpenSSH's ssh-keygen, which checks every approval signature that counts
+          # (forge-core/tests/approvals/test_openssh.py; .claude/skills/verify-fxts-approvals).
+          FORGE_TEST_OPENSSH_REQUIRED: "true"
       - name: the hash form's vectors on Python 3.14
         # The canonical form of a governed document gives the same bytes on every Python (the
         # admission record's section 13; .claude/skills/verify-c14n). This job runs 3.12, and

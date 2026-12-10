@@ -182,6 +182,8 @@ The proof scripts are in the session's scratch folder; each becomes a test of th
 
 *Amended 2026-11-30 by the owner (A-23, the line, `docs/ROADMAP.md` §4): steps 1b to 7 wait until the line runs; step 1b waits on the hardware keys as before. Nothing in the framework changes. What is built for the line names the permission it needs and asks at a check point handed to it, and a check point that is not wired is shown as such (the owner, 2026-11-23), so the decision point of step 2 takes each over without rework.*
 
+*Amended 2026-12-09 by the owner (`approval-signing.md` §14, AC-1, signed): step 5's first part, the forms of a signed approval and the security-key signature check that step 1b was to build (D-20's FIDO core), is built now, off the line and before the rest of steps 1b to 4, as the second piece of FxTS work another of the owner's projects needs; the owner chose "Signed approvals next". Step 5's second part, which signs with the owner's devices, waits for them. Nothing else in this order changes.*
+
 0. **Now, before the framework:** FB-291 and FB-292, small fixes to today's live defects.
 1. **The anchor, the certificate authority and identities**: the development anchor and genesis ceremony, forge-creds' first form, the identity store and enrolment (two-person rules, attestation), as forge-core's first manager function (§12 Q-9 decides where it runs).
 2. **The decision point, machine identity and distribution together**: the handler wrapper on every route, method and command; mutual TLS with certificate-bound ids; signed, versioned distributions to hubs; the flag, API keys and anonymous administrator removed.

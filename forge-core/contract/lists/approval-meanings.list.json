@@ -1,0 +1,35 @@
+{
+  "spec_version": "0.2.0",
+  "list": "approval-meanings",
+  "title": "What a signed approval means",
+  "description": "The meaning an approval record carries, which its signature covers (forge-core/docs/fxts/forge-approval-v1.md §4; docs/decisions/approval-signing.md SG-10 as §14 AC-5 has it). The vendor's approvals mean released; a deployment's approvals mean authored, reviewed or approved (SG-12). SG-10's accept-expired is not here, since D-21 §14 FR-1 removed expiry.",
+  "entries": [
+    {
+      "id": "released",
+      "description": "The vendor releases the subject: the meaning of every approval Forge's owner makes of Forge's own specs, lists, schema versions and gaps (D-20 SG-10)."
+    },
+    {
+      "id": "authored",
+      "description": "In a deployment, the signer wrote the subject (D-20 SG-10; 21 CFR Part 11 §11.50)."
+    },
+    {
+      "id": "reviewed",
+      "description": "In a deployment, the signer reviewed the subject and is not its author (D-20 SG-10, law 7)."
+    },
+    {
+      "id": "approved",
+      "description": "In a deployment, the signer approved the subject for use and is not its author (D-20 SG-10, law 7)."
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": null,
+    "change_history": [],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "6100eaafac22527fb4085a36dd729645898179f243be7445d400a1190ab5b7b2",
+    "schema_version": "0.2.0",
+    "schema_hash": "25f1ba6351ab9ce6d18bee66ae560353917e5ee1b9baed8d24c93ba122040f20",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-10T14:10:46Z"
+  }
+}

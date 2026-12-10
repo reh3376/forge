@@ -252,6 +252,34 @@ func TestCanonicalBytesReadAgainGiveThemselves(t *testing.T) {
 	}
 }
 
+// Leaving out a member is the operation the spec hash makes: for every accepted document,
+// leaving out "integrity" gives the bytes whose digest is the spec hash; a member that is not
+// there leaves the canonical bytes as they are.
+func TestWithoutIsWhatTheSpecHashTakes(t *testing.T) {
+	rows := append(boundary(t), generated(t)...)
+	checked := 0
+	for _, r := range rows {
+		doc, err := Read(r.bytes(t))
+		if err != nil {
+			continue
+		}
+		if sum(doc.Without("integrity")) != doc.SpecHash() {
+			t.Errorf("%s: without integrity is not the spec hash's bytes", r.Name)
+		}
+		if !bytes.Equal(doc.Without("not a member"), doc.Canonical()) {
+			t.Errorf("%s: leaving out an absent member changed the bytes", r.Name)
+		}
+		checked++
+	}
+	doc, err := Read([]byte(`{"b":1,"signatures":["x"],"a":2}`))
+	if err != nil || string(doc.Without("signatures")) != `{"a":2,"b":1}` {
+		t.Fatalf("without signatures: %v", err)
+	}
+	if checked < 500 {
+		t.Fatalf("only %d documents checked", checked)
+	}
+}
+
 func TestCausesAreTheGovernedList(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contract", "lists", "c14n-refusals.list.json"))
 	if err != nil {

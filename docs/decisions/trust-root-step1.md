@@ -89,6 +89,8 @@ Each law gets an exhaustive check on the real code and a `.claude/skills/verify-
 
 *Amended 2026-11-25 by the owner (step 1a's design, Q-B): when each part takes hold.* Law 3 for the anchor: from step 1a an anchor counts only as the pinned genesis and every later version is refused by name; a later version counts on the authorities' threshold from step 1b, which builds D-20's FIDO core for signed enrolment. Law 3 for the allow-lists: they are approved as every governed list is until signed approvals exist (D-21 step 5). Law 4's first half (no hub release accepts a test anchor): from D-21 step 5, when a release carries its identity; its second half holds from step 1a. Until a part takes hold, its verify skill states it and reports it as not run, never as passing.
 
+*Amended 2026-12-09 by the owner (`approval-signing.md` §14, AC-1, signed): D-20's FIDO core for `sshsig-sk` is built with the first part of D-21 step 5, before step 1b, which uses it for signed enrolment and adds the attestation check. An anchor still counts only as the pinned genesis until the anchor's form can name the owner's root key and each credential's attestation.*
+
 ## 8. What the attack found, and where each went
 
 | # | Finding | Where |

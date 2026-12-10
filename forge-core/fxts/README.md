@@ -11,6 +11,8 @@ carries a hash, and only the owner approves one.
 | List | What it is | Entries | Format | State | Hash | Approved by |
 |---|---|---|---|---|---|---|
 | [`application-protocols`](../contract/lists/application-protocols.list.json) | Application-side protocols | 7 | 0.2.0 | approved | `290d54d1d329` | reh3376 |
+| [`approval-meanings`](../contract/lists/approval-meanings.list.json) | What a signed approval means | 4 | 0.2.0 | approved | `6100eaafac22` | reh3376 |
+| [`approval-refusals`](../contract/lists/approval-refusals.list.json) | Why a signed approval does not count | 42 | 0.2.0 | approved | `f130d1ff832d` | reh3376 |
 | [`c14n-refusals`](../contract/lists/c14n-refusals.list.json) | Why a document is not read for a hash | 19 | 0.2.0 | approved | `c69cf14b4e45` | reh3376 |
 | [`certificate-roles`](../contract/lists/certificate-roles.list.json) | The roles of certificate in the trust root | 4 | 0.2.0 | approved | `c1483a35614a` | reh3376 |
 | [`container-kinds`](../contract/lists/container-kinds.list.json) | Container kinds | 3 | 0.2.0 | approved | `049cef6925ba` | reh3376 |

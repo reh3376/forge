@@ -134,6 +134,12 @@ class Document:
     def spec_hash(self) -> str:
         return self._read.spec_hash
 
+    def without(self, name: str) -> bytes:
+        """The canonical bytes with the top-level member ``name`` left out, whatever its value:
+        what the spec hash takes for ``integrity`` (§6), and a signed manifest for its
+        ``signatures`` (``forge-approval-v1.md`` §5.2)."""
+        return write(without_member(self._read.tree, name))
+
     def __eq__(self, other: object) -> bool:
         """Two documents are the same document when the form writes them the same."""
         if not isinstance(other, Document):

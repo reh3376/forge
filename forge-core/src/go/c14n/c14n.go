@@ -68,6 +68,7 @@ func (r *Refused) Error() string {
 
 // Document is a document as the form read it.
 type Document struct {
+	tree      *node
 	canonical []byte
 	digest    string
 	specHash  string
@@ -82,6 +83,21 @@ func (d *Document) Digest() string { return d.digest }
 // SpecHash gives the digest of the document with its top-level member "integrity" left out,
 // whatever its value (§6).
 func (d *Document) SpecHash() string { return d.specHash }
+
+// Without gives the canonical bytes of the document with its top-level member name left
+// out, whatever its value: what SpecHash takes for "integrity" (§6), and a signed manifest
+// for its "signatures" (forge-approval-v1.md §5.2).
+func (d *Document) Without(name string) []byte { return write(without(d.tree, name)) }
+
+func without(tree *node, name string) *node {
+	kept := &node{kind: object}
+	for _, m := range tree.members {
+		if m.key != name {
+			kept.members = append(kept.members, m)
+		}
+	}
+	return kept
+}
 
 // Read reads a document, or refuses it with the one cause §3.4 names.
 func Read(data []byte) (*Document, error) {
@@ -117,14 +133,8 @@ func read(data []byte, lim limits) (*Document, error) {
 	}
 	canonical := write(tree)
 	digest := sha256.Sum256(canonical)
-	kept := &node{kind: object}
-	for _, m := range tree.members {
-		if m.key != "integrity" {
-			kept.members = append(kept.members, m)
-		}
-	}
-	spec := sha256.Sum256(write(kept))
-	return &Document{canonical, hex.EncodeToString(digest[:]), hex.EncodeToString(spec[:])}, nil
+	spec := sha256.Sum256(write(without(tree, "integrity")))
+	return &Document{tree, canonical, hex.EncodeToString(digest[:]), hex.EncodeToString(spec[:])}, nil
 }
 
 type kind uint8
