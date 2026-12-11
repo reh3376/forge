@@ -32,7 +32,7 @@ description: "Check a change to how a signed approval is judged (a security-key 
 | `forge-core/docs/fxts/forge-approval-v1.md` | the definition. Where it and the vectors disagree, the vectors decide and the text is corrected |
 | `forge-core/src/python/forge_core/c14n/__init__.py` (`Document.without`), `forge-core/src/go/c14n/c14n.go` (`Document.Without`) | a manifest's signed bytes |
 
-**Sync commit:** this change (2026-12-09, FB-485: part 1 is new). See what changed since:
+**Sync commit:** `420a2f3c` (2026-12-10, FB-485, PR 243: part 1 is new, with the six findings of its adversarial review closed). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/trust/fido.py forge-core/src/python/forge_core/approvals/ forge-core/src/go/trust/fido.go forge-core/src/go/approval/ tests/approval_vectors.py forge-core/contract/lists/approval-refusals.list.json forge-core/contract/lists/approval-meanings.list.json forge-core/docs/fxts/forge-approval-v1.md

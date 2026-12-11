@@ -226,8 +226,10 @@ class TestManifest:
         assert "source_system" in fields
         assert "entity_type" in fields
         assert "event_type" in fields
+        # The manifest states its FACTS spec's required context fields, and no others (FB-263).
         assert "operation_context" in fields
-        assert "asset_id" in fields
+        assert "entity_category" in fields
+        assert "asset_id" not in fields  # optional in the spec, so not stated here
 
     def test_connection_params_count(self):
         adapter = ForgeCmmsAdapter()

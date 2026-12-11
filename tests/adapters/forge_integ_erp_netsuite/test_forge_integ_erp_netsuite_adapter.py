@@ -141,8 +141,12 @@ class TestManifest:
         assert "entity_type" in fields
         assert "event_type" in fields
         assert "operation_type" in fields
+        # The manifest states its FACTS spec's required context fields, and no others (FB-263).
         assert "sync_state" in fields
-        assert "event_timestamp" in fields
+        assert "transaction_initiator" in fields
+        assert "data_flow_direction" in fields
+        assert "entity_category" in fields
+        assert "event_timestamp" not in fields  # optional in the spec, so not stated here
 
     def test_connection_params_count(self):
         adapter = ForgeIntegErpNetsuiteAdapter()

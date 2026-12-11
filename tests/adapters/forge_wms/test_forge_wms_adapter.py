@@ -56,9 +56,12 @@ class TestManifest:
         )
 
     def test_data_contract_context_fields(self):
+        # The manifest states its FACTS spec's required context fields, and no others (FB-263).
         fields = ForgeWmsAdapter.manifest.data_contract.context_fields
-        assert "equipment_id" in fields
+        assert "manufacturing_unit_id" in fields
+        assert "physical_asset_id" in fields
         assert "lot_id" in fields
+        assert "equipment_id" not in fields  # a record's slot, not a field of the spec
 
 
 # ── Lifecycle Tests ────────────────────────────────────────────────

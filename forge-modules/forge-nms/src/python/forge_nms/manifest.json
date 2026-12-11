@@ -20,17 +20,7 @@
       "source_system",
       "entity_type",
       "event_type",
-      "operation_context",
-      "device_ip",
-      "device_type",
-      "device_role",
-      "device_category",
-      "is_critical",
-      "is_ot_device",
-      "severity",
-      "health_status",
-      "blast_radius",
-      "baseline_status"
+      "operation_context"
     ]
   },
   "health_check_interval_ms": 30000,

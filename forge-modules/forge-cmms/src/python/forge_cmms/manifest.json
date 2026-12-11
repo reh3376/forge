@@ -21,11 +21,7 @@
       "entity_type",
       "event_type",
       "operation_context",
-      "asset_id",
-      "asset_path",
-      "work_order_type",
-      "priority_level",
-      "maintenance_status"
+      "entity_category"
     ]
   },
   "health_check_interval_ms": 30000,
