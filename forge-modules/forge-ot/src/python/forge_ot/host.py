@@ -169,6 +169,13 @@ class OTModuleHost:
         if error is not None:
             self._not_linked = f"the link stopped: {type(error).__name__}: {error}"
             logger.error("OT module: %s", self._not_linked, exc_info=error)
+        elif self.link is not None and self.link.status()["waits_for_operator"]:
+            # the hub refused the module's admission: the link tried no more (D-18 AD-8)
+            self._not_linked = (
+                f"the hub refused the module ({self.link.status()['last_failure']}); it waits "
+                "for an operator"
+            )
+            logger.error("OT module: %s", self._not_linked)
 
     async def stop(self) -> None:
         if not self.started:
@@ -230,6 +237,11 @@ class OTModuleHost:
         if self.link is None:
             return {"state": "not linked", "cause": self._not_linked}
         status = self.link.status()
-        if self._link_task is not None and self._link_task.done() and status["state"] != "closed":
+        if (
+            self._link_task is not None
+            and self._link_task.done()
+            and status["state"] != "closed"
+            and not status["waits_for_operator"]  # refused: the link's own state says it
+        ):
             status.update(state="stopped", cause=self._not_linked)
         return status

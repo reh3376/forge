@@ -13,6 +13,7 @@ it a tree of its own.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,10 +58,12 @@ def find_spec(framework: str, name: str, repo_root: Path = REPO_ROOT) -> Path | 
     """The one spec file of that name, wherever its owner keeps it; None when there is none.
 
     A file name is the spec's identity within its framework, so two files of one name are a
-    defect: the first by folder order is returned and ``duplicates`` reports the rest.
+    defect: the first by folder order is returned and ``duplicates`` reports the rest. Only a
+    file of exactly that name counts, as the folder lists it: a disk that ignores case or
+    normalises Unicode answers ``FORGE-MES.facts.json`` with ``forge-mes.facts.json`` (FB-256).
     """
     for folder in spec_dirs(framework, repo_root):
-        if (folder / name).is_file():
+        if (folder / name).is_file() and name in os.listdir(folder):
             return folder / name
     return None
 

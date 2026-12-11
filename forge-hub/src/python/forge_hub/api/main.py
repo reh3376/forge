@@ -3,7 +3,8 @@
 This is the main application that ``docker compose`` runs.  It provides:
 
     /v1/health          — Aggregated infrastructure health
-    /v1/adapters        — Adapter registry and lifecycle (durable, FB-060)
+    /v1/adapters        — Adapter registry and lifecycle (durable, FB-060); every door a
+                          module or its data comes by goes through admission (D-18, FB-256)
     /v1/ingest/log      — Ingest log (one row per batch, forge_core.records_log)
     /v1/records         — Record ingestion (REST passthrough)
     /v1/adapters/{id}/write — Hub → spoke write-back (FB-054)
@@ -36,6 +37,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from forge_core import telemetry
+from forge_core.admission import NOT_ADMITTED
 from forge_core.alarming import AlarmEngine
 from forge_core.clock import utc_now
 from forge_core.coerce import env_boolean
@@ -45,6 +47,16 @@ from forge_core.models.adapter import (
     AdapterManifest,  # noqa: TC001 — FastAPI resolves these at runtime
 )
 from forge_core.models.contextual_record import ContextualRecord  # noqa: TC001
+from forge_hub.admission import (
+    APPROVED,
+    Admission,
+    AdmissionRefused,
+    Admissions,
+    Door,
+    SpecSource,
+    refusal_health,
+    shown_id,
+)
 from forge_hub.api.health import (
     ComponentHealth,
     ComponentStatus,
@@ -89,6 +101,7 @@ from forge_hub.storage.record_store import (
 )
 
 if TYPE_CHECKING:
+    from forge_core.models.adapter import AdapterHealth
     from forge_hub.context.equipment import EquipmentStore
     from forge_hub.registry.store import SchemaStore
 
@@ -189,6 +202,7 @@ def create_app(
     record_store: RecordStore | None = None,
     alarm_engine: AlarmEngine | None = None,
     calendars: Calendars | None = None,
+    spec_source: SpecSource | None = None,
 ) -> FastAPI:
     """Create the Forge Hub API application.
 
@@ -213,12 +227,27 @@ def create_app(
             registry served under ``/v1/context`` (FB-001). Defaults to the
             storage factory's PostgreSQL store (migration 009, FB-005), or
             in-memory without one.
+        spec_source: Where the hub finds the specs it admits modules on (D-18, FB-256).
+            Defaults to the specs this hub carries; a test passes a folder of its own
+            approved specs. Approval is always judged ``approved``: a source that judges
+            otherwise (the conformance kit's) is refused here, since there is no switch
+            that turns admission off (AD-10).
     """
     config = storage_config or StorageConfig.from_env()
+    specs = spec_source if spec_source is not None else SpecSource()
+    if specs.approval != APPROVED:
+        msg = (
+            f"a hub admits modules only on approved specs; a spec source that judges approval "
+            f"{specs.approval!r} is the conformance kit's alone (D-18 AD-10, case 10)"
+        )
+        raise ValueError(msg)
+    # The hub's one decision of admission and its record of refusals, shared by every door
+    # (D-18 AD-1, AD-2). Which modules are admitted in this process the registry keeps.
+    admissions = Admissions(specs)
     store = adapter_registry_store
     if store is None and storage_factory is not None:
         store = storage_factory.adapter_registry_store()
-    registry = AdapterRegistry(store=store)
+    registry = AdapterRegistry(store=store, admissions=admissions)
     # The hub's own ISA-18.2 alarm engine (FB-420): the alarms of unreliable data are raised
     # here, where every module's stored data is seen. In memory for now; part 2 keeps each
     # alarm's state with its episode, so a restart rebuilds it.
@@ -257,7 +286,9 @@ def create_app(
         curation.persist = pipeline.persist
 
     def _can_write(adapter_id: str) -> bool | None:
-        manifest = registry.get_manifest(adapter_id)
+        # Only the manifest admitted in this process grants a write, and the decision held its
+        # capabilities to the spec: a module that is not admitted gets no writes (D-18).
+        manifest = registry.admitted_manifest(adapter_id)
         return None if manifest is None else bool(manifest.capabilities.write)
 
     # Hub → spoke callbacks: TLS material from FORGE_SPOKE_TLS_CA/_CERT/_KEY (FB-063).
@@ -281,22 +312,62 @@ def create_app(
     start_time = time.monotonic()
     # Spoke subscriptions streaming into the pipeline (FB-061).
     subscriptions = SubscriptionManager(
-        dispatcher, pipeline, manifest_for=registry.get_manifest, on_batch=registry.log_batch
+        dispatcher, pipeline, manifest_for=registry.admitted_manifest, on_batch=registry.log_batch
     )
 
-    # OT module hosted in-process (FB-065) when a control config is named.
+    def _refused_health(refused: AdmissionRefused) -> AdapterHealth:
+        """A refused module's health: degraded, with its refusals by cause (its clock's and its
+        admission's) and the last one, for the API and the CLI. Never silent (AD-8)."""
+        adapter_id = refused.adapter_id
+        refusals = {
+            **pipeline.gates.refused_requests(adapter_id),
+            **admissions.refusals(adapter_id),
+        }
+        return refusal_health(refused, refusals, utc_now())
+
+    async def _refusal(refused: AdmissionRefused) -> HTTPException:
+        """A refusal at a REST door, answered with its cause: 409 for a module not admitted in
+        this process, 403 for every cause of its specs. The admission record has counted it;
+        the registry shows it on a module's health only where it may (FB-256)."""
+        await registry.refused(refused, _refused_health(refused))
+        status = 409 if refused.cause == NOT_ADMITTED else 403
+        return HTTPException(status, detail={"cause": refused.cause, "message": str(refused)})
+
+    async def _admitted_for(adapter_id: str, door: str) -> Admission:
+        """The module's admission in this process, or the refusal ``not-admitted`` answered
+        with its cause: every door that takes data or acts on a module asks this (FB-256)."""
+        try:
+            return registry.require_admitted(adapter_id, door)
+        except AdmissionRefused as refused:
+            raise await _refusal(refused) from refused
+
+    # OT module hosted in-process (FB-065) when a control config is named. It is admitted at
+    # mount by the same decision as every module, on its in-code manifest; refused, the hub
+    # starts without it, mounts none of its routes and shows why (D-18 AD-2, case 11).
     ot_host = None
+    ot_refused: AdmissionRefused | None = None
     ot_config_path = os.getenv("FORGE_OT_CONTROL_CONFIG", "").strip()
     if ot_config_path:
         from forge_ot.host import OTModuleHost
 
-        ot_host = OTModuleHost(
+        hosted = OTModuleHost(
             config_path=ot_config_path,
             tags_dir=os.getenv("FORGE_OT_TAGS_DIR", "").strip() or None,
             write_dispatcher=dispatcher,
             record_sink=pipeline,
         )
-        registry.register(ot_host.adapter.manifest)
+        try:
+            admission = admissions.admit(hosted.adapter.manifest, Door.HOSTED_MOUNT)
+        except AdmissionRefused as refused:
+            # Built, never started, and let go. The refusal is in the admission record, which
+            # shows it on the module's health (``registry.get_health``, ``registry.load``).
+            ot_refused = refused
+            logger.error(
+                "The hosted OT module is not admitted; the hub starts without it: %s", refused
+            )
+        else:
+            ot_host = hosted
+            registry.register(admission)
 
     # Build health orchestrator with all infrastructure checks
     health_orch = HealthOrchestrator(start_time=start_time)
@@ -405,8 +476,10 @@ def create_app(
 
                 servicer = HubIngestServicer(
                     pipeline,
+                    admissions=admissions,
                     on_registered=registry.registered,
                     on_health=registry.health_reported,
+                    on_refused=registry.refused,
                     write_dispatcher=dispatcher,
                     ingest_log=registry.log_batch,
                 )
@@ -516,9 +589,20 @@ def create_app(
         return [item.model_dump() for item in registry.list_all()]
 
     @app.post("/v1/adapters/register")
-    async def register_adapter(manifest: AdapterManifest) -> dict[str, str]:
-        """Register a new adapter (persisted, FB-060)."""
-        await registry.registered(manifest)
+    async def register_adapter(
+        manifest: AdapterManifest,
+        _user: ForgeUser = Depends(require_scope("adapters:register")),  # noqa: B008
+    ) -> dict[str, str]:
+        """Register a module by the hub's decision (D-18), and persist it (FB-060).
+
+        Admitted on its approved specs with the manifest held to them, or refused with one
+        cause: 403 with the cause in the body. This door carries no time exchange.
+        """
+        try:
+            admission = admissions.admit(manifest, Door.REST_REGISTER)
+        except AdmissionRefused as refused:
+            raise await _refusal(refused) from refused
+        await registry.registered(admission)
         logger.info("Adapter registered: %s", manifest.adapter_id)
         return {"status": "registered", "adapter_id": manifest.adapter_id}
 
@@ -527,7 +611,7 @@ def create_app(
         """Get health status of a specific adapter."""
         health = registry.get_health(adapter_id)
         if health is None:
-            raise HTTPException(404, f"Adapter '{adapter_id}' not found")
+            raise HTTPException(404, f"Adapter {shown_id(adapter_id)} not found")
         return health.model_dump(mode="json")
 
     @app.get("/v1/adapters/{adapter_id}/ingest-log")
@@ -551,16 +635,18 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.post("/v1/records", response_model=IngestResponse)
-    async def ingest_records(request: IngestRequest) -> IngestResponse:
+    async def ingest_records(
+        request: IngestRequest,
+        _user: ForgeUser = Depends(require_scope("records:write")),  # noqa: B008
+    ) -> IngestResponse:
         """Ingest a batch of ContextualRecords via REST.
 
         This is the REST fallback for systems that cannot use gRPC.
         Records are validated and forwarded to the same pipeline as
-        gRPC-ingested records.
+        gRPC-ingested records. Only a module admitted in this process sends records here;
+        any other is refused as ``not-admitted`` (409, D-18).
         """
-        manifest = registry.get_manifest(request.adapter_id)
-        if manifest is None:
-            raise HTTPException(404, f"Adapter '{request.adapter_id}' not registered")
+        manifest = (await _admitted_for(request.adapter_id, Door.REST_INGEST)).manifest
         refusal = pipeline.gates.refusal(request.adapter_id)
         if refusal is not None:
             # The hub refuses this spoke for its clock (FB-093). This endpoint carries no
@@ -640,6 +726,7 @@ def create_app(
         advertised ``grpc_callback_url`` on Configure. With ``confirm`` the
         spoke's read-back record is returned.
         """
+        await _admitted_for(adapter_id, Door.WRITE)
         try:
             outcome = await dispatcher.write(
                 adapter_id, request.tag_path, request.value, confirm=request.confirm
@@ -684,9 +771,7 @@ def create_app(
         ``backfill``. Returns the totals; records already ingested stay
         ingested when the stream fails part-way.
         """
-        manifest = registry.get_manifest(adapter_id)
-        if manifest is None:
-            raise HTTPException(404, f"Adapter '{adapter_id}' not registered")
+        manifest = (await _admitted_for(adapter_id, Door.BACKFILL)).manifest
         if request.end_time < request.start_time:
             raise HTTPException(422, "end_time must not be before start_time")
         try:
@@ -721,9 +806,7 @@ def create_app(
         The spoke hands each record over once; batches are ingested like
         pushed ones and logged under session ``collect``.
         """
-        manifest = registry.get_manifest(adapter_id)
-        if manifest is None:
-            raise HTTPException(404, f"Adapter '{adapter_id}' not registered")
+        manifest = (await _admitted_for(adapter_id, Door.COLLECT)).manifest
         options = request or CollectRequestModel()
         try:
             outcome = await collect_into_pipeline(
@@ -750,8 +833,7 @@ def create_app(
         _user: ForgeUser = Depends(require_scope("adapters:write")),  # noqa: B008
     ) -> dict[str, Any]:
         """Subscribe to the spoke's record stream; records flow into the pipeline."""
-        if registry.get_manifest(adapter_id) is None:
-            raise HTTPException(404, f"Adapter '{adapter_id}' not registered")
+        await _admitted_for(adapter_id, Door.SUBSCRIPTION)
         try:
             handle = await subscriptions.start(adapter_id, request.tags)
         except WriteDispatchError as exc:
@@ -910,13 +992,29 @@ def create_app(
             },
             "adapters_registered": len(registry.list_all()),
             "adapter_registry": registry.describe(),
+            # what the hub admitted and refused, by cause and by module, and that approvals
+            # are read from the specs' own fields, not yet signed (D-18, FB-256, FB-486)
+            "admission": {
+                **admissions.describe(),
+                "admitted": sorted(
+                    item.adapter_id for item in registry.list_all() if item.admitted
+                ),
+            },
             # where records are kept, and whether it can be reached (FB-374); None means
             # this app was built with no store and keeps a bounded buffer in memory
             "record_store": record_store.describe() if record_store is not None else None,
             # the shift calendar versions the hub holds, and each document it refused with
             # its cause (FB-375); a hub given no place to read one from says so
             "shift_calendar": calendars.describe(),
-            "ot_module": ot_host.status() if ot_host is not None else None,
+            "ot_module": (
+                ot_host.status()
+                if ot_host is not None
+                else (
+                    {"admitted": False, "cause": ot_refused.cause, "refusal": str(ot_refused)}
+                    if ot_refused is not None
+                    else None
+                )
+            ),
             "services": dict(services),
         }
 
@@ -948,7 +1046,12 @@ def create_app(
     try:
         from forge_hub.curation.service import create_curation_app
 
-        curation_app = create_curation_app(engine=curation)
+        # A record the curation service takes names a module admitted in this process, as its
+        # source and its lineage, or it is refused before anything is curated (FB-256).
+        async def _curate_admitted(adapter_id: str) -> None:
+            await _admitted_for(adapter_id, Door.CURATE)
+
+        curation_app = create_curation_app(engine=curation, admitted=_curate_admitted)
         app.mount("/curation", curation_app)
         services["curation"] = "/curation"
         logger.info("Curation sub-application mounted at /curation")

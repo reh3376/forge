@@ -2,8 +2,11 @@
 
 Replaces ``InMemoryServicer`` in the hub API. Differences:
 
-* ``Register`` checks the manifest against the adapter's FACTS spec and
-  rejects it when capabilities or the schema reference disagree.
+* ``Register`` is a door of admission (D-18, FB-256): the hub's one decision
+  (:mod:`forge_hub.admission`) admits the module on its approved specs with the manifest held
+  to them, or refuses it with one cause, counted and shown, and named to the module in the
+  answer and its trailer. The gate on the module's clock is declared with the class its
+  approved spec states, never the one the manifest sends (FB-427).
 * Records are not parked in an unbounded queue; they are buffered per
   session and handed to the :class:`~forge_hub.ingest.pipeline.IngestPipeline`
   in batches (``batch_size`` or end of stream, whichever comes first).
@@ -30,7 +33,6 @@ from typing import TYPE_CHECKING, Any
 
 from forge_core import telemetry
 from forge_core.clock import (
-    TIME_GOVERNANCE_MISSING,
     ClockGateTransition,
     ClockRefusedError,
     tolerance_for_class,
@@ -39,19 +41,17 @@ from forge_core.link.serialization import proto_to_pydantic, pydantic_to_proto
 from forge_core.link.spoke_callback import CALLBACK_PARAM
 from forge_core.models.adapter import (
     AdapterHealth,
-    AdapterManifest,
     AdapterState,
     SpokeTime,
     TimeGovernance,
 )
-from forge_hub.ingest.facts_check import FactsCheckResult, check_manifest_against_facts
+from forge_hub.admission import Admission, AdmissionRefused, Admissions, Door, refusal_health
 from forge_hub.ingest.pipeline import IngestOutcome, IngestPipeline, IngestStats
 from forge_hub.link.hub_server import SESSION_REPLACED, AdapterServiceServicer, AdapterSession
 from forge_hub.storage.record_store import FirstRecords, StoreUnavailableError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from forge_core.link.spoke_callback import WriteDispatcher
     from forge_core.models.contextual_record import ContextualRecord
@@ -78,7 +78,8 @@ class SessionIngestState:
     #: whose module stopped waiting, will come again whole (FB-374).
     stream_received: int = 0
     parse_rejected: int = 0
-    facts: FactsCheckResult | None = None
+    #: What the module was admitted on at this session's Register.
+    admission: Admission | None = None
     registered_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_error: str | None = None
     callback_url: str | None = None
@@ -102,10 +103,10 @@ class HubIngestServicer(AdapterServiceServicer):
         pipeline: IngestPipeline | None = None,
         *,
         batch_size: int = 100,
-        specs_dir: Path | None = None,
-        require_facts: bool = False,
-        on_registered: Callable[[AdapterManifest], Any] | None = None,
+        admissions: Admissions | None = None,
+        on_registered: Callable[[Admission], Any] | None = None,
         on_health: Callable[[str, AdapterHealth], Any] | None = None,
+        on_refused: Callable[[AdmissionRefused, AdapterHealth], Any] | None = None,
         write_dispatcher: WriteDispatcher | None = None,
         ingest_log: Callable[[str, str, IngestOutcome], Any] | None = None,
     ) -> None:
@@ -117,14 +118,17 @@ class HubIngestServicer(AdapterServiceServicer):
         #: The gate on each spoke's clock (FB-093). The pipeline owns it, so the REST
         #: endpoint refuses the spokes this servicer refuses.
         self.gates = self.pipeline.gates
-        #: Registrations refused before a gate existed (no time_governance), by adapter.
-        self._refused_registrations: dict[str, int] = {}
+        #: The hub's decision and its record of refusals (D-18, FB-256). Without one the
+        #: servicer decides on the specs this hub carries, as a hub app does.
+        self.admissions = admissions if admissions is not None else Admissions()
         self.write_dispatcher = write_dispatcher
         self._batch_size = max(1, batch_size)
-        self._specs_dir = specs_dir
-        self._require_facts = require_facts
         self._on_registered = on_registered
         self._on_health = on_health
+        #: Where a refusal of admission is shown: the hub's registry, which shows it only for a
+        #: module it knows and has not admitted (FB-256). Every refusal is counted in
+        #: ``admissions``, which is bounded; the servicer keeps none of its own.
+        self._on_refused = on_refused
         self._ingest_log = ingest_log
         self._state: dict[str, SessionIngestState] = {}
 
@@ -138,21 +142,19 @@ class HubIngestServicer(AdapterServiceServicer):
         peer: str | None = None,
     ) -> dict[str, Any]:
         manifest = proto_to_pydantic(manifest_dict, "AdapterManifest")
-        check = check_manifest_against_facts(
-            manifest, specs_dir=self._specs_dir, require_spec=self._require_facts
-        )
-        if not check.ok:
-            logger.warning("Registration rejected for %s: %s", manifest.adapter_id, check.summary())
-            return {"accepted": False, "message": check.summary(), "session_id": ""}
-
         adapter_id = manifest.adapter_id
         now = self.clock()
-        governance = manifest.time_governance
-        if governance is None:
-            # No declared class, nothing to hold the spoke's clock to: the check is not
-            # optional, so the registration is refused (one-clock record P-7, FB-093).
-            return await self._refuse_ungoverned(adapter_id, now)
-        self.gates.declare(adapter_id, governance.tolerance_class)
+        try:
+            admission = self.admissions.admit(manifest, Door.GRPC_REGISTER)
+        except AdmissionRefused as refused:
+            # Not admitted: on approved specs, with the manifest held to them, or not at all
+            # (D-18 AD-1, AD-3). A manifest with no time governance is refused here too, under
+            # the clock's own cause: there is no class to hold its clock to (P-7, FB-093).
+            return await self._refuse_admission(refused, now)
+        governance = admission.manifest.time_governance
+        # The clock is held to the class the approved spec states (FB-427); the decision has
+        # held the manifest's to it, so the two are the same.
+        self.gates.declare(adapter_id, admission.clock_class)
         # A Register is a probe when it reports a measurement: a refused spoke that lost
         # its session proves its clock this way, and is readmitted by its own retries.
         changed = self._probe(adapter_id, governance, spoke_time, now, first_contact=True)
@@ -175,13 +177,16 @@ class HubIngestServicer(AdapterServiceServicer):
             telemetry.record_refusal(adapter_id, str(result.get("refusal_cause", "")))
             return result
         session_id = result["session_id"]
-        self._state[session_id] = SessionIngestState(facts=check)
+        self._state[session_id] = SessionIngestState(admission=admission)
         if self._on_registered is not None:
             try:
-                await _maybe_await(self._on_registered(manifest))
+                await _maybe_await(self._on_registered(admission))
             except Exception:  # pragma: no cover - callback is best effort
-                logger.exception("on_registered callback failed for %s", manifest.adapter_id)
-        result["message"] = check.summary()
+                logger.exception("on_registered callback failed for %s", adapter_id)
+        result["message"] = (
+            f"admitted on {admission.facts_spec.name} and {admission.module_spec.name} "
+            f"({admission.approval})"
+        )
         return result
 
     async def configure(
@@ -314,36 +319,31 @@ class HubIngestServicer(AdapterServiceServicer):
         logger.warning("%s from spoke %s refused: %s", rpc, adapter_id, refusal)
         await self._announce(adapter_id, at)
 
-    async def _refuse_ungoverned(self, adapter_id: str, at: datetime) -> dict[str, Any]:
-        """Refuse a registration whose manifest declares no ``time_governance``."""
-        count = self._refused_registrations.get(adapter_id, 0) + 1
-        self._refused_registrations[adapter_id] = count
-        message = (
-            f"{TIME_GOVERNANCE_MISSING}: the manifest of '{adapter_id}' declares no "
-            "time_governance, so the hub has no tolerance class to hold its clock to; "
-            "the registration is refused (one clock, FB-093)"
-        )
-        logger.error("Registration refused for %s: %s", adapter_id, message)
-        telemetry.record_refusal(adapter_id, TIME_GOVERNANCE_MISSING)
-        if self._on_health is not None:
-            health = AdapterHealth(
-                adapter_id=adapter_id,
-                state=AdapterState.DEGRADED,
-                last_check=at,
-                error_message=message,
-                refusals={TIME_GOVERNANCE_MISSING: count},
-                last_refusal=message,
-            )
+    async def _refuse_admission(self, refused: AdmissionRefused, at: datetime) -> dict[str, Any]:
+        """Answer a registration the decision refused: the cause in the answer and its trailer.
+
+        The decision has counted it by cause, kept it as the module's last refusal and put it
+        on the metric (:meth:`Admissions.note`). The refusal goes to ``on_refused`` with the
+        health it would show, its refusals by cause, the clock's beside the admission's; the
+        registry decides where it may be shown.
+        """
+        adapter_id = refused.adapter_id
+        if self._on_refused is not None:
+            health = refusal_health(refused, self._refusals_of(adapter_id), at)
             try:
-                await _maybe_await(self._on_health(adapter_id, health))
+                await _maybe_await(self._on_refused(refused, health))
             except Exception:  # pragma: no cover - callback is best effort
-                logger.exception("on_health callback failed for %s", adapter_id)
+                logger.exception("on_refused callback failed for %s", adapter_id)
         return {
             "accepted": False,
-            "message": message,
+            "message": str(refused),
             "session_id": "",
-            "refusal_cause": TIME_GOVERNANCE_MISSING,
+            "refusal_cause": refused.cause,
         }
+
+    def _refusals_of(self, adapter_id: str) -> dict[str, int]:
+        """The module's refusals by cause: its clock's and its admission's."""
+        return {**self.gates.refused_requests(adapter_id), **self.admissions.refusals(adapter_id)}
 
     def _latest_session(self, adapter_id: str) -> AdapterSession | None:
         for session in reversed(list(self._sessions.values())):
@@ -380,7 +380,7 @@ class HubIngestServicer(AdapterServiceServicer):
                 (at - session.created_at).total_seconds() if session is not None else 0.0
             ),
             clock=self.pipeline.offsets.stats(adapter_id),
-            refusals=self.gates.refused_requests(adapter_id),
+            refusals=self._refusals_of(adapter_id),
             last_refusal=str(refusal) if refusal is not None else None,
             clock_state=self.gates.state(adapter_id),
             clock_gate=self.gates.describe_gate(adapter_id),
@@ -571,7 +571,9 @@ class HubIngestServicer(AdapterServiceServicer):
                     "buffered": len(state.buffer) if state else 0,
                     "parse_rejected": state.parse_rejected if state else 0,
                     "stats": state.stats.to_dict() if state else None,
-                    "facts": state.facts.to_dict() if state and state.facts else None,
+                    "admission": (
+                        state.admission.describe() if state and state.admission else None
+                    ),
                     "last_error": state.last_error if state else None,
                     "callback_url": state.callback_url if state else None,
                 }
@@ -580,6 +582,6 @@ class HubIngestServicer(AdapterServiceServicer):
             "batch_size": self._batch_size,
             "sessions": sessions,
             "clock_gates": self.gates.describe(),
-            "refused_registrations": dict(self._refused_registrations),
+            "admission": self.admissions.describe(),
             "pipeline": self.pipeline.describe(),
         }

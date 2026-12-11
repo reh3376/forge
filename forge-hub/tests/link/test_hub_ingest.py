@@ -1,18 +1,19 @@
-"""HubIngestServicer: FACTS-checked registration, batched persistence (FB-053)."""
+"""HubIngestServicer: registration by admission (D-18, FB-256), batched persistence (FB-053)."""
 
 from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from tests.admission_specs import hub_admissions
 from tests.samples import module_manifest_path
 
 from forge_core.clock import ClockRefusedError
 from forge_core.link.grpc_channel import GrpcChannel
 from forge_core.link.serialization import pydantic_to_proto
-from forge_core.link.spoke_client import InMemoryChannel, SpokeClient
+from forge_core.link.spoke_client import InMemoryChannel, RegistrationRefusedError, SpokeClient
 from forge_core.models.adapter import AdapterHealth, AdapterManifest, AdapterState
 from forge_core.models.contextual_record import (
     ContextualRecord,
@@ -30,6 +31,15 @@ from forge_hub.link.hub_server import is_unguessable_session_id
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from forge_hub.admission import Admission
+
+
+def servicer_on_approved_specs(*args: Any, **kwargs: Any) -> HubIngestServicer:
+    """The hub's servicer, deciding on approved copies of forge-mes's specs (D-18,
+    FB-256): forge-mes's module spec awaits the owner's approval."""
+    return HubIngestServicer(*args, admissions=hub_admissions("forge-mes"), **kwargs)
+
 
 MES_MANIFEST = module_manifest_path("forge-mes")
 SCHEMA_REF = "forge://schemas/forge-mes/v0.1.0"
@@ -79,42 +89,45 @@ async def _session(servicer: HubIngestServicer) -> str:
 
 class TestRegistration:
     async def test_conforming_manifest_is_accepted_and_announced(self) -> None:
-        seen: list[AdapterManifest] = []
-        servicer = HubIngestServicer(on_registered=seen.append)
+        seen: list[Admission] = []
+        servicer = servicer_on_approved_specs(on_registered=seen.append)
         reg = await servicer.register(pydantic_to_proto(mes_manifest()))
         assert reg["accepted"] is True
         assert is_unguessable_session_id(reg["session_id"], "forge-mes")
-        assert "ok" in reg["message"]
+        assert (
+            reg["message"] == "admitted on forge-mes.facts.json and forge-mes.fmts.json (approved)"
+        )
         assert [m.adapter_id for m in seen] == ["forge-mes"]
         state = servicer.session_state(reg["session_id"])
-        assert state is not None and state.facts is not None and state.facts.ok
+        assert state is not None and state.admission is seen[0]
+        assert state.admission.approval == "approved"
 
     async def test_nonconforming_manifest_is_rejected(self) -> None:
-        servicer = HubIngestServicer()
+        servicer = servicer_on_approved_specs()
         bad = mes_manifest()
-        bad.capabilities.write = False
+        bad.data_contract.schema_ref = "forge://schemas/forge-mes/v9"
         reg = await servicer.register(pydantic_to_proto(bad))
         assert reg == {
             "accepted": False,
             "message": reg["message"],
             "session_id": "",
+            "refusal_cause": "manifest-does-not-match",
         }
-        assert "capabilities differ" in reg["message"]
+        assert reg["message"].startswith("manifest-does-not-match: schema_ref:")
         assert servicer.snapshot()["sessions"] == []
 
-    async def test_unknown_adapter_accepted_with_warning_unless_required(self) -> None:
+    async def test_an_unknown_adapter_is_refused(self) -> None:
+        """There is no switch: a module with no spec is refused, with its cause (D-18 AD-10)."""
         unknown = mes_manifest()
         unknown.adapter_id = "mystery"
-        lenient = HubIngestServicer()
-        assert (await lenient.register(pydantic_to_proto(unknown)))["accepted"] is True
-        strict = HubIngestServicer(require_facts=True)
-        assert (await strict.register(pydantic_to_proto(unknown)))["accepted"] is False
+        reg = await servicer_on_approved_specs().register(pydantic_to_proto(unknown))
+        assert (reg["accepted"], reg["refusal_cause"]) == (False, "no-facts-spec")
 
 
 class TestDataPlane:
     async def test_records_are_batched_into_the_pipeline(self) -> None:
         sink = InMemoryRecordSink()
-        servicer = HubIngestServicer(IngestPipeline(fallback_sink=sink), batch_size=2)
+        servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=sink), batch_size=2)
         sid = await _session(servicer)
 
         await servicer.receive_record(sid, pydantic_to_proto(mes_record(0)))
@@ -138,7 +151,7 @@ class TestDataPlane:
         """ingestion_time is the hub's clock on receipt; the spoke's stamp is spoke_time."""
         hub_now = datetime(2026, 6, 1, 12, 30, tzinfo=UTC)
         sink = InMemoryRecordSink()
-        servicer = HubIngestServicer(
+        servicer = servicer_on_approved_specs(
             IngestPipeline(fallback_sink=sink, clock=lambda: hub_now), batch_size=1
         )
         sid = await _session(servicer)
@@ -161,7 +174,7 @@ class TestDataPlane:
         """The hub measures the spoke's clock from its stamps and reports it on AdapterHealth."""
         hub_now = datetime(2026, 6, 1, 12, 30, tzinfo=UTC)
         healths: list[tuple[str, AdapterHealth]] = []
-        servicer = HubIngestServicer(
+        servicer = servicer_on_approved_specs(
             IngestPipeline(fallback_sink=InMemoryRecordSink(), clock=lambda: hub_now),
             batch_size=1,
             on_health=lambda aid, h: healths.append((aid, h)),
@@ -182,7 +195,7 @@ class TestDataPlane:
 
     async def test_bad_records_are_counted_not_fatal(self) -> None:
         sink = InMemoryRecordSink()
-        servicer = HubIngestServicer(IngestPipeline(fallback_sink=sink), batch_size=10)
+        servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=sink), batch_size=10)
         sid = await _session(servicer)
 
         await servicer.receive_record(sid, {"not": "a record"})  # unparseable
@@ -200,7 +213,7 @@ class TestDataPlane:
         assert "schema_ref" in (health.get("error_message") or "")
 
     async def test_receive_before_start_is_refused(self) -> None:
-        servicer = HubIngestServicer()
+        servicer = servicer_on_approved_specs()
         reg = await servicer.register(pydantic_to_proto(mes_manifest()))
         with pytest.raises(ValueError, match="not started"):
             await servicer.receive_record(reg["session_id"], pydantic_to_proto(mes_record()))
@@ -210,7 +223,7 @@ class TestDataPlane:
     async def test_stop_flushes_and_health_callback_fires(self) -> None:
         sink = InMemoryRecordSink()
         healths: list[tuple[str, AdapterHealth]] = []
-        servicer = HubIngestServicer(
+        servicer = servicer_on_approved_specs(
             IngestPipeline(fallback_sink=sink),
             batch_size=50,
             on_health=lambda aid, h: healths.append((aid, h)),
@@ -232,7 +245,7 @@ class TestDataPlane:
 
     async def test_flush_all_on_shutdown(self) -> None:
         sink = InMemoryRecordSink()
-        servicer = HubIngestServicer(IngestPipeline(fallback_sink=sink), batch_size=50)
+        servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=sink), batch_size=50)
         sid = await _session(servicer)
         await servicer.receive_record(sid, pydantic_to_proto(mes_record()))
         assert await servicer.flush_all() == 1
@@ -252,7 +265,7 @@ def sink() -> InMemoryRecordSink:
 
 @pytest.fixture()
 def servicer(sink: InMemoryRecordSink) -> HubIngestServicer:
-    return HubIngestServicer(IngestPipeline(fallback_sink=sink), batch_size=2)
+    return servicer_on_approved_specs(IngestPipeline(fallback_sink=sink), batch_size=2)
 
 
 @pytest.fixture()
@@ -300,8 +313,9 @@ class TestLiveIngest:
         client = SpokeClient(channel=channel)
         bad = mes_manifest()
         bad.data_contract.schema_ref = "forge://schemas/forge-mes/v9"
-        with pytest.raises(RuntimeError, match="FACTS conformance failed"):
+        with pytest.raises(RegistrationRefusedError, match="manifest-does-not-match") as refused:
             await client.register(bad)
+        assert refused.value.cause == "manifest-does-not-match"  # read from the trailer
 
 
 # ---------------------------------------------------------------------------
@@ -314,8 +328,8 @@ class TestRegistryHooks:
         seen: list[str] = []
         logged: list[tuple[str, str, IngestOutcome]] = []
 
-        async def on_registered(manifest: AdapterManifest) -> None:
-            seen.append(f"registered:{manifest.adapter_id}")
+        async def on_registered(admission: Admission) -> None:
+            seen.append(f"registered:{admission.adapter_id}")
 
         async def on_health(adapter_id: str, health: AdapterHealth) -> None:
             seen.append(f"health:{adapter_id}:{health.state.value}")
@@ -324,7 +338,7 @@ class TestRegistryHooks:
             logged.append((adapter_id, session_id, outcome))
 
         sink = InMemoryRecordSink()
-        servicer = HubIngestServicer(
+        servicer = servicer_on_approved_specs(
             IngestPipeline(fallback_sink=sink),
             batch_size=2,
             on_registered=on_registered,
@@ -348,7 +362,7 @@ class TestRegistryHooks:
             raise RuntimeError("log store down")
 
         sink = InMemoryRecordSink()
-        servicer = HubIngestServicer(
+        servicer = servicer_on_approved_specs(
             IngestPipeline(fallback_sink=sink), batch_size=1, ingest_log=boom
         )
         sid = await _session(servicer)
@@ -392,7 +406,7 @@ class TestTimeExchange:
         """T1 out, T2 and T3 back, T4 on arrival; the spoke reports and the hub keeps the series."""
         clocks = SkewedClocks(2.0)  # the spoke's clock runs 2 s ahead of the hub's
         sink = InMemoryRecordSink()
-        servicer = HubIngestServicer(
+        servicer = servicer_on_approved_specs(
             IngestPipeline(fallback_sink=sink, clock=clocks.hub),
             batch_size=1,  # the in-memory channel has no end-of-stream flush
         )
@@ -469,7 +483,7 @@ class TestTimeExchange:
 
     async def test_a_hub_that_sends_no_time_leaves_the_spoke_unmeasured(self) -> None:
         """A hub from before FB-092 answers without T2 and T3: no exchange, and nothing breaks."""
-        servicer = HubIngestServicer(IngestPipeline(fallback_sink=InMemoryRecordSink()))
+        servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=InMemoryRecordSink()))
         servicer.hub_time = None  # type: ignore[method-assign]  # an older hub answers without it
         client = SpokeClient(channel=InMemoryChannel(servicer))
         await client.register(mes_manifest())
@@ -480,7 +494,7 @@ class TestTimeExchange:
         """A spoke that reports nothing is measured one-way from its records, until the
         hub refuses it for a clock it cannot read (FB-093, ``TestSpokeClockGate``)."""
         hub_now = datetime(2026, 6, 1, 12, 30, tzinfo=UTC)
-        servicer = HubIngestServicer(
+        servicer = servicer_on_approved_specs(
             IngestPipeline(fallback_sink=InMemoryRecordSink(), clock=lambda: hub_now), batch_size=1
         )
         sid = await _session(servicer)
@@ -510,7 +524,7 @@ class GatedHub:
         self.clocks = SkewedClocks(skew_seconds)
         self.sink = InMemoryRecordSink()
         self.seen: list[AdapterHealth] = []
-        self.servicer = HubIngestServicer(
+        self.servicer = servicer_on_approved_specs(
             IngestPipeline(fallback_sink=self.sink, clock=self.clocks.hub),
             batch_size=1,
             on_health=lambda _adapter_id, health: self.seen.append(health),
@@ -693,19 +707,23 @@ class TestSpokeClockGate:
     async def test_a_manifest_without_time_governance_is_refused(self) -> None:
         """No declared class, nothing to hold the clock to: the check is not optional."""
         seen: list[AdapterHealth] = []
-        servicer = HubIngestServicer(on_health=lambda _aid, health: seen.append(health))
+        servicer = servicer_on_approved_specs(
+            on_refused=lambda _refused, health: seen.append(health)
+        )
         bare = mes_manifest()
         bare.time_governance = None
         reg = await servicer.register(pydantic_to_proto(bare))
         assert reg["accepted"] is False and reg["session_id"] == ""
-        assert reg["refusal_cause"] == "time_governance_missing"
-        assert reg["message"].startswith("time_governance_missing: the manifest of 'forge-mes'")
+        assert reg["refusal_cause"] == "time-governance-missing"
+        assert reg["message"].startswith("time-governance-missing: the manifest of 'forge-mes'")
         snapshot = servicer.snapshot()
         assert snapshot["sessions"] == []
-        assert snapshot["refused_registrations"] == {"forge-mes": 1}
+        # counted in the one bounded admission record, with its door (FB-256)
+        assert snapshot["admission"]["refusals"] == {"time-governance-missing": 1}
+        assert snapshot["admission"]["last_refusal"]["forge-mes"]["door"] == "grpc-register"
         assert seen[-1].state == AdapterState.DEGRADED
-        assert seen[-1].refusals == {"time_governance_missing": 1}
-        with pytest.raises(RuntimeError, match="time_governance_missing"):
+        assert seen[-1].refusals == {"time-governance-missing": 1}
+        with pytest.raises(RuntimeError, match="time-governance-missing"):
             await SpokeClient(channel=InMemoryChannel(servicer)).register(bare)
 
     async def test_the_refusal_crosses_the_real_wire(

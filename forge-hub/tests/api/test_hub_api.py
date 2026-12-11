@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from tests.admission_specs import admitted_as_stated, specs_stating
 
 from forge_core.models.adapter import (
     AdapterCapabilities,
@@ -37,11 +38,19 @@ from forge_hub.storage.config import StorageConfig
 # ---------------------------------------------------------------------------
 
 
+#: The modules these tests register, each on approved specs that state what its manifest
+#: states: the hub admits a module only so (D-18, FB-256).
+REGISTERED = ("forge-wms", "forge-mes", "forge-cmms", "forge-integ-erp-netsuite")
+
+
 @pytest.fixture()
-def app():
+def app(tmp_path):
     """Create a test Hub API app with gRPC disabled."""
+    specs = specs_stating(
+        tmp_path, *(AdapterManifest.model_validate(_make_manifest(aid)) for aid in REGISTERED)
+    )
     with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
-        return create_app(storage_config=StorageConfig())
+        return create_app(storage_config=StorageConfig(), spec_source=specs)
 
 
 @pytest.fixture()
@@ -192,7 +201,7 @@ class TestAdapterRegistry:
 
 class TestRecordIngestion:
     @pytest.mark.asyncio
-    async def test_ingest_unknown_adapter_returns_404(self, client):
+    async def test_ingest_for_an_adapter_not_admitted_is_refused(self, client):
         resp = await client.post(
             "/v1/records",
             json={
@@ -200,7 +209,8 @@ class TestRecordIngestion:
                 "records": [{"value": 42}],
             },
         )
-        assert resp.status_code == 404
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["cause"] == "not-admitted"
 
     @pytest.mark.asyncio
     async def test_ingest_records(self, client):
@@ -482,8 +492,17 @@ class TestHubServedServices:
 # ---------------------------------------------------------------------------
 
 
+#: The unit tests' manifests declare their time governance: a hub refuses one that does not.
+GOVERNED = TimeGovernance(
+    time_source="hub-ntp",
+    sync_protocol="ntp",
+    source_timestamp_origin="forge",
+    tolerance_class="it-lan",
+)
+
+
 class TestAdapterRegistryUnit:
-    def test_register_and_list(self):
+    def test_register_and_list(self, tmp_path):
         reg = _AdapterRegistry()
         manifest = AdapterManifest(
             adapter_id="test-1",
@@ -507,12 +526,14 @@ class TestAdapterRegistryUnit:
             connection_params=[],
             auth_methods=[],
             health_check_interval_ms=10000,
+            time_governance=GOVERNED,
         )
-        reg.register(manifest)
+        reg.register(admitted_as_stated(tmp_path, manifest))
         items = reg.list_all()
         assert len(items) == 1
         assert items[0].adapter_id == "test-1"
         assert items[0].state == "REGISTERED"
+        assert items[0].admitted is True
 
     def test_get_health_unknown(self):
         reg = _AdapterRegistry()
@@ -522,7 +543,7 @@ class TestAdapterRegistryUnit:
         reg = _AdapterRegistry()
         assert reg.get_manifest("nonexistent") is None
 
-    def test_register_sets_health(self):
+    def test_register_sets_health(self, tmp_path):
         reg = _AdapterRegistry()
         manifest = AdapterManifest(
             adapter_id="test-2",
@@ -546,8 +567,9 @@ class TestAdapterRegistryUnit:
             connection_params=[],
             auth_methods=[],
             health_check_interval_ms=10000,
+            time_governance=GOVERNED,
         )
-        reg.register(manifest)
+        reg.register(admitted_as_stated(tmp_path, manifest))
         health = reg.get_health("test-2")
         assert health is not None
         assert health.adapter_id == "test-2"

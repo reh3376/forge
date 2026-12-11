@@ -24,7 +24,7 @@ from forge_core.fxts.shared.runner import (
     verify_spec_hash,
     verify_spec_integrity,
 )
-from forge_hub.ingest.facts_check import check_manifest_against_facts
+from forge_hub.admission import Admissions, Door
 from forge_ot.adapter import OTModuleAdapter
 from tests.samples import module_package_dir
 
@@ -132,20 +132,22 @@ class TestRunnerVerdicts:
 
 
 class TestHubRegistrationCheck:
-    """`forge_hub.ingest.facts_check` is what the hub runs at Register."""
+    """`forge_hub.admission` is what the hub runs at every door (D-18, FB-256)."""
 
     def test_spec_hash_verifies_for_the_hub(self) -> None:
-        result = check_manifest_against_facts(OTModuleAdapter.manifest)
-        assert result.spec_found is True
-        assert not [p for p in result.problems + result.warnings if "integrity" in p]
+        admission = Admissions().admit(OTModuleAdapter.manifest, Door.HOSTED_MOUNT)
+        assert admission.facts_spec == SPEC_PATH
+        assert admission.facts_hash == compute_spec_hash(json.loads(SPEC_PATH.read_text()))
 
     def test_the_running_adapter_and_its_spec_are_one_identity(self) -> None:
         """FB-079: the adapter's manifest, the module's manifest file and the spec agreed on
-        nothing but the name. The hub's check at Register now finds no difference."""
-        result = check_manifest_against_facts(OTModuleAdapter.manifest)
-        assert result.problems == []
-        differences = [w for w in result.warnings if "integrity" not in w and "approved" not in w]
-        assert differences == [], differences
+        nothing but the name. The hub's decision now holds the one to the other and admits
+        it: every field it restates is the spec's, and its clock is held to the spec's class."""
+        admission = Admissions().admit(OTModuleAdapter.manifest, Door.HOSTED_MOUNT)
+        spec = json.loads(SPEC_PATH.read_text())
+        assert admission.manifest is OTModuleAdapter.manifest
+        assert admission.clock_class == spec["time_governance"]["tolerance_class"]
+        assert admission.approval == "approved"
 
     def test_the_manifest_file_says_what_the_adapter_says(self, spec: dict) -> None:
         document = json.loads((MODULE_DIR / "manifest.json").read_text(encoding="utf-8"))

@@ -33,6 +33,7 @@ from forge_core.models.contextual_record import (
     RecordTimestamp,
     RecordValue,
 )
+from forge_hub.admission import shown_id
 from forge_hub.storage.record_store import FirstRecords, Stored, StoreUnavailableError
 from forge_hub.storage.registry import SchemaRegistry, StorageEngine
 from forge_hub.storage.router import DataRouter
@@ -283,7 +284,14 @@ class IngestPipeline:
         if adapter_id and record.source.adapter_id != adapter_id:
             problems.append(
                 f"record {record.record_id}: source.adapter_id "
-                f"'{record.source.adapter_id}' != session adapter '{adapter_id}'"
+                f"{shown_id(record.source.adapter_id)} != session adapter '{adapter_id}'"
+            )
+        if adapter_id and record.lineage.adapter_id != adapter_id:
+            # A record a module sends names that module as its lineage too: no module hands in
+            # records under another's name, at any door that ingests (FB-256).
+            problems.append(
+                f"record {record.record_id}: lineage.adapter_id "
+                f"{shown_id(record.lineage.adapter_id)} != session adapter '{adapter_id}'"
             )
         missing: list[str] = []
         if manifest is not None:

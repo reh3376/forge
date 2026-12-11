@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.admission_specs import specs_of
 from tests.samples import module_manifest_path
 from tests.tls import self_signed
 
@@ -51,7 +52,8 @@ def test_hub_grpc_port_serves_tls_from_env(tmp_path: Path) -> None:
         "FORGE_OT_CONTROL_CONFIG": "",
     }
     with patch.dict(os.environ, env):
-        app = create_app(storage_config=StorageConfig())
+        # forge-mes's module spec awaits the owner's approval: the hub is given approved copies
+        app = create_app(storage_config=StorageConfig(), spec_source=specs_of("forge-mes"))
         assert app.state.grpc_server is None
         with TestClient(app) as client:
             server = app.state.grpc_server
