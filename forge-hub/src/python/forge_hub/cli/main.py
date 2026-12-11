@@ -5,7 +5,7 @@ Entry point: ``forge`` (defined in pyproject.toml).
 Subcommands:
   forge health      — Check platform health
   forge version     — Show version info
-  forge adapter     — Adapter management (list, register, status)
+  forge adapter     — Adapter management (list, status, admission)
   forge governance  — FxTS spec governance: conformance runs (FB-083),
                       schema validation, spec hash stamp/approve (FB-021)
   forge migrate     — Database migrations
@@ -119,10 +119,45 @@ def adapter_list(
             return
         for a in adapters:
             state = a.get("state", "UNKNOWN")
-            typer.echo(f"  [{state}] {a['adapter_id']} — {a.get('name', '')}")
+            # a module known from before the hub's start grants nothing until it registers
+            shown = "" if a.get("admitted", True) else " (not admitted since the hub started)"
+            typer.echo(f"  [{state}] {a['adapter_id']} — {a.get('name', '')}{shown}")
     except httpx.ConnectError as exc:
         typer.echo(f"[ERROR] Cannot connect to {base_url}")
         raise typer.Exit(code=1) from exc
+
+
+@adapter_app.command("admission")
+def adapter_admission(
+    base_url: Annotated[
+        str, typer.Option("--url", help="Forge API base URL")
+    ] = "http://localhost:8000",
+) -> None:
+    """Show what the hub admitted and refused: refusals by cause, each module's last (D-18)."""
+    import httpx
+
+    try:
+        resp = httpx.get(f"{base_url}/v1/info", timeout=5.0)
+    except httpx.HTTPError as exc:
+        typer.echo(f"[ERROR] Cannot ask {base_url}: {type(exc).__name__}: {exc}")
+        raise typer.Exit(code=1) from exc
+    admission = resp.json().get("admission") if resp.status_code == 200 else None
+    if not isinstance(admission, dict):
+        typer.echo(f"[ERROR] {base_url} says nothing of admission (status {resp.status_code})")
+        raise typer.Exit(code=1)
+    specs = admission.get("specs") or {}
+    typer.echo(f"Specs:      {specs.get('specs')} (approval judged {specs.get('approval')})")
+    typer.echo(f"Approvals:  {admission.get('approvals')}")
+    typer.echo(f"Admitted:   {', '.join(admission.get('admitted') or []) or 'none'}")
+    refusals = admission.get("refusals") or {}
+    counts = ", ".join(f"{cause}={n}" for cause, n in sorted(refusals.items()))
+    typer.echo(f"Refused:    {counts or 'none'}")
+    for module, last in sorted((admission.get("last_refusal") or {}).items()):
+        typer.echo(
+            f"  {module}: {last.get('cause')} at {last.get('door')}, {last.get('at')}: "
+            f"{last.get('detail')}"
+        )
+    typer.echo(f"Kept:       {admission.get('kept')}")
 
 
 @adapter_app.command("status")

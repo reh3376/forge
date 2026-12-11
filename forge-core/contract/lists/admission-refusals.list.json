@@ -1,0 +1,89 @@
+{
+  "spec_version": "0.2.0",
+  "list": "admission-refusals",
+  "title": "Why a hub refuses to admit a module",
+  "description": "The cause a hub names when it refuses a module, or a request for one, at any door: gRPC Register, the hosted module's mount, the conformance kit's hub, the REST register, REST ingest, the hub's pulls, its subscriptions and its writes (docs/decisions/approved-spec-register.md, D-18 §5 to §9 and §12; FB-256). One decision admits a module, and its steps run in the order of this list: the first step that fails names the cause. Each entry says what the module does when it is refused under it: stop (it stops and waits for an operator, and does not retry: D-15 Q-13, D-18 AD-8) or register (it registers first). A manifest that declares no time governance is refused by the same decision under the clock's own cause, time_governance_missing, which is not in this list. In D-18 step 1 a spec's approval is read from its integrity block (hash_state and approved_by); signed approval records come with step 3.",
+  "entries": [
+    {
+      "id": "no-facts-spec",
+      "description": "No FACTS spec for the module's id is among the specs the hub reads: a file named <id>.facts.json. A module is admitted only on its approved adapter spec.",
+      "reaction": "stop"
+    },
+    {
+      "id": "facts-spec-unreadable",
+      "description": "The module's FACTS spec was found and could not be read: the strict reader of the hash form refused it (sha256-c14n-v1, its cause named from c14n-refusals), or the file could not be opened.",
+      "reaction": "stop"
+    },
+    {
+      "id": "facts-spec-hash-mismatch",
+      "description": "The module's FACTS spec records no hash, or the hash it records is not the hash of its content: it was changed since it was hashed, or a verifying cause of c14n-refusals refuses its integrity block.",
+      "reaction": "stop"
+    },
+    {
+      "id": "facts-spec-not-approved",
+      "description": "The module's FACTS spec is not approved: its integrity block's hash_state is not approved, or it names no one who approved it.",
+      "reaction": "stop"
+    },
+    {
+      "id": "no-module-spec",
+      "description": "No module spec (FMTS) for the module's id is among the specs the hub reads: a file named <id>.fmts.json.",
+      "reaction": "stop"
+    },
+    {
+      "id": "module-spec-unreadable",
+      "description": "The module's module spec (FMTS) was found and could not be read: the strict reader of the hash form refused it (its cause named from c14n-refusals), or the file could not be opened.",
+      "reaction": "stop"
+    },
+    {
+      "id": "module-spec-hash-mismatch",
+      "description": "The module's module spec (FMTS) records no hash, or the hash it records is not the hash of its content.",
+      "reaction": "stop"
+    },
+    {
+      "id": "module-spec-not-approved",
+      "description": "The module's module spec (FMTS) is not approved: its integrity block's hash_state is not approved, or it names no one who approved it.",
+      "reaction": "stop"
+    },
+    {
+      "id": "manifest-does-not-match",
+      "description": "The manifest is not held to the FACTS spec: the spec names another module, or the manifest's version, type, protocol, tier, record format, schema reference, context fields (as a set) or any field of its time governance differs from what the spec states. The detail names the first field that differs, in that order (D-18 AD-3, §12).",
+      "reaction": "stop"
+    },
+    {
+      "id": "time-governance-missing",
+      "description": "The manifest declares no time governance, so the hub has no tolerance class to hold the module's clock to (one clock, FB-093). Until FB-256 the hub named this time_governance_missing and the module tried again for ever.",
+      "reaction": "stop"
+    },
+    {
+      "id": "capability-not-granted",
+      "description": "The manifest claims a capability the FACTS spec does not grant: the spec does not state it, states false, or states a value that is not a boolean. A spec's value is read once by the one boolean rule, so the text false is false (D-18 AD-3).",
+      "reaction": "stop"
+    },
+    {
+      "id": "not-admitted",
+      "description": "Records, a pull, a subscription or a write for a module the hub has not admitted since it started. A module the hub remembers from before its start is shown and grants nothing until it registers again (D-18 AD-2, §12).",
+      "reaction": "register"
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": "79ba794d4c9d9f37abbfb007d6cc840bea8157f7497352b14f963d02daaa9cb4",
+    "change_history": [
+      {
+        "previous_hash": "79ba794d4c9d9f37abbfb007d6cc840bea8157f7497352b14f963d02daaa9cb4",
+        "new_hash": "e0b0870de27d5a76873f2b3feaaa8883bf0d3bd0c6fec290c6c8775563dcf112",
+        "changed_at": "2026-12-11T02:20:57Z",
+        "source": "manual",
+        "changed_by": "claude-opus-5-5",
+        "change_type": "content",
+        "reason": "FB-256: time-governance-missing joins the list, so a module refused for it stops (AD-8)"
+      }
+    ],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "e0b0870de27d5a76873f2b3feaaa8883bf0d3bd0c6fec290c6c8775563dcf112",
+    "schema_version": "0.2.0",
+    "schema_hash": "25f1ba6351ab9ce6d18bee66ae560353917e5ee1b9baed8d24c93ba122040f20",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-11T03:58:07Z"
+  }
+}

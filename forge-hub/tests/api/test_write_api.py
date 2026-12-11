@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from tests.admission_specs import specs_stating
 
 from forge_core.link.spoke_callback import CALLBACK_PARAM, WriteDispatcher
 from forge_core.link.spoke_client import InMemoryChannel
@@ -15,6 +16,7 @@ from forge_core.models.adapter import (
     AdapterCapabilities,
     AdapterManifest,
     DataContract,
+    TimeGovernance,
 )
 from forge_hub.api.main import create_app
 from forge_hub.storage.config import StorageConfig
@@ -29,6 +31,12 @@ def _manifest(adapter_id: str = "forge-mes", *, write: bool = True) -> dict:
         protocol="grpc",
         capabilities=AdapterCapabilities(read=True, write=write),
         data_contract=DataContract(schema_ref=f"forge://schemas/{adapter_id}/v0.1.0"),
+        time_governance=TimeGovernance(
+            time_source="hub-ntp",
+            sync_protocol="ntp",
+            source_timestamp_origin="server",
+            tolerance_class="it-lan",
+        ),
     ).model_dump(mode="json")
 
 
@@ -53,12 +61,19 @@ def spoke() -> FakeSpoke:
 
 
 @pytest.fixture()
-def app(spoke: FakeSpoke):
+def app(spoke: FakeSpoke, tmp_path):
     async def factory(url: str):
         return InMemoryChannel(spoke)
 
+    # the hub admits a module only on approved specs its manifest is held to (D-18): a writer,
+    # and a module whose spec grants no write
+    specs = specs_stating(
+        tmp_path,
+        AdapterManifest.model_validate(_manifest("forge-mes")),
+        AdapterManifest.model_validate(_manifest("forge-wms", write=False)),
+    )
     with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
-        application = create_app(storage_config=StorageConfig())
+        application = create_app(storage_config=StorageConfig(), spec_source=specs)
         # Use the app's own capability gate but an in-memory channel.
         default: WriteDispatcher = application.state.write_dispatcher
         default._channel_factory = factory
@@ -112,9 +127,9 @@ async def test_write_round_trip_and_stats(client, app, spoke: FakeSpoke) -> None
 
 
 async def test_error_mapping(client, app, spoke: FakeSpoke) -> None:
-    # unknown adapter
+    # a module not admitted in this process gets no writes (D-18)
     resp = await client.post("/v1/adapters/ghost/write", json={"tag_path": "t", "value": 1})
-    assert resp.status_code == 404
+    assert resp.status_code == 409 and resp.json()["detail"]["cause"] == "not-admitted"
 
     # registered but never advertised a callback
     await client.post("/v1/adapters/register", json=_manifest("forge-mes"))

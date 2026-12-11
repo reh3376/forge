@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from tests.admission_specs import hub_admissions
 from tests.samples import module_manifest_path
 
 from forge_core.link.serialization import pydantic_to_proto
@@ -31,6 +32,13 @@ from forge_core.models.contextual_record import (
 from forge_hub.ingest.pipeline import IngestPipeline
 from forge_hub.link.hub_ingest import HubIngestServicer
 from forge_hub.storage.record_store import MemoryRecordStore, Stored, StoreUnavailableError
+
+
+def servicer_on_approved_specs(*args: Any, **kwargs: Any) -> HubIngestServicer:
+    """The hub's servicer, deciding on approved copies of forge-mes's specs (D-18,
+    FB-256): forge-mes's module spec awaits the owner's approval."""
+    return HubIngestServicer(*args, admissions=hub_admissions("forge-mes"), **kwargs)
+
 
 T0 = datetime(2026, 12, 4, 8, tzinfo=UTC)
 _SENT = [T0 + timedelta(days=1)]
@@ -68,7 +76,7 @@ def said(tag: str, raw: Any, stamp: float = 0, *, quality: QualityCode = Quality
 
 def a_hub(store: MemoryRecordStore, *, batch_size: int = 100) -> HubIngestServicer:
     """A hub that starts: a new servicer and pipeline over the records it already holds."""
-    return HubIngestServicer(IngestPipeline(fallback_sink=store), batch_size=batch_size)
+    return servicer_on_approved_specs(IngestPipeline(fallback_sink=store), batch_size=batch_size)
 
 
 async def session(hub: HubIngestServicer) -> str:

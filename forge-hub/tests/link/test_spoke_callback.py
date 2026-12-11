@@ -9,6 +9,7 @@ from typing import Any
 import grpc
 import grpc.aio
 import pytest
+from tests.admission_specs import hub_admissions
 from tests.samples import module_manifest_path
 
 from forge_core.link.grpc_channel import GrpcChannel
@@ -35,6 +36,13 @@ from forge_core.proto_gen.forge.v1 import adapter_service_pb2 as service_msg
 from forge_core.proto_gen.forge.v1 import adapter_service_pb2_grpc as service_grpc
 from forge_hub.link.grpc_server import GrpcServer
 from forge_hub.link.hub_ingest import HubIngestServicer
+
+
+def servicer_on_approved_specs(*args: Any, **kwargs: Any) -> HubIngestServicer:
+    """The hub's servicer, deciding on approved copies of forge-mes's specs (D-18,
+    FB-256): forge-mes's module spec awaits the owner's approval."""
+    return HubIngestServicer(*args, admissions=hub_admissions("forge-mes"), **kwargs)
+
 
 MES_MANIFEST = module_manifest_path("forge-mes")
 
@@ -210,7 +218,7 @@ class TestServicerWiring:
     async def test_configure_registers_and_stop_forgets(self) -> None:
         spoke = FakeSpoke()
         dispatcher = in_memory_dispatcher(spoke)
-        servicer = HubIngestServicer(write_dispatcher=dispatcher)
+        servicer = servicer_on_approved_specs(write_dispatcher=dispatcher)
         reg = await servicer.register(pydantic_to_proto(mes_manifest()))
         sid = reg["session_id"]
         await servicer.configure(
@@ -341,7 +349,7 @@ class TestLiveWriteBack:
         """Spoke → hub handshake carries the callback; hub → spoke write uses it."""
         stub, port = spoke_server
         dispatcher = WriteDispatcher()
-        servicer = HubIngestServicer(write_dispatcher=dispatcher)
+        servicer = servicer_on_approved_specs(write_dispatcher=dispatcher)
         hub = GrpcServer(servicer, port=0)
         await hub.start()
         channel = GrpcChannel(f"localhost:{hub.port}")

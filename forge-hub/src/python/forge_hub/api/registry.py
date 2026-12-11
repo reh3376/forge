@@ -7,6 +7,13 @@ write through to an :class:`~forge_hub.storage.adapter_registry.AdapterRegistryS
 ``load`` fills the cache from the store at start-up, so a hub restart
 remembers every spoke that ever registered, with its last known state.
 
+What is put back at start is kept for display and grants nothing (D-18 §12, the sixth door):
+a module is admitted in this process only by a door that registers it with an
+:class:`~forge_hub.admission.Admission` (gRPC Register, the hosted module's mount, the REST
+register). The registry is the one place that says whether a module is admitted now;
+REST ingest, the hub's pulls, its subscriptions and its writes ask it, and a module it does
+not hold as admitted is refused as ``not-admitted`` (FB-256).
+
 Heartbeats arrive every few seconds per spoke; they update the cache at
 once but reach the store only when the state changed or
 ``health_persist_interval`` elapsed, so a busy site does not turn its
@@ -21,7 +28,9 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from forge_core.admission import NOT_ADMITTED
 from forge_core.models.adapter import AdapterHealth, AdapterManifest, AdapterState
+from forge_hub.admission import Admission, AdmissionRefused, Admissions, shown_id
 from forge_hub.storage.adapter_registry import (
     AdapterRow,
     IngestBatchRow,
@@ -42,6 +51,9 @@ class AdapterListItem(BaseModel):
     name: str
     state: str
     records_collected: int = 0
+    #: Admitted in this process. A module the hub put back from its store at start is shown
+    #: and is not admitted until it registers (D-18 §12).
+    admitted: bool = False
 
 
 class AdapterRegistry:
@@ -51,12 +63,19 @@ class AdapterRegistry:
         self,
         store: AdapterRegistryStore | None = None,
         *,
+        admissions: Admissions | None = None,
         health_persist_interval: float = 30.0,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         self._store: AdapterRegistryStore = (
             store if store is not None else InMemoryAdapterRegistryStore()
         )
+        #: The hub's decision and its record of refusals, shared with every door.
+        self.admissions = admissions if admissions is not None else Admissions()
+        #: The modules admitted in this process, each with its admission (D-18 law 1). In
+        #: memory: it starts empty with the hub, and a module is admitted again when it
+        #: registers again (A-25 HS-6).
+        self._admitted: dict[str, Admission] = {}
         self._interval = health_persist_interval
         self._now = now or (lambda: datetime.now(UTC))
         self._adapters: dict[str, AdapterManifest] = {}
@@ -72,7 +91,13 @@ class AdapterRegistry:
 
     # -- cache API (synchronous, unchanged contract) ---------------------------
 
-    def register(self, manifest: AdapterManifest) -> None:
+    def register(self, admission: Admission) -> None:
+        """Put an admitted module in the registry: only an admission puts one there."""
+        if not isinstance(admission, Admission):
+            msg = f"only an admission registers a module, not a {type(admission).__name__}"
+            raise TypeError(msg)
+        manifest = admission.manifest
+        self._admitted[manifest.adapter_id] = admission
         self._adapters[manifest.adapter_id] = manifest
         self._state[manifest.adapter_id] = AdapterState.REGISTERED
         self._health[manifest.adapter_id] = AdapterHealth(
@@ -92,12 +117,19 @@ class AdapterRegistry:
                     name=manifest.name,
                     state=self._state.get(aid, AdapterState.REGISTERED).value,
                     records_collected=health.records_collected if health else 0,
+                    admitted=aid in self._admitted,
                 )
             )
         return items
 
     def get_health(self, adapter_id: str) -> AdapterHealth | None:
-        return self._health.get(adapter_id)
+        """The module's health. For an id this registry does not know, a refusal lives only in
+        the bounded admission record, and its health is built from that record while the
+        record holds it (FB-256); otherwise there is none."""
+        health = self._health.get(adapter_id)
+        if health is None and adapter_id not in self._adapters:
+            return self.admissions.health_of(adapter_id)
+        return health
 
     def update_health(self, adapter_id: str, health: AdapterHealth) -> None:
         self._health[adapter_id] = health
@@ -105,7 +137,42 @@ class AdapterRegistry:
         self._dirty.add(adapter_id)
 
     def get_manifest(self, adapter_id: str) -> AdapterManifest | None:
+        """The manifest shown for the module: admitted, or put back at start. It grants nothing:
+        what grants is :meth:`admission`."""
         return self._adapters.get(adapter_id)
+
+    def admission(self, adapter_id: str) -> Admission | None:
+        """The module's admission in this process, or None."""
+        return self._admitted.get(adapter_id)
+
+    def admitted_manifest(self, adapter_id: str) -> AdapterManifest | None:
+        """The manifest the module was admitted with in this process, or None."""
+        admission = self._admitted.get(adapter_id)
+        return admission.manifest if admission is not None else None
+
+    def require_admitted(self, adapter_id: str, door: str) -> Admission:
+        """The module's admission, or :class:`AdmissionRefused` as ``not-admitted``, recorded.
+
+        For the doors that do not register a module: records, a pull, a subscription or a write
+        for a module the hub has not admitted since it started (D-18 AD-2, §12).
+        """
+        admission = self._admitted.get(adapter_id)
+        if admission is not None:
+            return admission
+        known = (
+            "it is known from before this start and grants nothing until it registers again"
+            if adapter_id in self._adapters
+            else "it has not registered"
+        )
+        # the id as the hub shows it: short and ASCII, whatever was sent (FB-256)
+        refused = AdmissionRefused(
+            NOT_ADMITTED,
+            f"{shown_id(adapter_id)} is not admitted by this hub since it started: {known}",
+            adapter_id=adapter_id,
+            door=door,
+        )
+        self.admissions.note(refused)
+        raise refused
 
     @property
     def store(self) -> AdapterRegistryStore:
@@ -113,10 +180,24 @@ class AdapterRegistry:
 
     # -- durable API --------------------------------------------------------------
 
-    async def registered(self, manifest: AdapterManifest) -> None:
+    async def registered(self, admission: Admission) -> None:
         """Register and persist at once (Register RPC, REST register)."""
-        self.register(manifest)
-        await self._persist(manifest.adapter_id)
+        self.register(admission)
+        await self._persist(admission.adapter_id)
+
+    async def refused(self, refused: AdmissionRefused, health: AdapterHealth) -> None:
+        """Show an admission refusal on a module's health, where it may be shown (FB-256).
+
+        Only for a module this registry knows and has not admitted in this process: one put
+        back from its store at start. A refusal never changes the health or the state of a
+        module admitted in this process (a stranger refused under its id is no news of the
+        module), and an id the registry does not know is kept nowhere but the bounded
+        admission record: :meth:`get_health` reads it there.
+        """
+        adapter_id = refused.adapter_id
+        if adapter_id in self._admitted or adapter_id not in self._adapters:
+            return
+        await self.health_reported(adapter_id, health)
 
     async def health_reported(self, adapter_id: str, health: AdapterHealth) -> None:
         """Heartbeat: cache now, persist on state change or every interval."""
@@ -157,7 +238,11 @@ class AdapterRegistry:
         return [row.to_dict() for row in rows]
 
     async def load(self) -> int:
-        """Fill the cache from the store; cached entries win over stored ones."""
+        """Fill the cache from the store; cached entries win over stored ones.
+
+        What is put back is shown and admits nothing: its module is not admitted until it
+        registers in this process (D-18 §12).
+        """
         try:
             rows = await self._store.list_adapters()
         except Exception:
@@ -178,15 +263,18 @@ class AdapterRegistry:
                 state = AdapterState(row.state)
             except ValueError:
                 state = AdapterState.REGISTERED
-            self._state[row.adapter_id] = state
             health = None
             if row.health:
                 try:
                     health = AdapterHealth.model_validate(row.health)
                 except Exception:
                     health = None
-            self._health[row.adapter_id] = health or AdapterHealth(
-                adapter_id=row.adapter_id, state=state
+            # A refusal this process gave the module wins over what is stored: a hosted module
+            # refused at mount is refused before the store is read (FB-256).
+            held = self.admissions.health_of(row.adapter_id)
+            self._state[row.adapter_id] = held.state if held is not None else state
+            self._health[row.adapter_id] = (
+                held or health or AdapterHealth(adapter_id=row.adapter_id, state=state)
             )
             self._registered_at[row.adapter_id] = row.registered_at
             self._last_persisted[row.adapter_id] = (
@@ -241,6 +329,7 @@ class AdapterRegistry:
         return {
             "store": type(self._store).__name__,
             "adapters": len(self._adapters),
+            "admitted": len(self._admitted),
             "restored": self.loaded,
             "persisted": self.persisted,
             "persist_failures": self.persist_failures,

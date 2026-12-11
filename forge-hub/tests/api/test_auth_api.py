@@ -7,10 +7,17 @@ from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from tests.admission_specs import specs_stating
 
 from forge_core.link.spoke_callback import CALLBACK_PARAM, WriteDispatcher
 from forge_core.link.spoke_client import InMemoryChannel
-from forge_core.models.adapter import AdapterCapabilities, AdapterManifest, DataContract
+from forge_core.models.adapter import (
+    AdapterCapabilities,
+    AdapterManifest,
+    DataContract,
+    TimeGovernance,
+)
+from forge_hub.admission import Door
 from forge_hub.api.main import create_app
 from forge_hub.gateway.auth import configure_auth
 from forge_hub.gateway.models import AuthConfig
@@ -34,31 +41,43 @@ class FakeSpoke:
         return {"success": True, "message": "ended"}
 
 
+MANIFEST = AdapterManifest(
+    adapter_id="forge-mes",
+    name="MES",
+    version="0.1.0",
+    tier="MES_MOM",
+    protocol="grpc",
+    capabilities=AdapterCapabilities(read=True, write=True),
+    data_contract=DataContract(schema_ref="forge://schemas/forge-mes/v0.1.0"),
+    time_governance=TimeGovernance(
+        time_source="hub-ntp",
+        sync_protocol="ntp",
+        source_timestamp_origin="server",
+        tolerance_class="it-lan",
+    ),
+)
+
+
 @pytest.fixture()
-def app():
+def app(tmp_path):
     env = {
         "FORGE_GRPC_ENABLED": "false",
         "FORGE_AUTH_ENABLED": "true",
         "FORGE_API_KEYS": "ops-key:ops:operator,view-key:viewer:viewer",
     }
     with patch.dict(os.environ, env):
-        application = create_app(storage_config=StorageConfig())
+        application = create_app(
+            storage_config=StorageConfig(), spec_source=specs_stating(tmp_path, MANIFEST)
+        )
     dispatcher: WriteDispatcher = application.state.write_dispatcher
 
     async def factory(url: str):
         return InMemoryChannel(FakeSpoke())
 
     dispatcher._channel_factory = factory
-    manifest = AdapterManifest(
-        adapter_id="forge-mes",
-        name="MES",
-        version="0.1.0",
-        tier="MES_MOM",
-        protocol="grpc",
-        capabilities=AdapterCapabilities(read=True, write=True),
-        data_contract=DataContract(schema_ref="forge://schemas/forge-mes/v0.1.0"),
-    )
-    application.state.adapter_registry.register(manifest)
+    # admitted by the app's own decision, on approved specs that state its manifest (D-18)
+    registry = application.state.adapter_registry
+    registry.register(registry.admissions.admit(MANIFEST, Door.REST_REGISTER))
     dispatcher.register_callback("forge-mes", "sess-1", {CALLBACK_PARAM: "mes-backend:50052"})
     yield application
     # The gateway config is process-global: put the kill-switch back for other tests.
@@ -97,6 +116,22 @@ async def test_write_path_requires_the_adapters_write_scope(client) -> None:
     assert (
         await client.delete(f"/v1/adapters/forge-mes/subscriptions/{sid}", headers=OPS)
     ).status_code == 200
+
+
+async def test_registering_and_ingesting_need_their_scopes(client) -> None:
+    """Both change state, so each names its permission and asks for it at one check point,
+    as the routes that drive a spoke do (role security built in; D-18, FB-256)."""
+    body = MANIFEST.model_dump(mode="json")
+    assert (await client.post("/v1/adapters/register", json=body)).status_code == 401
+    denied = await client.post("/v1/adapters/register", json=body, headers=VIEW)
+    assert denied.status_code == 403 and "adapters:register" in denied.json()["detail"]
+    assert (await client.post("/v1/adapters/register", json=body, headers=OPS)).status_code == 200
+    reading = {"tag": "t", "value": 1, "timestamp": "2026-12-01T00:00:00Z"}
+    batch = {"adapter_id": "forge-mes", "records": [reading]}
+    assert (await client.post("/v1/records", json=batch)).status_code == 401
+    denied = await client.post("/v1/records", json=batch, headers=VIEW)
+    assert denied.status_code == 403 and "records:write" in denied.json()["detail"]
+    assert (await client.post("/v1/records", json=batch, headers=OPS)).status_code == 200
 
 
 async def test_reads_stay_open(client) -> None:

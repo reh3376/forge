@@ -328,12 +328,14 @@ class TestCurationPipeline:
     ):
         """The curation FastAPI app should be instantiable with all deps."""
         from forge_hub.curation.service import create_curation_app
+        from tests.admission_specs import curation_admission
 
         app = create_curation_app(
             unit_registry=unit_registry,
             registry=product_registry,
             lineage_tracker=lineage_tracker,
             quality_monitor=quality_monitor,
+            admitted=curation_admission(),  # the hub's admission, with no module admitted
         )
         assert app is not None
         # Verify routes exist
