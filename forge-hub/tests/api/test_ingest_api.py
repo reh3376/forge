@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from tests.admission_specs import specs_stating
 
 from forge_core.models.adapter import (
     AdapterCapabilities,
@@ -24,7 +25,9 @@ from forge_hub.storage.config import StorageConfig
 def _manifest(adapter_id: str = "forge-wms", *, declared: bool = True) -> dict:
     # declared: the adapter says Forge's read time may stand in for a reading that carries
     # no timestamp (source_timestamp_origin: forge, one clock, FB-088); the declaration is
-    # the FACTS time_governance section on the manifest (FB-090).
+    # the FACTS time_governance section on the manifest (FB-090). Not declared: its source
+    # stamps its readings (``server``). Every manifest declares its time governance, or the
+    # hub refuses it (D-18, FB-093).
     return AdapterManifest(
         adapter_id=adapter_id,
         name=f"Test {adapter_id}",
@@ -39,12 +42,14 @@ def _manifest(adapter_id: str = "forge-wms", *, declared: bool = True) -> dict:
         time_governance=TimeGovernance(
             time_source="hub-ntp",
             sync_protocol="ntp",
-            source_timestamp_origin="forge",
+            source_timestamp_origin="forge" if declared else "server",
             tolerance_class="it-lan",
-        )
-        if declared
-        else None,
+        ),
     ).model_dump(mode="json")
+
+
+#: The module whose source stamps its own readings: the hub's read time never stands in.
+SOURCE_STAMPED = "source-stamped"
 
 
 @pytest.fixture()
@@ -53,11 +58,18 @@ def sink() -> InMemoryRecordSink:
 
 
 @pytest.fixture()
-def app(sink: InMemoryRecordSink):
+def app(sink: InMemoryRecordSink, tmp_path):
+    # the hub admits a module only on approved specs that its manifest is held to (D-18)
+    specs = specs_stating(
+        tmp_path,
+        AdapterManifest.model_validate(_manifest()),
+        AdapterManifest.model_validate(_manifest(SOURCE_STAMPED, declared=False)),
+    )
     with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
         return create_app(
             storage_config=StorageConfig(),
             ingest_pipeline=IngestPipeline(fallback_sink=sink),
+            spec_source=specs,
         )
 
 
@@ -98,12 +110,15 @@ async def test_reading_without_timestamp_is_refused_unless_the_adapter_declared_
     client, sink: InMemoryRecordSink, caplog: pytest.LogCaptureFixture
 ) -> None:
     """One clock (FB-088): the hub never invents a source time, and the refusal is visible."""
-    await client.post("/v1/adapters/register", json=_manifest(declared=False))
+    registered = await client.post(
+        "/v1/adapters/register", json=_manifest(SOURCE_STAMPED, declared=False)
+    )
+    assert registered.status_code == 200
     with caplog.at_level(logging.WARNING, logger="forge_hub.api.main"):
         resp = await client.post(
             "/v1/records",
             json={
-                "adapter_id": "forge-wms",
+                "adapter_id": SOURCE_STAMPED,
                 "records": [
                     {"tag": "temp", "value": 72.5},
                     {"tag": "temp", "value": 73.0, "timestamp": "2026-06-01T12:00:00Z"},
@@ -119,7 +134,7 @@ async def test_reading_without_timestamp_is_refused_unless_the_adapter_declared_
     assert "refused before ingest" in caplog.text
     assert len(sink) == 1 and sink.records[0].timestamp.source_clock is None
     # the refusal is on the ingest log too
-    log = (await client.get("/v1/adapters/forge-wms/ingest-log")).json()
+    log = (await client.get(f"/v1/adapters/{SOURCE_STAMPED}/ingest-log")).json()
     assert log and log[0]["rejected"] == 1
 
 
@@ -212,9 +227,10 @@ async def test_ingest_stats_expose_the_measured_clock_offsets(
 
 
 @pytest.mark.asyncio
-async def test_unknown_adapter_still_404(client) -> None:
+async def test_an_adapter_not_admitted_is_refused(client, sink: InMemoryRecordSink) -> None:
     resp = await client.post("/v1/records", json={"adapter_id": "nope", "records": [{"value": 1}]})
-    assert resp.status_code == 404
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["cause"] == "not-admitted" and len(sink) == 0
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,8 @@ from forge_hub.curation.engine import CurationEngine, validate_spec
 from forge_hub.storage.record_store import StoreUnavailableError
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from forge_hub.curation.lineage import LineageTracker
     from forge_hub.curation.normalization import UnitRegistry
     from forge_hub.curation.quality import QualityMonitor, QualityReport
@@ -144,6 +146,8 @@ def create_curation_app(
     lineage_tracker: LineageTracker | None = None,
     quality_monitor: QualityMonitor | None = None,
     engine: CurationEngine | None = None,
+    *,
+    admitted: Callable[[str], Awaitable[None]],
 ) -> FastAPI:
     """Create the forge-curation FastAPI application.
 
@@ -152,6 +156,12 @@ def create_curation_app(
     monitor and unit registry are the app's, so the hub's ingest trigger and
     the REST surface share one state. Otherwise one is built from the other
     arguments.
+
+    ``admitted`` is the hub's admission (D-18, FB-256): every module a record names, as its
+    source and as its lineage, is asked about before anything is curated or stored. It returns
+    for a module admitted in this process and raises the refusal (an ``HTTPException`` naming
+    the cause) for any other. There is no app without
+    it: the hub mounts this app with its own check.
     """
     app = FastAPI(
         title="Forge Curation Service",
@@ -184,7 +194,15 @@ def create_curation_app(
 
     @app.post("/curate", response_model=CurateResponse)
     async def curate_records(request: CurateRequest) -> CurateResponse:
-        """Run the product's own pipeline (its ``curation`` spec) over the records."""
+        """Run the product's own pipeline (its ``curation`` spec) over the records.
+
+        Only records of modules admitted in this process: each module a record names, as its
+        source and its lineage, is held to the hub's admission first (FB-256).
+        """
+        named = {r.source.adapter_id for r in request.records}
+        named |= {r.lineage.adapter_id for r in request.records}
+        for adapter_id in sorted(named):
+            await admitted(adapter_id)
         try:
             result = await curation.curate(request.product_id, request.records)
         except KeyError:
@@ -311,7 +329,3 @@ def create_curation_app(
         return _report_response(product_id, report)
 
     return app
-
-
-# Default app instance
-app = create_curation_app()

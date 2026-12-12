@@ -14,9 +14,11 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import grpc
 import pytest
+from tests.admission_specs import hub_admissions
 
 from forge_core.link.proto_bridge import contextual_record_to_proto
 from forge_core.link.serialization import pydantic_to_proto
@@ -43,6 +45,13 @@ from forge_hub.link.hub_server import (
     SessionRefusedError,
     is_unguessable_session_id,
 )
+
+
+def servicer_on_approved_specs(*args: Any, **kwargs: Any) -> HubIngestServicer:
+    """The hub's servicer, deciding on approved copies of forge-mes's specs (D-18,
+    FB-256): forge-mes's module spec awaits the owner's approval."""
+    return HubIngestServicer(*args, admissions=hub_admissions("forge-mes"), **kwargs)
+
 
 REPO = Path(__file__).resolve().parents[3]
 MANIFEST = REPO / "forge-modules/forge-mes/src/python/forge_mes/manifest.json"
@@ -90,7 +99,7 @@ class Hub:
             return InMemoryChannel(urls[url])
 
         self.dispatcher = WriteDispatcher(channel_factory=factory)
-        self.servicer = HubIngestServicer(write_dispatcher=self.dispatcher)
+        self.servicer = servicer_on_approved_specs(write_dispatcher=self.dispatcher)
         self.t = 1000.0
         self.servicer.monotonic = lambda: self.t
         self.manifest = pydantic_to_proto(

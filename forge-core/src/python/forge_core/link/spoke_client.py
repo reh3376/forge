@@ -42,6 +42,19 @@ from forge_core.models.contextual_record import ContextualRecord
 logger = logging.getLogger(__name__)
 
 
+class RegistrationRefusedError(RuntimeError):
+    """The hub refused a registration for a cause other than the clock.
+
+    ``cause`` is the cause the hub named (its ``x-forge-refusal-cause`` trailer, or the field of
+    an in-process answer), None when it named none. A module stops on a cause of the governed
+    list ``admission-refusals`` whose reaction is ``stop`` (``forge_core.admission``, D-18 AD-8).
+    """
+
+    def __init__(self, message: str, *, cause: str | None) -> None:
+        super().__init__(message)
+        self.cause = cause
+
+
 @dataclass(frozen=True)
 class ChannelTls:
     """TLS material for a client channel (hub → spoke callbacks, FB-063).
@@ -239,11 +252,13 @@ class SpokeClient:
         self._complete_exchange(t1, response)
         if not response.get("accepted"):
             message = str(response.get("message") or "")
-            cause = clock_refusal_cause(response.get("refusal_cause"), message)
+            named = response.get("refusal_cause")
+            cause = clock_refusal_cause(named, message)
             if cause is not None:
                 raise ClockRefusedError(f"Registration refused: {message}", cause=cause)
-            msg = f"Registration rejected: {message}"
-            raise RuntimeError(msg)
+            raise RegistrationRefusedError(
+                f"Registration rejected: {message}", cause=str(named) if named else None
+            )
         self._session_id = response["session_id"]
         self._adapter_id = manifest.adapter_id
         logger.info(

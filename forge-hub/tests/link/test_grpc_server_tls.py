@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from tests.admission_specs import hub_admissions
 from tests.samples import module_manifest_path
 from tests.tls import self_signed
 
@@ -21,6 +22,13 @@ from forge_hub.link.hub_server import is_unguessable_session_id
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def servicer_on_approved_specs(*args: Any, **kwargs: Any) -> HubIngestServicer:
+    """The hub's servicer, deciding on approved copies of forge-mes's specs (D-18,
+    FB-256): forge-mes's module spec awaits the owner's approval."""
+    return HubIngestServicer(*args, admissions=hub_admissions("forge-mes"), **kwargs)
+
 
 MANIFEST_PATH = module_manifest_path("forge-mes")
 
@@ -122,7 +130,7 @@ def test_required_with_no_ca_is_refused_at_start(monkeypatch, tmp_path: Path) ->
 async def test_spoke_handshake_over_tls_and_plaintext_refused(tmp_path: Path) -> None:
     cert_path, key_path = self_signed(tmp_path)
     sink = InMemoryRecordSink()
-    servicer = HubIngestServicer(IngestPipeline(fallback_sink=sink))
+    servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=sink))
     hub = GrpcServer(
         servicer, port=0, host="localhost", tls=ServerTls(str(cert_path), str(key_path))
     )
@@ -141,7 +149,7 @@ async def test_spoke_handshake_over_tls_and_plaintext_refused(tmp_path: Path) ->
 
 async def test_mtls_requires_a_trusted_client_certificate(tmp_path: Path) -> None:
     cert_path, key_path = self_signed(tmp_path)
-    servicer = HubIngestServicer(IngestPipeline(fallback_sink=InMemoryRecordSink()))
+    servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=InMemoryRecordSink()))
     tls = ServerTls(str(cert_path), str(key_path), ca_path=str(cert_path))
     assert tls.mtls is True
     hub = GrpcServer(servicer, port=0, host="localhost", tls=tls)
@@ -160,7 +168,7 @@ async def test_mtls_requires_a_trusted_client_certificate(tmp_path: Path) -> Non
 
 
 async def test_require_tls_refuses_plaintext_start() -> None:
-    servicer = HubIngestServicer(IngestPipeline(fallback_sink=InMemoryRecordSink()))
+    servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=InMemoryRecordSink()))
     hub = GrpcServer(servicer, port=0, host="localhost", require_tls=True)
     assert hub.describe() == {
         "address": "localhost:0",

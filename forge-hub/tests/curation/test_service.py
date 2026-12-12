@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from tests.admission_specs import admitted, curation_admission
+from tests.samples import module_manifest
 
 from forge_core.models.contextual_record import (
     ContextualRecord,
@@ -16,6 +18,7 @@ from forge_core.models.contextual_record import (
     RecordTimestamp,
     RecordValue,
 )
+from forge_hub.admission import SpecSource
 from forge_hub.curation.quality import QualityMonitor
 from forge_hub.curation.registry import DataProductRegistry
 from forge_hub.curation.service import create_curation_app
@@ -26,7 +29,11 @@ def app() -> object:
     """Create a test FastAPI app."""
     registry = DataProductRegistry()
     monitor = QualityMonitor()
-    test_app = create_curation_app(registry=registry, quality_monitor=monitor)
+    # the hub's admission: forge-wms, whose records these tests curate, is admitted (FB-256)
+    wms = admitted(module_manifest("forge-wms"), SpecSource())
+    test_app = create_curation_app(
+        registry=registry, quality_monitor=monitor, admitted=curation_admission(wms)
+    )
     test_app.state.registry = registry
     test_app.state.monitor = monitor
     return test_app
@@ -199,6 +206,31 @@ class TestCurateEndpoint:
         assert data["input_count"] == 5
         assert data["output_count"] >= 1
         assert "normalize" in data["steps_applied"]
+
+    @pytest.mark.parametrize("named", ["source", "lineage"])
+    async def test_records_of_a_module_not_admitted_are_refused_before_anything_is_curated(
+        self, client: AsyncClient, app: object, named: str
+    ) -> None:
+        """FB-256: a record whose source or lineage names a module the hub has not admitted in
+        this process is refused, with its cause, before the product's pipeline runs."""
+        create = await client.post(
+            "/products",
+            json={
+                "name": "T",
+                "description": "...",
+                "owner": "o",
+                "schema_ref": "forge://schemas/test/v1",
+            },
+        )
+        pid = create.json()["product_id"]
+        record = _make_record_dict()
+        record[named]["adapter_id"] = "ghost-module"
+        response = await client.post("/curate", json={"product_id": pid, "records": [record]})
+        assert response.status_code == 409
+        assert response.json()["detail"]["cause"] == "not-admitted"
+        assert "ghost-module" in response.json()["detail"]["message"]
+        assert app.state.curation_engine.runs == 0
+        assert app.state.curation_engine.curated(pid) == []
 
     async def test_curate_unknown_product(self, client: AsyncClient) -> None:
         response = await client.post(

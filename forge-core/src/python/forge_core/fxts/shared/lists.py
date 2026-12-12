@@ -47,6 +47,9 @@ C14N_REFUSALS = "c14n-refusals"
 #: the causes and meanings of ``forge-approval/1``, the same in every language.
 APPROVAL_REFUSALS = "approval-refusals"
 APPROVAL_MEANINGS = "approval-meanings"
+#: Why a hub refuses to admit a module, and what the module does on each (D-18, FB-256):
+#: ``forge_core.admission`` is this list in code.
+ADMISSION_REFUSALS = "admission-refusals"
 #: Lists whose entries are held to a shape in the list schema's ``$defs``, bound here by
 #: name: a new branch of the schema's top-level ``allOf`` is a major step that would send
 #: every list back for review (FB-301).
@@ -67,6 +70,7 @@ ALL_NAMES = (
     C14N_REFUSALS,
     APPROVAL_REFUSALS,
     APPROVAL_MEANINGS,
+    ADMISSION_REFUSALS,
 )
 
 

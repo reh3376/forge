@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from forge_core import admission
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError
 from forge_core.link.module_link import LinkState, LinkTimeoutError, ModuleLink, refusal_cause
+from forge_core.link.spoke_client import RegistrationRefusedError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -167,6 +169,48 @@ async def test_a_registration_the_hub_rejects_is_shown_and_tried_again(running) 
     assert seen[0]["waiting"] == 1 and seen[0]["session_id"] is None
     assert hub.calls.count("register") == 3 and hub.delivered == [1]
     assert link.status()["state"] == "linked" and link.status()["failures"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", [c for c in admission.CAUSES if admission.stops(c)])
+async def test_a_refusal_of_its_admission_stops_the_link_until_an_operator_restarts_it(
+    cause: str,
+) -> None:
+    """D-15 Q-13, D-18 AD-8: asking again cannot make a refused spec good, so the link stops,
+    with the cause on its status, and what the module builds waits and is shown."""
+    hub = Hub()
+    refused = RegistrationRefusedError(f"Registration rejected: {cause}: why", cause=cause)
+    hub.answers["register"] = [refused] * 3
+    link = _link(hub)
+    link.offer(1)
+    await asyncio.wait_for(link.run(), 2)  # it ends by itself
+    link.offer(2)
+    status = link.status()
+    assert hub.calls == ["register"]  # once, and never again
+    assert (status["state"], status["refusal_cause"], status["waits_for_operator"]) == (
+        "refused",
+        cause,
+        True,
+    )
+    assert status["last_failure"] == f"{cause}: Registration rejected: {cause}: why"
+    assert (status["waiting"], status["failures"], status["registrations"]) == (2, 1, 0)
+    await link.close(drain_seconds=0)
+    assert link.status()["state"] == "closed" and link.status()["waiting"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["not-admitted", "clock_out_of_tolerance", None])
+async def test_any_other_refusal_of_a_registration_is_tried_again(cause, running) -> None:
+    """The one cause of the list that asks the module to register, a clock refusal (a refused
+    spoke proves its clock and is readmitted, FB-093), and a refusal that names no cause: tried
+    again."""
+    hub = Hub()
+    hub.answers["register"] = [RegistrationRefusedError("Registration rejected", cause=cause)]
+    link = _link(hub)
+    link.offer(1)
+    running(link)
+    await _until(lambda: link.status()["sent"] == 1)
+    assert hub.calls.count("register") == 2 and not link.status()["waits_for_operator"]
 
 
 @pytest.mark.asyncio

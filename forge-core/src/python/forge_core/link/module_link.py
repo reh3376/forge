@@ -15,6 +15,12 @@ is seen (D-15 T-8). The link has one client for its life: a refusal keeps the cl
 measurement the refused answer carried, so the next attempt proves the clock again, and a
 session is given up only when the hub says it no longer knows it.
 
+**A refusal of the module's admission ends the attempts.** When the hub refuses the module
+under a cause of the governed list ``admission-refusals`` whose reaction is ``stop`` (its specs
+are missing, unreadable, changed or not approved, or its manifest is not held to them), asking
+again cannot make it good: the link stops, says so with the cause on its status, and waits for
+an operator to restart the module (D-15 Q-13, D-18 AD-8). What waits stays waiting and is shown.
+
 What this is not yet: the transport contract's own build (D-15, FB-164, FB-386). The outbox
 is in memory, so what waits is lost with the process. A batch that failed is sent again, so
 a record can arrive twice; the hub's store keeps it once, by its id and its time (FB-374), and
@@ -33,8 +39,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 
+from forge_core import admission
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError, utc_now
-from forge_core.link.spoke_client import SpokeClient
+from forge_core.link.spoke_client import RegistrationRefusedError, SpokeClient
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -80,7 +87,9 @@ class LinkState(StrEnum):
     CONNECTING = "connecting"  # no session yet
     LINKED = "linked"  # a session, and the last call was answered
     UNREACHABLE = "unreachable"  # the last call got no answer; it is tried again
-    REFUSED = "refused"  # the hub answered no; the cause is kept, and it is tried again
+    # the hub answered no; the cause is kept, and it is tried again, unless the cause is one a
+    # module stops for (a refusal of its admission, D-18 AD-8): then it waits for an operator
+    REFUSED = "refused"
     CLOSED = "closed"
 
 
@@ -124,7 +133,7 @@ async def _each(records: list[ContextualRecord]) -> AsyncIterator[ContextualReco
 
 def refusal_cause(error: BaseException) -> str | None:
     """The cause the hub named when it refused a call, whatever transport carried it."""
-    if isinstance(error, ClockRefusedError):
+    if isinstance(error, ClockRefusedError | RegistrationRefusedError):
         return error.cause
     trailing = getattr(error, "trailing_metadata", None)
     if callable(trailing):
@@ -186,6 +195,11 @@ class ModuleLink:
         self._last_failure: str | None = None
         self._last_failure_at: datetime | None = None
         self._last_sent_at: datetime | None = None
+        #: The cause the hub named on the last refusal, kept for the status.
+        self._refusal_cause: str | None = None
+        #: Set when the hub refused the module for a cause it stops for (D-15 Q-13, D-18
+        #: AD-8): the link tries no more, and waits for an operator to restart the module.
+        self._waits_for_operator = False
 
     # -- the module's side ---------------------------------------------------------------
 
@@ -212,6 +226,8 @@ class ModuleLink:
             "registrations": self.counts.registrations,
             "last_failure": self._last_failure,
             "last_failure_at": self._last_failure_at.isoformat() if self._last_failure_at else None,
+            "refusal_cause": self._refusal_cause,
+            "waits_for_operator": self._waits_for_operator,
             "last_sent_at": self._last_sent_at.isoformat() if self._last_sent_at else None,
             "outbox_limit": self._limit,
             "call_seconds": self._call_seconds,
@@ -242,6 +258,8 @@ class ModuleLink:
             except Exception as error:
                 self._put_back()
                 self._failed(error)
+                if self._waits_for_operator:
+                    return  # refused for its admission: no retry until the module restarts
                 await self._pause(delay)
                 delay = min(delay * 2, self._retry_max)
 
@@ -334,7 +352,17 @@ class ModuleLink:
         self.counts.failures += 1
         self._last_failure = f"{cause}: {error}" if cause else f"{type(error).__name__}: {error}"
         self._last_failure_at = self._clock()
+        self._refusal_cause = cause if refused else None
         self._state = LinkState.REFUSED if refused else LinkState.UNREACHABLE
+        if admission.stops(cause):
+            self._waits_for_operator = True
+            logger.error(
+                "%s: the hub refused the module (%s); it tries no more and waits for an "
+                "operator (D-18 AD-8)",
+                self.manifest.adapter_id,
+                self._last_failure,
+            )
+            return
         named = (cause or "").upper()
         if named.startswith("SESSION_") and named != "SESSION_ACTIVE":
             # the hub no longer knows this session: begin again, with the same client

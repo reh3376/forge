@@ -27,7 +27,7 @@ READERS = (
     "forge-core/src/python/forge_core/fxts/",
     "forge-core/src/python/forge_core/trust/",
     "forge-hub/src/python/forge_hub/cli/governance.py",
-    "forge-hub/src/python/forge_hub/ingest/facts_check.py",
+    "forge-hub/src/python/forge_hub/admission.py",
     "forge-hub/src/python/forge_hub/context/calendar.py",
     "forge-hub/src/python/forge_hub/registry/",
     "forge-hub/src/python/forge_hub/conformance.py",

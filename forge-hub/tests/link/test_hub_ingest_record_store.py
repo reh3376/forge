@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from tests.admission_specs import hub_admissions
 from tests.samples import module_manifest_path
 
 from forge_core.link.serialization import pydantic_to_proto
@@ -27,6 +28,12 @@ from forge_core.models.contextual_record import (
 from forge_hub.ingest.pipeline import IngestPipeline
 from forge_hub.link.hub_ingest import HubIngestServicer
 from forge_hub.storage.record_store import MemoryRecordStore, Stored, StoreUnavailableError
+
+
+def servicer_on_approved_specs(*args: Any, **kwargs: Any) -> HubIngestServicer:
+    """The hub's servicer, deciding on approved copies of forge-mes's specs (D-18,
+    FB-256): forge-mes's module spec awaits the owner's approval."""
+    return HubIngestServicer(*args, admissions=hub_admissions("forge-mes"), **kwargs)
 
 
 def record(i: int) -> dict[str, Any]:
@@ -99,7 +106,7 @@ async def test_a_stream_stored_in_part_and_then_refused_does_not_count_as_receiv
     fails: the hub refuses the stream, the module sends all of it again, and the count is
     what the module sent, once."""
     store = FailsOnce(on=2)
-    servicer = HubIngestServicer(IngestPipeline(fallback_sink=store), batch_size=2)
+    servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=store), batch_size=2)
     sid = await session(servicer)
     with pytest.raises(StoreUnavailableError):
         await stream(servicer, sid, 3)
@@ -119,7 +126,7 @@ async def test_a_stream_whose_module_stopped_waiting_is_not_counted_and_leaves_n
     nothing of it counts, and what it left in the hub's buffer is not carried into the
     stream that comes again."""
     store = MemoryRecordStore()
-    servicer = HubIngestServicer(IngestPipeline(fallback_sink=store), batch_size=100)
+    servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=store), batch_size=100)
     sid = await session(servicer)
     await servicer.begin_ingest(sid)
     await servicer.receive_record(sid, RECORDS[0])
@@ -133,7 +140,7 @@ async def test_a_stream_whose_module_stopped_waiting_is_not_counted_and_leaves_n
 
 async def test_an_answer_names_what_came_again_only_when_something_did() -> None:
     store = MemoryRecordStore()
-    servicer = HubIngestServicer(IngestPipeline(fallback_sink=store), batch_size=100)
+    servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=store), batch_size=100)
     sid = await session(servicer)
     assert await stream(servicer, sid, 2) == "accepted=2 rejected=0 persisted=2 failed=0"
     assert await stream(servicer, sid, 2) == (
@@ -147,7 +154,7 @@ async def test_a_session_stops_though_the_store_is_down() -> None:
     """Found by review: with records left in the hub's buffer by a stream that was never
     answered, and the store down, Stop failed and the session went on."""
     store = MemoryRecordStore()
-    servicer = HubIngestServicer(IngestPipeline(fallback_sink=store), batch_size=100)
+    servicer = servicer_on_approved_specs(IngestPipeline(fallback_sink=store), batch_size=100)
     sid = await session(servicer)
     await servicer.begin_ingest(sid)
     await servicer.receive_record(sid, RECORDS[0])  # ... and the module stopped waiting

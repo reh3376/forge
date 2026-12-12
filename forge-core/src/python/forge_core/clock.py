@@ -756,9 +756,6 @@ REFUSAL_CAUSE_HEADER = "x-forge-refusal-cause"
 #: the hub counts at most one probe a second for a spoke: a burst of requests is one
 #: probe, and a sub-second network transient cannot refuse a spoke or readmit one.
 SPOKE_PROBE_MIN_INTERVAL_SECONDS = 1.0
-#: The cause a registration is refused under when its manifest declares no
-#: ``time_governance``: there is no class to hold the spoke's clock to.
-TIME_GOVERNANCE_MISSING = "time_governance_missing"
 
 
 def spoke_clock_id(adapter_id: str) -> str:

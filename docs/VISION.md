@@ -94,7 +94,7 @@ Specifications are documents; anyone, or any coding agent, can relax a timeout, 
 
 **Forge:** hash governance (FHTS). Every governed specification carries a hash of its content, a state (`approved`, `modified`, `pending_review`, `reverted`, `unknown`), a change history naming who or what changed it, and an approver. Agents re-stamp as `pending_review`; only the owner approves. Runners verify the hash before trusting the spec; the hub's Register check verifies a spoke's FACTS hash before accepting the spoke. The engineering workflow itself is governed: one backlog item per PR, every finding fixed or recorded, documentation current before every push, and a local, graph-backed project memory (MDEMG/Jiminy) that records constraints and outcomes for the agents that work on the codebase.
 
-**Component:** `forge_core.fxts.shared.runner` (hashing, verification, approval), `forge_core.fxts.fhts`, `forge_hub.ingest.facts_check`, the backlog/roadmap workflow, MDEMG.
+**Component:** `forge_core.fxts.shared.runner` (hashing, verification, approval), `forge_core.fxts.fhts`, `forge_hub.admission`, the backlog/roadmap workflow, MDEMG.
 
 **Solved when:** an unapproved change to any governed spec fails CI and is visible in the spec's own history.
 

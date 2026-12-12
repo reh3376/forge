@@ -86,7 +86,9 @@ class TestAModuleThatConforms:
         assert set(results["M-4"].evidence["requests"]) == {"Register", "Health", "Ingest"}
         assert results["M-5"].evidence["refused_cause"] == "clock_out_of_tolerance"
         assert results["M-5"].evidence["own_health"]["refusals"] == {"clock_out_of_tolerance": 1}
-        assert results["M-6"].evidence == {"records": 2}
+        assert results["M-6"].evidence == {"records": 2, "admission": "under-conformance-test"}
+        # the kit admits a module by the hub's one decision, judging its specs under test
+        assert {v.evidence["admission"] for v in results.values()} == {"under-conformance-test"}
 
     async def test_without_sample_events_m6_is_not_checked(self) -> None:
         results = await run_conformance(_driver(events=[]))
@@ -205,7 +207,7 @@ class TestAModuleOffTheTemplate:
             "M-6": PASS,
             "M-7": PASS,
         }
-        assert results["M-6"].evidence == {"records": 2}
+        assert results["M-6"].evidence == {"records": 2, "admission": "under-conformance-test"}
 
     async def test_the_ot_adapter_collects_from_the_real_registry(self) -> None:
         """What the kit found: collect awaited a method only the test doubles had, the

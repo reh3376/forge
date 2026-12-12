@@ -135,9 +135,12 @@ async def test_rejects_schema_ref_and_adapter_mismatch() -> None:
         manifest=make_manifest(),
     )
     assert outcome.accepted == 1 and outcome.rejected == 2
-    assert len(outcome.errors) == 2
+    # one problem each for the schema; and for the other module's record, its source and its
+    # lineage both name another module than the session's (FB-256)
+    assert len(outcome.errors) == 3
     assert any("schema_ref" in e for e in outcome.errors)
-    assert any("adapter_id" in e for e in outcome.errors)
+    assert any("source.adapter_id" in e for e in outcome.errors)
+    assert any("lineage.adapter_id" in e for e in outcome.errors)
     assert len(sink) == 1
     assert pipeline.stats.last_error is not None
 

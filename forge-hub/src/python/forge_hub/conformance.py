@@ -10,7 +10,12 @@ Four of the eleven module requirements can only be checked on a running module
 
 The kit runs the real hub servicer (:class:`~forge_hub.link.hub_ingest.HubIngestServicer`)
 on clocks it controls, so a refusal that takes three probes a second apart on a plant
-network takes no time here. The module is reached through a :class:`ModuleDriver`,
+network takes no time here. It admits the module by the hub's one decision (D-18, FB-256),
+with one difference, the admission record's case 10: a module under test is a draft, so the
+kit judges its specs' approval ``under-conformance-test`` (:class:`SpecsUnderTest`). Every
+other step of the decision holds as on a hub, and each verdict says how the module was
+admitted. Only the kit makes that source; a hub app refuses to be built with it. The module is
+reached through a :class:`ModuleDriver`,
 which is the only part written per kind of module. :class:`PythonAdapterDriver` drives
 any ``AdapterBase`` through the transport it ships with (``GrpcTransportAdapter`` over a
 ``SpokeClient``). A driver for a module in another process or language needs the
@@ -34,6 +39,7 @@ from forge_core.clock import ClockRefusedError
 from forge_core.fxts.shared.runner import FxTSVerdict, SpecViolation, VerdictStatus
 from forge_core.link.spoke_client import InMemoryChannel
 from forge_core.link.transport_adapter import GrpcTransportAdapter
+from forge_hub.admission import UNDER_CONFORMANCE_TEST, Admission, Admissions, SpecSource
 from forge_hub.ingest.pipeline import IngestPipeline, InMemoryRecordSink
 from forge_hub.link.hub_ingest import HubIngestServicer
 
@@ -102,6 +108,17 @@ class WireRequest:
         )
 
 
+class SpecsUnderTest(SpecSource):
+    """The kit's specs: the module's own, found as a hub finds them, with their approval judged
+    ``under-conformance-test`` (the admission record's case 10). A hub app is never built with
+    this source (AD-10): ``create_app`` refuses one that does not judge ``approved``."""
+
+    approval = UNDER_CONFORMANCE_TEST
+
+    def judge(self, integrity: dict[str, Any]) -> str | None:
+        return UNDER_CONFORMANCE_TEST
+
+
 class ReferenceHub:
     """The real hub servicer on the kit's clocks, with a record of what reached it."""
 
@@ -111,7 +128,11 @@ class ReferenceHub:
         self.servicer = HubIngestServicer(
             IngestPipeline(fallback_sink=self.sink, clock=self.clocks.hub),
             batch_size=1,  # the in-memory channel has no end-of-stream flush
+            admissions=Admissions(SpecsUnderTest(), clock=self.clocks.hub),
+            on_registered=self._admitted,
         )
+        #: How each module was admitted, by its id: what each verdict reports.
+        self.admitted: dict[str, Admission] = {}
         self.wire: list[WireRequest] = []
         self._record("Register", self.servicer.register)
         self._record("Health", self.servicer.health)
@@ -142,6 +163,17 @@ class ReferenceHub:
 
     def two_way(self, adapter_id: str) -> bool:
         return self.servicer.pipeline.offsets.measured_two_way(adapter_id)
+
+    def _admitted(self, admission: Admission) -> None:
+        self.admitted[admission.adapter_id] = admission
+
+    def admission(self, adapter_id: str) -> str | None:
+        """How the module was admitted (``under-conformance-test``), or its refusal's cause."""
+        admission = self.admitted.get(adapter_id)
+        if admission is not None:
+            return admission.approval
+        last = self.servicer.admissions.last_refusal(adapter_id)
+        return f"refused: {last.cause}" if last is not None else None
 
 
 class ModuleDriver(Protocol):
@@ -402,7 +434,10 @@ async def check_m4(make: Callable[[ReferenceHub], ModuleDriver]) -> FxTSVerdict:
         violations,
         f"{len(hub.wire)} request(s) carried the exchange; the hub measures the module's "
         "clock two-way.",
-        evidence={"requests": [request.rpc for request in hub.wire]},
+        evidence={
+            "requests": [request.rpc for request in hub.wire],
+            "admission": hub.admission(driver.adapter_id),
+        },
     )
 
 
@@ -417,6 +452,7 @@ async def check_m5_and_m7(
     evidence: dict[str, Any] = {}
     try:
         await driver.connect()
+        evidence["admission"] = hub.admission(driver.adapter_id)
         before = await driver.own_health()
         for key in ("state", "refusals", "last_refusal"):
             if key not in before:
@@ -520,7 +556,12 @@ async def check_m6(make: Callable[[ReferenceHub], ModuleDriver]) -> FxTSVerdict:
                 "NOT RUN: M-6 (stamps UTC and never invents a source time): the module "
                 "sent no record. Its spec names no sample events for the conformance kit (FB-272)."
             ),
-            evidence={"waived": False, "unverified": True, "blocked_on": "FB-272"},
+            evidence={
+                "waived": False,
+                "unverified": True,
+                "blocked_on": "FB-272",
+                "admission": hub.admission(driver.adapter_id),
+            },
         )
     violations: list[SpecViolation] = []
     for index, record in enumerate(hub.sink.records):
@@ -548,7 +589,7 @@ async def check_m6(make: Callable[[ReferenceHub], ModuleDriver]) -> FxTSVerdict:
         violations,
         f"{len(hub.sink)} record(s): every stamp is UTC and each carries the module's send "
         "time. Not covered: a source event without a stamp.",
-        evidence={"records": len(hub.sink)},
+        evidence={"records": len(hub.sink), "admission": hub.admission(driver.adapter_id)},
     )
 
 

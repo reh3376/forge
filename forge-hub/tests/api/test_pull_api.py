@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from tests.admission_specs import specs_of
 from tests.samples import module_manifest_path
 
 from forge_core.link.serialization import pydantic_to_proto
@@ -97,7 +98,8 @@ def app(spoke: FakeSpoke):
         return InMemoryChannel(spoke)
 
     with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
-        application = create_app(storage_config=StorageConfig())
+        # forge-mes's module spec awaits the owner's approval: the hub is given approved copies
+        application = create_app(storage_config=StorageConfig(), spec_source=specs_of("forge-mes"))
         dispatcher: WriteDispatcher = application.state.write_dispatcher
         dispatcher._channel_factory = factory
         return application
@@ -133,7 +135,8 @@ async def test_backfill_endpoint_replays_and_logs(client, app, spoke) -> None:
         "batch_size": 3,
     }
     resp = await client.post("/v1/adapters/forge-mes/backfill", json=body)
-    assert resp.status_code == 404  # not registered yet
+    assert resp.status_code == 409  # not admitted yet (D-18)
+    assert resp.json()["detail"]["cause"] == "not-admitted"
 
     await _register(client, app)
     resp = await client.post("/v1/adapters/forge-mes/backfill", json=body)
@@ -160,7 +163,8 @@ async def test_backfill_endpoint_replays_and_logs(client, app, spoke) -> None:
 
 
 async def test_collect_endpoint_pulls_the_spoke_queue(client, app, spoke) -> None:
-    assert (await client.post("/v1/adapters/forge-mes/collect", json={})).status_code == 404
+    early = await client.post("/v1/adapters/forge-mes/collect", json={})
+    assert early.status_code == 409 and early.json()["detail"]["cause"] == "not-admitted"
     await _register(client, app)
 
     resp = await client.post(
@@ -183,7 +187,8 @@ async def test_collect_endpoint_pulls_the_spoke_queue(client, app, spoke) -> Non
 
 
 async def test_subscription_endpoints_stream_into_the_pipeline(client, app, spoke) -> None:
-    assert (await client.post("/v1/adapters/forge-mes/subscriptions", json={})).status_code == 404
+    early = await client.post("/v1/adapters/forge-mes/subscriptions", json={})
+    assert early.status_code == 409 and early.json()["detail"]["cause"] == "not-admitted"
     await _register(client, app)
 
     opened = await client.post(
@@ -227,7 +232,9 @@ def stored_app(spoke: FakeSpoke, store: MemoryRecordStore):
         return InMemoryChannel(spoke)
 
     with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
-        application = create_app(storage_config=StorageConfig(), record_store=store)
+        application = create_app(
+            storage_config=StorageConfig(), record_store=store, spec_source=specs_of("forge-mes")
+        )
         application.state.write_dispatcher._channel_factory = factory
         return application
 
