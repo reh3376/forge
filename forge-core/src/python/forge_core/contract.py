@@ -1,4 +1,5 @@
-"""Where the contract lives: the proto files, the framework schemas, the governed lists.
+"""Where the contract lives: the proto files, the framework schemas, the governed lists and
+the contract releases (D-17 §12).
 
 The contract is forge-core's language-neutral part (D-17 §5): Python and Go read the same
 files. In a checkout it is the folder ``forge-core/contract``. In a built package it is
@@ -16,8 +17,13 @@ _PACKAGED = _PACKAGE / "_contract"
 _CHECKOUT = _PACKAGE.parents[2] / "contract"
 
 CONTRACT_ROOT: Path = _PACKAGED if _PACKAGED.is_dir() else _CHECKOUT
-PROTO_DIR: Path = CONTRACT_ROOT / "proto"
+#: The include root of the proto files: each lies at the path its imports name.
+PROTO_ROOT: Path = CONTRACT_ROOT / "proto"
+#: The files of the package ``forge.v1``.
+PROTO_DIR: Path = PROTO_ROOT / "forge" / "v1"
 LISTS_DIR: Path = CONTRACT_ROOT / "lists"
+#: The contract releases: one folder per release, its document and frozen copies (D-17 §12).
+RELEASES_DIR: Path = CONTRACT_ROOT / "releases"
 FXTS_SCHEMAS: Path = CONTRACT_ROOT / "fxts"
 
 
@@ -36,6 +42,8 @@ __all__ = [
     "FXTS_SCHEMAS",
     "LISTS_DIR",
     "PROTO_DIR",
+    "PROTO_ROOT",
+    "RELEASES_DIR",
     "schema_dir",
     "schema_path",
 ]

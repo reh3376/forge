@@ -68,11 +68,54 @@ INFO = {
                 "cause": "module-spec-not-approved",
                 "detail": "the module spec (FMTS) forge-mes.fmts.json is 'pending_review'",
                 "door": "grpc-register",
+                "instance_id": "forge-mes-1",
                 "at": "2026-12-10T12:00:00+00:00",
             }
         },
+        # every refusal kept, by module and instance (FB-164, finding 13 of the review)
+        "by_instance": {
+            "forge-mes": {
+                "forge-mes-1": {
+                    "refusals": {"module-spec-not-approved": 2},
+                    "last": {
+                        "cause": "module-spec-not-approved",
+                        "detail": "the module spec (FMTS) forge-mes.fmts.json is 'pending_review'",
+                        "door": "grpc-register",
+                        "instance_id": "forge-mes-1",
+                        "at": "2026-12-10T12:00:00+00:00",
+                    },
+                },
+                "": {
+                    "refusals": {"module-spec-not-approved": 1},
+                    "last": {
+                        "cause": "module-spec-not-approved",
+                        "detail": "the module spec (FMTS) forge-mes.fmts.json is 'pending_review'",
+                        "door": "grpc-register",
+                        "instance_id": None,
+                        "at": "2026-12-10T11:00:00+00:00",
+                    },
+                },
+            }
+        },
+        "modules_not_kept": 7,
+        "modules_kept_at_most": 1000,
         "kept": "in this hub's memory: it starts again with the hub",
         "admitted": ["forge-ot"],
+        # the contract releases the hub holds and each it does not, and each agreement (FB-164)
+        "releases": {
+            "held": [{"name": "1.0.0", "hash": "a" * 64}],
+            "not_held": [
+                {"folder": "1.1.0", "fault": "not-approved", "message": "awaits the owner"}
+            ],
+        },
+        "agreements": {
+            "forge-ot": {
+                "release": "1.0.0",
+                "release_hash": "a" * 64,
+                "kind": "ot",
+                "instance_id": "forge-ot-1",
+            }
+        },
     }
 }
 
@@ -88,8 +131,16 @@ def test_admission_prints_the_refusals_by_cause_and_each_modules_last(monkeypatc
     result = CliRunner().invoke(app, ["adapter", "admission"])
     assert result.exit_code == 0, result.output
     assert "Refused:    module-spec-not-approved=3, not-admitted=1" in result.output
-    assert "forge-mes: module-spec-not-approved at grpc-register" in result.output
+    assert (
+        "forge-mes (instance forge-mes-1): module-spec-not-approved=2; last "
+        "module-spec-not-approved at grpc-register" in result.output
+    )
+    assert "forge-mes (instance not presented): module-spec-not-approved=1" in result.output
+    assert "and 7 module instances refused longest ago, no longer kept" in result.output
     assert "Admitted:   forge-ot" in result.output and "not signed yet" in result.output
+    assert f"Releases:   1.0.0 ({'a' * 12})" in result.output
+    assert "not held: 1.1.0: not-approved: awaits the owner" in result.output
+    assert "forge-ot: instance forge-ot-1, kind ot, release 1.0.0" in result.output
 
 
 def test_list_marks_a_module_not_admitted_since_the_hub_started(monkeypatch) -> None:

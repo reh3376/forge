@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 from tests.admission_specs import LINK_SERVER, register_over_grpc, running, specs_of
+from tests.contract_releases import releases_for_tests
 from tests.samples import module_manifest_path
 
 from forge_core.link.serialization import pydantic_to_proto
@@ -101,7 +102,11 @@ def app(spoke: FakeSpoke):
 
     with patch.dict(os.environ, LINK_SERVER):
         # forge-mes's module spec awaits the owner's approval: the hub is given approved copies
-        application = create_app(storage_config=StorageConfig(), spec_source=specs_of("forge-mes"))
+        application = create_app(
+            storage_config=StorageConfig(),
+            spec_source=specs_of("forge-mes"),
+            release_source=releases_for_tests(),
+        )
         dispatcher: WriteDispatcher = application.state.write_dispatcher
         dispatcher._channel_factory = factory
         return application
@@ -237,7 +242,10 @@ def stored_app(spoke: FakeSpoke, store: MemoryRecordStore):
 
     with patch.dict(os.environ, LINK_SERVER):
         application = create_app(
-            storage_config=StorageConfig(), record_store=store, spec_source=specs_of("forge-mes")
+            storage_config=StorageConfig(),
+            record_store=store,
+            spec_source=specs_of("forge-mes"),
+            release_source=releases_for_tests(),
         )
         application.state.write_dispatcher._channel_factory = factory
         return application

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,7 +41,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 import typer
 
 import forge_core.fxts as _fxts
-from forge_core import c14n, contract
+from forge_core import c14n, contract, releases
 from forge_core.fxts import locations
 from forge_core.fxts.shared import gaps as accepted_gaps
 from forge_core.fxts.shared import schemas
@@ -66,6 +67,11 @@ SPEC_ROOT = Path(_fxts.__file__).resolve().parent
 HUB_FXTS = hub_fxts.FXTS_DIR
 #: The governed lists have a schema of their own, released like a framework's (FB-234).
 LISTS = "lists"
+#: The contract releases have a schema of their own too (D-17 §12, FB-164): one document per
+#: release, ``forge-core/contract/releases/<release>/release.json``.
+RELEASES = "releases"
+#: The kinds with a schema of their own that are not frameworks of specs.
+OWN_SCHEMAS = (LISTS, RELEASES)
 #: The checkout; the FTTS spec lives in its top-level ``specs/``.
 REPO_ROOT = Path(__file__).resolve().parents[5]
 
@@ -122,17 +128,31 @@ def spec_dirs(framework: str) -> tuple[Path, ...]:
 
 
 def spec_files(root: Path) -> list[Path]:
-    """Every governed file: each framework's specs, and the governed lists (FB-153)."""
+    """Every governed file: each framework's specs, the governed lists (FB-153) and the contract
+    releases (FB-164). A release's frozen copies are not listed: the release names their hashes."""
     in_frameworks = sorted(root.glob("*/specs/*.json"))
     if root != SPEC_ROOT:  # any other root is self-contained
-        return in_frameworks + sorted((root / "lists").glob("*.list.json"))
-    # The real tree: a spec lies in the fxts folder of what it describes, the lists in the
-    # contract.
+        return (
+            in_frameworks
+            + sorted((root / "lists").glob("*.list.json"))
+            + sorted((root / RELEASES).glob(f"*/{releases.DOCUMENT}"))
+        )
+    # The real tree: a spec lies in the fxts folder of what it describes, the lists and the
+    # releases in the contract.
     specs = sorted(
         [file for folder in locations.fxts_folders() for file in folder.glob("*/*.json")],
         key=lambda path: (framework_dir_of(path).name, path.name),
     )
-    return specs + sorted(contract.LISTS_DIR.glob("*.list.json"))
+    return (
+        specs
+        + sorted(contract.LISTS_DIR.glob("*.list.json"))
+        + sorted(contract.RELEASES_DIR.glob(f"*/{releases.DOCUMENT}"))
+    )
+
+
+def is_release_document(path: Path) -> bool:
+    """A contract release's document: ``<releases>/<release>/release.json``."""
+    return path.name == releases.DOCUMENT and path.resolve().parent.parent.name == RELEASES
 
 
 def framework_dir_of(spec_file: Path) -> Path:
@@ -146,7 +166,10 @@ def schema_dir_of(spec_file: Path) -> Path | None:
     """The schema directory of the framework a spec file belongs to, when it has a registry."""
     framework = framework_dir_of(spec_file)
     own = spec_file.resolve().parent / "schema"  # a governed list: the schema is beside it
-    for candidate in (own, framework / "schema", contract.schema_dir(framework.name)):
+    candidates = [own, framework / "schema", contract.schema_dir(framework.name)]
+    if is_release_document(spec_file):  # a release: the schema is beside the release folders
+        candidates.insert(0, spec_file.resolve().parent.parent / releases.SCHEMA_FOLDER)
+    for candidate in candidates:
         if (candidate / schemas.REGISTRY_NAME).is_file():
             return candidate
     return None
@@ -177,7 +200,13 @@ def describe(path: Path) -> dict[str, Any] | None:
     """One row for ``specs``; ``None`` for a file without an integrity block. A file that
     cannot be read, or that the hash form refuses, is a row that says so with the cause: it
     is never left out of the listing in silence."""
-    framework = "lists" if path.parent.name == "lists" else framework_dir_of(path).name
+    framework = (
+        LISTS
+        if path.parent.name == "lists"
+        else RELEASES
+        if is_release_document(path)
+        else framework_dir_of(path).name
+    )
     try:
         _, spec = load_spec(path)
     except (OSError, ValueError) as exc:
@@ -307,6 +336,11 @@ def stamp(
     )
 
 
+def visible_approver(by: str) -> bool:
+    """A name the readers count as an approver: at least one letter or digit."""
+    return any(character.isalnum() for character in by)
+
+
 def approve(
     spec_file: Annotated[Path, typer.Argument(help="Spec file to approve")],
     by: Annotated[str, typer.Option("--by", help="The approving owner (recorded as approved_by)")],
@@ -315,8 +349,13 @@ def approve(
     if not spec_file.exists():
         typer.echo(f"Spec file not found: {spec_file}")
         raise typer.Exit(code=1)
-    if not by.strip():
-        raise typer.BadParameter("--by must name the approver")
+    if not visible_approver(by):
+        # the readers count an approval only by a name with a letter or a digit: an approval
+        # they would not count is never written (FB-164)
+        raise typer.BadParameter(
+            "--by must name the approver with at least one letter or digit; the readers do not "
+            "count a name of spaces or of invisible characters as an approver"
+        )
     text, spec = load_spec(spec_file)
     integrity = spec.get("integrity") or {}
     if not integrity.get("spec_hash"):
@@ -334,6 +373,27 @@ def approve(
         problem = schemas.spec_schema_problem(schema_dir, spec)
         if problem:
             typer.echo(f"{spec_file.name}: refused. {problem}")
+            raise typer.Exit(code=1)
+    if is_release_document(spec_file):
+        # A release is approved only as it would be held: every copy it names in form, with its
+        # hash, and every list it names approved; and only after the checks of making a release
+        # pass: it is an addition to the one before it, of its package, and carries string
+        # fields of its proto (FB-164). Without the compiler they cannot run, and it is refused.
+        unheld = releases.files_problem(spec_file.resolve().parent)
+        if unheld is not None:
+            typer.echo(f"{spec_file}: refused. {unheld.fault.value}: {unheld.message}")
+            raise typer.Exit(code=1)
+        from forge_core import release_authoring
+
+        try:
+            found = release_authoring.problems_of(spec_file.resolve().parent)
+        except release_authoring.CompilerMissingError as missing:
+            typer.echo(
+                f"{spec_file}: refused. The checks of making a release cannot run: {missing}"
+            )
+            raise typer.Exit(code=1) from missing
+        if found:
+            typer.echo(f"{spec_file}: refused. " + "; ".join(found[:5]))
             raise typer.Exit(code=1)
     if integrity.get("hash_state") == "approved" and integrity.get("approved_by") == by:
         typer.echo(
@@ -618,8 +678,10 @@ def _framework_schema_dir(name: str) -> Path:
     key = name.lower()
     if key == LISTS:
         return contract.LISTS_DIR / "schema"
+    if key == RELEASES:
+        return releases.SCHEMA_DIR
     if key not in FRAMEWORKS:
-        known = ", ".join([*FRAMEWORKS, LISTS])
+        known = ", ".join([*FRAMEWORKS, *OWN_SCHEMAS])
         raise typer.BadParameter(f"unknown framework '{name}' (known: {known})")
     return FRAMEWORKS[key].schema.parent
 
@@ -627,12 +689,14 @@ def _framework_schema_dir(name: str) -> Path:
 def schema_rows(names: list[str] | None = None) -> list[dict[str, Any]]:
     """One row per registered schema version, with how many specs are written against it."""
     rows: list[dict[str, Any]] = []
-    for name in names or [*sorted(FRAMEWORKS), LISTS]:
+    for name in names or [*sorted(FRAMEWORKS), *OWN_SCHEMAS]:
         schema_dir = _framework_schema_dir(name)
         head = schemas.latest(schema_dir)
         counts: dict[str, int] = {}
         if name == LISTS:
             written = sorted(contract.LISTS_DIR.glob("*.list.json"))
+        elif name == RELEASES:
+            written = sorted(contract.RELEASES_DIR.glob(f"*/{releases.DOCUMENT}"))
         else:
             written = framework_specs(FRAMEWORKS[name])
         for file in written:
@@ -659,7 +723,7 @@ def schema_rows(names: list[str] | None = None) -> list[dict[str, Any]]:
 def schema_problems(names: list[str] | None = None) -> list[str]:
     return [
         problem
-        for name in names or [*sorted(FRAMEWORKS), LISTS]
+        for name in names or [*sorted(FRAMEWORKS), *OWN_SCHEMAS]
         for problem in schemas.registry_problems(_framework_schema_dir(name))
     ]
 
@@ -840,8 +904,8 @@ def schema_approve(
     by: Annotated[str, typer.Option("--by", help="The approving owner (recorded as approved_by)")],
 ) -> None:
     """Approve one schema version's hash. The owner's command, on their word."""
-    if not by.strip():
-        raise typer.BadParameter("--by must name the approver")
+    if not visible_approver(by):
+        raise typer.BadParameter("--by must name the approver with at least one letter or digit")
     schema_dir = _framework_schema_dir(framework)
     try:
         row = schemas.approve(schema_dir, version, by=by, at=utc_stamp())
@@ -852,6 +916,283 @@ def schema_approve(
         f"{framework} {row.version}: hash {_short(row.schema_hash)} approved by {by} "
         f"at {row.approved_at}."
     )
+
+
+# -- contract releases (D-17 §12, FB-164) --------------------------------------
+
+
+@dataclass(frozen=True)
+class ReleaseGoal:
+    """What a release folder is to hold, from the working tree: each file's bytes by its path in
+    the folder, and the release document's content (its integrity block aside)."""
+
+    files: dict[str, bytes]
+    document: dict[str, Any]
+
+
+def release_goal(
+    name: str,
+    description: str,
+    carries: list[tuple[str, str, str]],
+    *,
+    contract_root: Path | None = None,
+) -> ReleaseGoal:
+    """The release ``name`` cut from the working tree: every proto file of the package, and a
+    frozen copy of every list a coded field carries, with their hashes."""
+    root = contract_root if contract_root is not None else contract.CONTRACT_ROOT
+    proto_dir = root / "proto" / Path(*releases.PACKAGE.split(".")[:1]) / f"v{releases.MAJOR}"
+    files: dict[str, bytes] = {}
+    protos = []
+    for path in sorted(proto_dir.glob("*.proto")):
+        logical = f"forge/v{releases.MAJOR}/{path.name}"
+        data = path.read_bytes()
+        protos.append({"path": logical, "hash": releases.proto_hash(logical, data)})
+        files[f"{releases.PROTO_FOLDER}/{logical}"] = data
+    wire = []
+    for list_name in sorted({list_name for _, list_name, _ in carries}):
+        source = root / "lists" / f"{list_name}{releases.LIST_SUFFIX}"
+        data = source.read_bytes()
+        wire.append({"list": list_name, "spec_hash": c14n.read(data).spec_hash})
+        files[f"{releases.LISTS_FOLDER}/{list_name}{releases.LIST_SUFFIX}"] = data
+    head = schemas.latest(releases.SCHEMA_DIR)
+    if head is None:
+        msg = (
+            "the releases schema has no version; release it first "
+            "(forge governance schema-release releases)"
+        )
+        raise ValueError(msg)
+    document = {
+        "spec_version": head.version,
+        "release": name,
+        "package": releases.PACKAGE,
+        "description": description,
+        "files": {"proto": protos, "lists": wire},
+        "carries": [
+            {"field": field, "list": list_name, "member": member}
+            for field, list_name, member in sorted(carries)
+        ],
+    }
+    return ReleaseGoal(files, document)
+
+
+def cut_release(
+    name: str,
+    *,
+    description: str | None,
+    carries: list[tuple[str, str, str]] | None,
+    by: str,
+    reason: str,
+    releases_dir: Path | None = None,
+    contract_root: Path | None = None,
+) -> list[str]:
+    """Bring ``<releases>/<name>`` to the release the working tree makes, writing only what
+    differs, so a second run changes nothing. What was done, one line each.
+
+    The description and the coded fields come from the options, else from the release as it
+    stands, else from the newest release before it. A release whose document the owner
+    approved is never changed: what would change it is refused, and only a frozen list copy
+    whose spec hash is the one it names is refreshed (the owner's approval of that list is in
+    its integrity block, which the hash leaves out).
+    """
+    where = releases_dir if releases_dir is not None else contract.RELEASES_DIR
+    version = releases.semver(name)
+    if version is None:
+        msg = f"{name!r} is not strict semver"
+        raise ValueError(msg)
+    if version[0] != releases.MAJOR:
+        msg = f"{name} is not of the package's major {releases.MAJOR} ({releases.PACKAGE})"
+        raise ValueError(msg)
+    folder = where / name
+    existing = _release_document(folder)
+    source = existing or _newest_before(where, version)
+    if description is None:
+        if source is None:
+            msg = "a first release needs --description"
+            raise ValueError(msg)
+        description = str(source["description"])
+    if carries is None:
+        if source is None:
+            msg = "a first release needs --carries <field>=<list>:<member> for each coded field"
+            raise ValueError(msg)
+        carries = [(item["field"], item["list"], item["member"]) for item in source["carries"]]
+    goal = release_goal(name, description, carries, contract_root=contract_root)
+    approved = existing is not None and releases.approved_by_someone(existing.get("integrity"))
+    same = existing is not None and {k: v for k, v in existing.items() if k != "integrity"} == (
+        goal.document
+    )
+    if approved and not same:
+        msg = (
+            f"release {name} is approved and the working tree differs from it; a released "
+            "contract is never changed: cut the next release"
+        )
+        raise ValueError(msg)
+    # What the folder is to hold, worked out whole before anything is written.
+    target: dict[str, bytes] = {}
+    done: list[str] = []
+    waits: list[str] = []
+    named = {item["list"]: item["spec_hash"] for item in goal.document["files"]["lists"]}
+    for rel, data in sorted(goal.files.items()):
+        path = folder / rel
+        current = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        if current == data or not approved:
+            target[rel] = data
+            continue
+        if not rel.startswith(f"{releases.LISTS_FOLDER}/"):
+            msg = f"release {name} is approved and its frozen {rel} differs from the working tree"
+            raise ValueError(msg)
+        # An approved release's frozen list is refreshed only from a copy the owner approved, of
+        # the very spec hash the release names: the approval is all that may change.
+        list_name = rel.removeprefix(f"{releases.LISTS_FOLDER}/").removesuffix(releases.LIST_SUFFIX)
+        working = c14n.read(data)
+        if working.spec_hash == named[list_name] and releases.approved_by_someone(
+            working.value.get("integrity")
+        ):
+            target[rel] = data
+        else:
+            target[rel] = current if current is not None else data
+            waits.append(
+                f"waits: the working list {list_name} is not approved, or has another spec hash "
+                f"than release {name} names; its frozen copy is left as it is"
+            )
+    if same:
+        target[releases.DOCUMENT] = (folder / releases.DOCUMENT).read_bytes()
+    else:
+        document = dict(goal.document)
+        previous = (existing or {}).get("integrity")
+        if isinstance(previous, dict):
+            document["integrity"] = dict(previous)
+        add_spec_hash(document, source="agent", changed_by=by, change_type="content", reason=reason)
+        integrity = document["integrity"]
+        integrity.update(schema_record(folder / releases.DOCUMENT, document))
+        integrity["hash_state"] = "pending_review"
+        integrity.pop("approved_by", None)
+        integrity.pop("approved_at", None)
+        if isinstance(previous, dict) and previous.get("spec_hash"):
+            integrity["change_history"][0]["changed_at"] = utc_stamp()
+        target[releases.DOCUMENT] = (
+            json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+        ).encode("utf-8")
+    # The release as it would be written, read by the one reader in a folder of its own: a cut
+    # that would not stand writes nothing. A frozen list that awaits the owner is read a second
+    # time as if approved (there only: the approval is outside what the hash covers), so that
+    # whatever else would keep the release from being held is found now, not after the owner
+    # has approved the list.
+    with tempfile.TemporaryDirectory(prefix="forge-release-cut-") as scratch:
+        trial = Path(scratch) / name
+        for rel, data in target.items():
+            (trial / rel).parent.mkdir(parents=True, exist_ok=True)
+            (trial / rel).write_bytes(data)
+        waiting = releases.files_problem(trial)
+        problem = waiting
+        if waiting is not None and waiting.fault is releases.Fault.LIST_NOT_APPROVED:
+            for path in sorted((trial / releases.LISTS_FOLDER).glob(f"*{releases.LIST_SUFFIX}")):
+                value = c14n.read_path(path).value
+                if not releases.approved_by_someone(value.get("integrity")):
+                    approve_spec_hash(value, approved_by="the-cut-s-own-trial")
+                    path.write_text(
+                        json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                    )
+            problem = releases.files_problem(trial)
+    if problem is not None:
+        msg = (
+            f"release {name} as written would not be held: {problem.fault.value}: "
+            f"{problem.message}; nothing was written"
+        )
+        raise ValueError(msg)
+    # Only the difference is written.
+    folder.mkdir(parents=True, exist_ok=True)
+    for rel, data in sorted(target.items()):
+        path = folder / rel
+        current = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        if current == data:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        if rel == releases.DOCUMENT:
+            spec_hash = c14n.read(data).spec_hash
+            done.append(f"wrote {releases.DOCUMENT}: {_short(spec_hash)}, pending_review")
+        else:
+            done.append(f"{'refreshed' if current is not None else 'copied'} {rel}")
+    for rel in releases.files_in(folder):
+        if rel not in target:
+            (folder / rel).unlink()
+            done.append(f"removed {rel}, which the release no longer names")
+    done += waits
+    if waiting is not None:
+        # cut before the owner approved a list it names: held once the list is approved and its
+        # copy refreshed by running this again
+        done.append(f"waits: {waiting.message}")
+    return done
+
+
+def _release_document(folder: Path) -> dict[str, Any] | None:
+    path = folder / releases.DOCUMENT
+    return load_spec(path)[1] if path.is_file() else None
+
+
+def _newest_before(where: Path, version: tuple[int, int, int]) -> dict[str, Any] | None:
+    """The document of the newest release folder before ``version``, or None."""
+    if not where.is_dir():
+        return None
+    earlier = []
+    for folder in where.iterdir():
+        other = releases.semver(folder.name)
+        if other is not None and other < version and (doc := _release_document(folder)):
+            earlier.append((other, doc))
+    return max(earlier, key=lambda pair: pair[0])[1] if earlier else None
+
+
+def _spec_hash(data: bytes) -> str:
+    return c14n.read(data).spec_hash
+
+
+def contract_release(
+    name: Annotated[str, typer.Argument(help="The release's name, strict semver, e.g. 1.0.0")],
+    by: Annotated[str, typer.Option("--by", help="Who cut it (agent id or user)")],
+    reason: Annotated[str, typer.Option("--reason", help="Why (FB-nnn: ...)")],
+    description: Annotated[
+        str | None, typer.Option("--description", help="What the release carries (first cut)")
+    ] = None,
+    carries: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--carries",
+            help="<package>.<Message>.<field>=<list>:<member>, once per coded field",
+        ),
+    ] = None,
+) -> None:
+    """Cut or refresh a contract release from the working tree, awaiting the owner's approval.
+
+    Copies every proto file of the package and every list a coded field carries into the
+    release's folder, names their hashes in its ``release.json`` and leaves that awaiting review.
+    It writes only what differs: a second run changes nothing. After the owner approves a list,
+    a run refreshes that list's frozen copy; an approved release is never changed.
+    """
+    pairs = None
+    if carries is not None:
+        pairs = []
+        for item in carries:
+            field, sep, rest = item.partition("=")
+            list_name, colon, member = rest.partition(":")
+            if not (sep and colon and field and list_name and member):
+                raise typer.BadParameter(f"--carries {item!r}: write <field>=<list>:<member>")
+            pairs.append((field, list_name, member))
+    try:
+        done = cut_release(name, description=description, carries=pairs, by=by, reason=reason)
+    except (ValueError, OSError) as exc:
+        typer.echo(f"release {name}: refused. {exc}")
+        raise typer.Exit(code=1) from exc
+    for line in done:
+        typer.echo(f"release {name}: {line}")
+    if not [line for line in done if not line.startswith("waits:")]:
+        typer.echo(f"release {name}: unchanged; it is what the working tree makes.")
+    document = contract.RELEASES_DIR / name / releases.DOCUMENT
+    state = load_spec(document)[1]["integrity"]
+    if state.get("hash_state") != "approved":
+        typer.echo(
+            f"Owner approves with: forge governance approve {document.relative_to(REPO_ROOT)} "
+            "--by <owner>"
+        )
 
 
 def framework_of(spec_file: Path) -> str | None:
@@ -888,12 +1229,16 @@ def validate_spec(
     if not spec_file.exists():
         typer.echo(f"Spec file not found: {spec_file}")
         raise typer.Exit(code=1)
-    name = framework_of(spec_file)
-    if name is None:
-        typer.echo("Cannot determine framework from the file's directory or name.")
-        raise typer.Exit(code=1)
+    if is_release_document(spec_file):
+        # a contract release, against the releases schema (FB-164)
+        name, schema_dir = RELEASES, releases.SCHEMA_DIR
+    else:
+        found = framework_of(spec_file)
+        if found is None:
+            typer.echo("Cannot determine framework from the file's directory or name.")
+            raise typer.Exit(code=1)
+        name, schema_dir = found, FRAMEWORKS[found].schema.parent
     _, spec = load_spec(spec_file)
-    schema_dir = FRAMEWORKS[name].schema.parent
     if schema_version is not None:
         schema_file = _version_row(schema_dir, schema_version).file
         against = schema_version
@@ -1171,6 +1516,23 @@ def identity_problems() -> list[str]:
     return problems
 
 
+def release_authoring_problems(releases_dir: Path) -> list[str]:
+    """What the checks of making a release find (FB-164): each release an addition to the one
+    before it of its major, the proto and the lists together, and each carried field a string
+    field of its proto (``forge_core.release_authoring``). Where the proto compiler is not
+    installed, the checks are reported as not run, with the reason: never as passed."""
+    from forge_core import release_authoring
+
+    try:
+        found = release_authoring.authoring_problems(releases_dir)
+    except release_authoring.CompilerMissingError as missing:
+        return [
+            "contract release: NOT RUN: the checks that each release is an addition to the one "
+            f"before it and carries string fields of its proto: {missing}"
+        ]
+    return [f"contract release: {problem}" for problem in found]
+
+
 def gate_problems() -> list[str]:
     """What is never accepted: a file out of place, two specs with one identity, a schema
     registry, a governed list or an index that is wrong."""
@@ -1181,6 +1543,13 @@ def gate_problems() -> list[str]:
     problems += [f"schema registry: {problem}" for problem in schema_problems()]
     for name in lists.ALL_NAMES:
         problems += [f"governed list: {problem}" for problem in lists.load(name).problems]
+    # A release folder the hub would not hold (FB-164), with its one fault: one awaiting the
+    # owner's approval among them, as a list awaiting it is.
+    problems += [
+        f"contract release: {item.folder}: {item.fault.value}: {item.message}"
+        for item in releases.hold(contract.RELEASES_DIR).not_held
+    ]
+    problems += release_authoring_problems(contract.RELEASES_DIR)
     for page, text in index_pages():
         if not (page.is_file() and page.read_text(encoding="utf-8") == text):
             problems.append(f"{page.relative_to(REPO_ROOT)}: stale; run `forge governance index`")

@@ -38,7 +38,6 @@ from forge_core.link.proto_bridge import (
     health_to_proto,
     hub_time_to_proto,
     proto_to_contextual_record,
-    proto_to_manifest,
     proto_to_spoke_time,
 )
 from forge_core.link.serialization import headers_to_spoke_time
@@ -155,15 +154,18 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
         request: service_msg.RegisterRequest,
         context: grpc.aio.ServicerContext,
     ) -> service_msg.RegisterResponse:
-        """Register an adapter with the hub."""
+        """Register a module with the hub.
+
+        The manifest is handed on as it came, with the request itself as the agreement the
+        module presents (FB-164): the hub's decision reads the agreement before it decodes the
+        manifest, so a manifest that does not decode is a refusal with its cause
+        (``manifest-unreadable``), never an internal error.
+        """
         received_at = self._servicer.clock()  # T2 of the time exchange (FB-092)
         try:
-            manifest = proto_to_manifest(request.manifest)
-            from forge_core.link.serialization import pydantic_to_proto
-
-            manifest_dict = pydantic_to_proto(manifest)
             result = await self._servicer.register(
-                manifest_dict,
+                request.manifest if request.HasField("manifest") else None,
+                agreement=request,
                 # T1, and the measurement of a spoke that has completed an exchange: a
                 # refused spoke proves its clock with it and is readmitted (FB-093)
                 spoke_time=proto_to_spoke_time(request.spoke_time),
@@ -174,11 +176,16 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
             if cause:
                 # the cause by name, for a client that acts on it; the message says it too
                 context.set_trailing_metadata(((REFUSAL_CAUSE_HEADER, str(cause)),))
+            agreed = result.get("agreed")
             return service_msg.RegisterResponse(
                 accepted=result.get("accepted", False),
                 message=result.get("message", ""),
                 session_id=result.get("session_id", ""),
                 hub_time=self._hub_time(received_at),
+                agreed=service_msg.ContractRelease(**agreed) if agreed else None,
+                cause=result.get("cause", ""),
+                reaction=result.get("reaction", ""),
+                held=[service_msg.ContractRelease(**item) for item in result.get("held", ())],
             )
         except Exception as exc:
             logger.exception("Register RPC failed")

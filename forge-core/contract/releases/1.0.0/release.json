@@ -1,0 +1,92 @@
+{
+  "spec_version": "0.1.0",
+  "release": "1.0.0",
+  "package": "forge.v1",
+  "description": "The first contract release of forge.v1 (FB-164): the four proto files with the agreement at Register (D-15 Q-3, T-3, T-4), and the three governed lists whose values cross the wire: why a hub refuses to admit a module (the answer's cause and its reaction), the kinds of participant (the kind a module presents) and why a value's time is not reliable (a record's time quality). It carries only what stands behind it: no optional features and no limits yet (the owner, 2026-12-12).",
+  "files": {
+    "proto": [
+      {
+        "path": "forge/v1/adapter.proto",
+        "hash": "bcb77cb0592c6ee780e210b764c1854008341ab8f5aba2bd40dd29b3e2e7d9f3"
+      },
+      {
+        "path": "forge/v1/adapter_service.proto",
+        "hash": "95a3cd57de292c128fc065223e14b83cdef9905bac15a93cc0986527cf9b7cf6"
+      },
+      {
+        "path": "forge/v1/contextual_record.proto",
+        "hash": "985aa3cb02dd7047f726c3420562aad34f03389d4c1f23306628e69b7eafe54c"
+      },
+      {
+        "path": "forge/v1/enums.proto",
+        "hash": "a504a6153cef2960b8dbe8faa3bed380ec77efd56fbdfe295aceb7d791edca38"
+      }
+    ],
+    "lists": [
+      {
+        "list": "admission-refusals",
+        "spec_hash": "15d877e1d5a52930cbe359f80974da0e7b1fab552f6018ec74035dd50b7c3a36"
+      },
+      {
+        "list": "participant-kinds",
+        "spec_hash": "215982290a67273eeb527788789bb7013a1f35e7785d248f00c7550e3ade4b0f"
+      },
+      {
+        "list": "time-doubts",
+        "spec_hash": "8829ad8ed525ed5d15b1c131b670cbe1932206007fd2e8d29f2d8a1cad50921d"
+      }
+    ]
+  },
+  "carries": [
+    {
+      "field": "forge.v1.RegisterRequest.kind",
+      "list": "participant-kinds",
+      "member": "id"
+    },
+    {
+      "field": "forge.v1.RegisterResponse.cause",
+      "list": "admission-refusals",
+      "member": "id"
+    },
+    {
+      "field": "forge.v1.RegisterResponse.reaction",
+      "list": "admission-refusals",
+      "member": "reaction"
+    },
+    {
+      "field": "forge.v1.TimeQuality.doubt",
+      "list": "time-doubts",
+      "member": "id"
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": "5f9893cc89a511657657ebabf016a05a5a9326a47fd1784199038e544c1e0996",
+    "change_history": [
+      {
+        "previous_hash": "5f9893cc89a511657657ebabf016a05a5a9326a47fd1784199038e544c1e0996",
+        "new_hash": "9134c73a4189566a4af2dda5ce95b6b7982339c31460891dadcdec8d832d81f0",
+        "changed_at": "2026-12-13T22:18:58Z",
+        "source": "agent",
+        "changed_by": "claude-opus-5-5",
+        "change_type": "content",
+        "reason": "FB-164: the agreement at Register: cut again after the review of 468c8ba1 (the releases schema matches every name on the whole string; kind-differs and participant-kinds say the kinds are the agreed release's data)"
+      },
+      {
+        "previous_hash": "26919b8e6ac311cbfab68cd635274026dd3bd7088fecbab808da503370cd7cc3",
+        "new_hash": "5f9893cc89a511657657ebabf016a05a5a9326a47fd1784199038e544c1e0996",
+        "changed_at": "2026-12-13T21:23:27Z",
+        "source": "agent",
+        "changed_by": "claude-opus-5-5",
+        "change_type": "content",
+        "reason": "FB-164: each coded field names the member of its list's entries it carries (the releases schema 0.1.0 as amended before the owner's review)"
+      }
+    ],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "9134c73a4189566a4af2dda5ce95b6b7982339c31460891dadcdec8d832d81f0",
+    "schema_version": "0.1.0",
+    "schema_hash": "3aafeaef37b7d05c9573c42852707e9f399ced21bd289d86dae2adcddce03a03",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-13T23:46:35Z"
+  }
+}

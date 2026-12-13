@@ -57,8 +57,9 @@ NAMES = (
     "thing.v1.schema.json",
     "README.md",
     "accepted-gaps.json",
-    *(f"{fw}.schema.json" for fw in (*CONTRACT_FWS, "lists", "zzts")),
-    *(f"{fw}.v0.1.0.schema.json" for fw in ("facts", "fhts", "lists", "zzts")),
+    *(f"{fw}.schema.json" for fw in (*CONTRACT_FWS, "lists", "releases", "zzts")),
+    *(f"{fw}.v0.1.0.schema.json" for fw in ("facts", "fhts", "lists", "releases", "zzts")),
+    "release.json",
     "facts.v1.schema.json",
     "schema-registry.json",
     "adapter.proto",
@@ -68,6 +69,13 @@ NAMES = (
     ".gitkeep",
     ".DS_Store",
     "notes.txt",
+    # a name ending in a line feed passes a pattern that ends in $ (the review of 468c8ba1,
+    # finding 9): every governed name is matched on the whole string
+    "adapter.proto\n",
+    "x.list.json\n",
+    "release.json\n",
+    "forge-x.facts.json\n",
+    "releases.v0.1.0.schema.json\n",
 )
 
 
@@ -75,7 +83,20 @@ def _folders() -> list[str]:
     under_fxts = ["", *SPEC_FWS, "fhts", "zzts", "fvts/objects", "fats/nested", "fvts/objects/v2"]
     folders = [f"{owner}/fxts/{sub}".rstrip("/") for owner in OWNERS for sub in under_fxts]
     folders += ["forge-core/fxts", "forge-core/fxts/nested", "forge-core/contract"]
-    contract = ["proto", "proto/v2", "lists", "lists/schema", "lists/schema/versions", "lists/old"]
+    contract = ["proto", "proto/v2", "proto/forge", "proto/forge/v1", "proto/forge/v2"]
+    contract += [
+        "proto/forge/v1/more",
+        "lists",
+        "lists/schema",
+        "lists/schema/versions",
+        "lists/old",
+    ]
+    contract += ["releases", "releases/schema", "releases/schema/versions", "releases/x"]
+    for release in ("1.0.0", "10.2.30", "01.0.0", "1.0", "1.0.0-rc1", "schema", "1.0.0\n"):
+        contract += [f"releases/{release}", f"releases/{release}/lists"]
+        contract += [f"releases/{release}/proto", f"releases/{release}/proto/forge/v1"]
+    contract += ["releases/1.0.0/proto/forge/v1/more", "releases/1.0.0/proto/forge/v0"]
+    contract += ["releases/1.0.0/lists/old", "releases/1.0.0/proto/forge/v12"]
     for fw in (*CONTRACT_FWS, "zzts"):
         contract += [f"fxts/{fw}", f"fxts/{fw}/schema", f"fxts/{fw}/schema/versions"]
     folders += [f"forge-core/contract/{sub}" for sub in contract]
@@ -134,22 +155,37 @@ def oracle(rel: str) -> Kind:
         return Kind("unknown")
     if folder[:2] == ["forge-core", "contract"]:
         sub = folder[2:]
-        if sub == ["proto"] and re.fullmatch(r"[a-z][a-z0-9_]*\.proto", name):
+        if sub == ["proto", "forge", "v1"] and re.fullmatch(r"[a-z][a-z0-9_]*\.proto", name):
             return Kind("proto")
-        if sub == ["proto"] and name in ("buf.yaml", "buf.gen.yaml"):
+        if sub == ["proto"] and name == "buf.yaml":
             return Kind("proto-config")
         if sub == ["lists"] and re.fullmatch(r"[a-z][a-z0-9-]*\.list\.json", name):
             return Kind("governed-list")
-        for fw, schema_folder in [("lists", ["lists", "schema"])] + [
-            (fw, ["fxts", fw, "schema"]) for fw in CONTRACT_FWS
-        ]:
+        if len(sub) >= 2 and sub[0] == "releases" and _semver(sub[1]):
+            rest = sub[2:]
+            if rest == [] and name == "release.json":
+                return Kind("contract-release")
+            if rest == ["lists"] and re.fullmatch(r"[a-z][a-z0-9-]*\.list\.json", name):
+                return Kind("frozen-list")
+            if (
+                len(rest) == 3
+                and rest[:2] == ["proto", "forge"]
+                and re.fullmatch(r"v[1-9][0-9]*", rest[2])
+                and re.fullmatch(r"[a-z][a-z0-9_]*\.proto", name)
+            ):
+                return Kind("frozen-proto")
+            return Kind("unknown")
+        for fw, schema_folder in [
+            ("lists", ["lists", "schema"]),
+            ("releases", ["releases", "schema"]),
+        ] + [(fw, ["fxts", fw, "schema"]) for fw in CONTRACT_FWS]:
             if sub == schema_folder and name == f"{fw}.schema.json":
                 return Kind("schema", fw)
             if sub == schema_folder and name == "schema-registry.json":
                 return Kind("schema-registry", fw)
             if sub == [*schema_folder, "versions"] and _version_name(fw, name):
                 return Kind("schema-version", fw)
-            if sub == schema_folder and name == ".gitkeep" and fw != "lists":
+            if sub == schema_folder and name == ".gitkeep" and fw not in ("lists", "releases"):
                 return Kind("placeholder", fw)
         return Kind("unknown")
     named = name.endswith((".facts.json", ".fmts.json", ".ftts.json", ".futs.json", ".fvts.json"))
@@ -159,6 +195,14 @@ def oracle(rel: str) -> Kind:
     if "tests" in folder and "fixtures" in folder[folder.index("tests") :]:
         return Kind("fixture") if named or name.endswith(".json") else Kind("not-governed")
     return Kind("stray") if named else Kind("not-governed")
+
+
+def _semver(name: str) -> bool:
+    parts = name.split(".")
+    return len(parts) == 3 and all(
+        part.isascii() and part.isdigit() and (part == "0" or not part.startswith("0"))
+        for part in parts
+    )
 
 
 def counterexample(rules: tuple[locations.Rule, ...] = RULES) -> str | None:
@@ -259,6 +303,31 @@ def _gitkeep_anywhere(rules: tuple[locations.Rule, ...]) -> tuple[locations.Rule
     return (*rules, locations.Rule("placeholder", re.compile(r"forge-core/contract/.+/\.gitkeep")))
 
 
+def _any_release_folder(rules: tuple[locations.Rule, ...]) -> tuple[locations.Rule, ...]:
+    """A release's document in a folder whose name is not strict semver (FB-164)."""
+    out = []
+    for rule in rules:
+        if rule.kind == "contract-release":
+            rule = replace(
+                rule, pattern=re.compile(r"forge-core/contract/releases/[^/]+/release\.json")
+            )
+        out.append(rule)
+    return tuple(out)
+
+
+def _frozen_proto_anywhere(rules: tuple[locations.Rule, ...]) -> tuple[locations.Rule, ...]:
+    """A frozen proto file one folder deeper than its package's."""
+    out = []
+    for rule in rules:
+        if rule.kind == "frozen-proto":
+            loose = rule.pattern.pattern.replace("/proto/forge/", "/proto/(?:[^/]+/)?forge/")
+            rule = replace(
+                rule, pattern=re.compile(loose.replace("v[1-9][0-9]*/", "v[1-9][0-9]*/(?:[^/]+/)?"))
+            )
+        out.append(rule)
+    return tuple(out)
+
+
 @pytest.mark.parametrize(
     ("broken", "says"),
     [
@@ -266,8 +335,17 @@ def _gitkeep_anywhere(rules: tuple[locations.Rule, ...]) -> tuple[locations.Rule
         (_nested_objects, "forge-hub/fxts/fvts/objects/v2/Thing.v1.schema.json is"),
         (_any_readme_is_an_index, "forge-hub/fxts/README.md matches 2 rules"),
         (_gitkeep_anywhere, "forge-core/contract/proto/.gitkeep is"),
+        (_any_release_folder, "forge-core/contract/releases/schema/release.json is"),
+        (_frozen_proto_anywhere, "forge-core/contract/releases/1.0.0/proto/forge/v1/more/"),
     ],
-    ids=["no-name-rule", "nested-objects", "overlapping-index", "overlapping-placeholder"],
+    ids=[
+        "no-name-rule",
+        "nested-objects",
+        "overlapping-index",
+        "overlapping-placeholder",
+        "release-in-any-folder",
+        "frozen-proto-nested",
+    ],
 )
 def test_a_broken_rule_set_is_caught(broken, says: str) -> None:
     found = counterexample(broken(RULES))

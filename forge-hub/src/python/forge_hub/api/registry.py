@@ -54,6 +54,9 @@ class AdapterListItem(BaseModel):
     #: Admitted in this process. A module the hub put back from its store at start is shown
     #: and is not admitted until it registers (D-18 §12).
     admitted: bool = False
+    #: The instance admitted, and the contract release agreed with it (D-15 T-3, T-4; FB-164).
+    instance_id: str | None = None
+    release: str | None = None
 
 
 class AdapterRegistry:
@@ -72,9 +75,10 @@ class AdapterRegistry:
         )
         #: The hub's decision and its record of refusals, shared with every door.
         self.admissions = admissions if admissions is not None else Admissions()
-        #: The modules admitted in this process, each with its admission (D-18 law 1). In
-        #: memory: it starts empty with the hub, and a module is admitted again when it
-        #: registers again (A-25 HS-6).
+        #: The modules admitted in this process, each with its admission and the agreement made
+        #: with the instance that registered (D-18 law 1; D-15 T-3, T-4; FB-164). In memory: it
+        #: starts empty with the hub, and a module is admitted again, and its agreement made
+        #: again, when it registers again (A-25 HS-6); nothing here must outlive the process.
         self._admitted: dict[str, Admission] = {}
         self._interval = health_persist_interval
         self._now = now or (lambda: datetime.now(UTC))
@@ -111,13 +115,16 @@ class AdapterRegistry:
         items = []
         for aid, manifest in self._adapters.items():
             health = self._health.get(aid)
+            admission = self._admitted.get(aid)
             items.append(
                 AdapterListItem(
                     adapter_id=aid,
                     name=manifest.name,
                     state=self._state.get(aid, AdapterState.REGISTERED).value,
                     records_collected=health.records_collected if health else 0,
-                    admitted=aid in self._admitted,
+                    admitted=admission is not None,
+                    instance_id=admission.agreement.instance_id if admission else None,
+                    release=admission.agreement.release if admission else None,
                 )
             )
         return items
@@ -129,6 +136,10 @@ class AdapterRegistry:
         health = self._health.get(adapter_id)
         if health is None and adapter_id not in self._adapters:
             return self.admissions.health_of(adapter_id)
+        admission = self._admitted.get(adapter_id)
+        if health is not None and admission is not None:
+            # the agreement of the admission in this process, as it stands now (FB-164)
+            return health.model_copy(update={"agreement": admission.agreement.describe()})
         return health
 
     def update_health(self, adapter_id: str, health: AdapterHealth) -> None:

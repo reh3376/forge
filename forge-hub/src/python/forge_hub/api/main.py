@@ -37,12 +37,16 @@ from uuid import UUID  # noqa: TC003 — a FastAPI query parameter type
 from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from forge_core import admission as causes
+from forge_core.agreement import ModuleSpecsUnreadable
 from forge_core.alarming import AlarmEngine
 from forge_core.clock import utc_now
 from forge_core.coerce import env_boolean
 from forge_core.link.spoke_callback import WriteDispatcher, WriteDispatchError
 from forge_core.link.spoke_client import ChannelTls
 from forge_core.models.contextual_record import ContextualRecord  # noqa: TC001
+from forge_core.releases import ReleaseSource
+from forge_core.trust.ids import NAME
 from forge_hub.admission import (
     APPROVED,
     Admission,
@@ -178,6 +182,7 @@ def create_app(
     alarm_engine: AlarmEngine | None = None,
     calendars: Calendars | None = None,
     spec_source: SpecSource | None = None,
+    release_source: ReleaseSource | None = None,
 ) -> FastAPI:
     """Create the Forge Hub API application.
 
@@ -207,6 +212,10 @@ def create_app(
             approved specs. Approval is always judged ``approved``: a source that judges
             otherwise (the conformance kit's) is refused here, since there is no switch
             that turns admission off (AD-10).
+        release_source: Where the hub holds the contract releases a module agrees one of at
+            Register (FB-164). Defaults to the contract this hub carries; a test passes a
+            folder of its own approved releases. Read at every decision by the one reader the
+            module SDK uses too (``forge_core.releases``).
     """
     config = storage_config or StorageConfig.from_env()
     specs = spec_source if spec_source is not None else SpecSource()
@@ -218,7 +227,9 @@ def create_app(
         raise ValueError(msg)
     # The hub's one decision of admission and its record of refusals, shared by every door
     # (D-18 AD-1, AD-2). Which modules are admitted in this process the registry keeps.
-    admissions = Admissions(specs)
+    admissions = Admissions(
+        specs, releases=release_source if release_source is not None else ReleaseSource()
+    )
     store = adapter_registry_store
     if store is None and storage_factory is not None:
         store = storage_factory.adapter_registry_store()
@@ -293,11 +304,12 @@ def create_app(
 
     def _refused_health(refused: AdmissionRefused) -> AdapterHealth:
         """A refused module's health: degraded, with its refusals by cause (its clock's and its
-        admission's) and the last one, for the API and the CLI. Never silent (AD-8)."""
+        admission's, of the instance refused) and the last one, for the API and the CLI. Never
+        silent (AD-8). Every instance's are in the hub's admission record (FB-164)."""
         adapter_id = refused.adapter_id
         refusals = {
             **pipeline.gates.refused_requests(adapter_id),
-            **admissions.refusals(adapter_id),
+            **admissions.refusals(adapter_id, refused.instance_id or ""),
         }
         return refusal_health(refused, refusals, utc_now())
 
@@ -315,8 +327,11 @@ def create_app(
             raise HTTPException(409, detail=detail) from refused
 
     # OT module hosted in-process (FB-065) when a control config is named. It is admitted at
-    # mount by the same decision as every module, on its in-code manifest; refused, the hub
-    # starts without it, mounts none of its routes and shows why (D-18 AD-2, case 11).
+    # mount by the same decision as every module, on its in-code manifest and the agreement it
+    # presents from what it holds in process (FB-164): its instance id (FORGE_OT_INSTANCE_ID,
+    # read here with its other settings and checked by the decision), its own specs' hashes and
+    # kind, and the releases this hub holds. Refused, the hub starts without it, mounts none of
+    # its routes and shows why (D-18 AD-2, case 11).
     ot_host = None
     ot_refused: AdmissionRefused | None = None
     ot_config_path = os.getenv("FORGE_OT_CONTROL_CONFIG", "").strip()
@@ -328,9 +343,29 @@ def create_app(
             tags_dir=os.getenv("FORGE_OT_TAGS_DIR", "").strip() or None,
             write_dispatcher=dispatcher,
             record_sink=pipeline,
+            instance_id=os.getenv("FORGE_OT_INSTANCE_ID", ""),
+            releases=admissions.releases,
         )
         try:
-            admission = admissions.admit(hosted.adapter.manifest, Door.HOSTED_MOUNT)
+            try:
+                presented = hosted.agreement_fields()
+            except ModuleSpecsUnreadable as unreadable:
+                # the module cannot present its own specs: its agreement is incomplete, and
+                # the refusal says why (never a log line alone)
+                instance = hosted.instance_id
+                refused = AdmissionRefused(
+                    causes.AGREEMENT_INCOMPLETE,
+                    f"the hosted module cannot present its specs' hashes: {unreadable}",
+                    adapter_id=hosted.adapter.manifest.adapter_id,
+                    door=Door.HOSTED_MOUNT,
+                    # kept by instance when the instance id itself is in form
+                    instance_id=instance if NAME.fullmatch(instance) else None,
+                )
+                admissions.note(refused)
+                raise refused from unreadable
+            admission = admissions.admit(
+                hosted.adapter.manifest, Door.HOSTED_MOUNT, agreement=presented
+            )
         except AdmissionRefused as refused:
             # Built, never started, and let go. The refusal is in the admission record, which
             # shows it on the module's health (``registry.get_health``, ``registry.load``).
@@ -883,6 +918,12 @@ def create_app(
                 "admitted": sorted(
                     item.adapter_id for item in registry.list_all() if item.admitted
                 ),
+                # what was agreed with each admitted module's instance (D-15 T-3, FB-164)
+                "agreements": {
+                    item.adapter_id: admission.agreement.describe()
+                    for item in registry.list_all()
+                    if (admission := registry.admission(item.adapter_id)) is not None
+                },
             },
             # where records are kept, and whether it can be reached (FB-374); None means
             # this app was built with no store and keeps a bounded buffer in memory
@@ -894,7 +935,12 @@ def create_app(
                 ot_host.status()
                 if ot_host is not None
                 else (
-                    {"admitted": False, "cause": ot_refused.cause, "refusal": str(ot_refused)}
+                    {
+                        "admitted": False,
+                        "cause": ot_refused.cause,
+                        "refusal": str(ot_refused),
+                        "instance_id": ot_refused.instance_id,
+                    }
                     if ot_refused is not None
                     else None
                 )

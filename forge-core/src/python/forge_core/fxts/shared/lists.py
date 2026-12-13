@@ -50,6 +50,9 @@ APPROVAL_MEANINGS = "approval-meanings"
 #: Why a hub refuses to admit a module, and what the module does on each (D-18, FB-256):
 #: ``forge_core.admission`` is this list in code.
 ADMISSION_REFUSALS = "admission-refusals"
+#: What a participant is, as a module presents it at Register (D-15 T-3, FB-164): held equal
+#: to the module spec schema's ``module_identity.kind`` by a test.
+PARTICIPANT_KINDS = "participant-kinds"
 #: Lists whose entries are held to a shape in the list schema's ``$defs``, bound here by
 #: name: a new branch of the schema's top-level ``allOf`` is a major step that would send
 #: every list back for review (FB-301).
@@ -71,6 +74,7 @@ ALL_NAMES = (
     APPROVAL_REFUSALS,
     APPROVAL_MEANINGS,
     ADMISSION_REFUSALS,
+    PARTICIPANT_KINDS,
 )
 
 
@@ -268,8 +272,10 @@ def _certificate_problems(name: str, entries: list[dict[str, Any]]) -> list[str]
     return problems
 
 
-def load(name: str, lists_dir: Path | None = None) -> GovernedList:
-    """A governed list with everything wrong with it; ``usable`` when nothing is."""
+def read(name: str, lists_dir: Path | None = None) -> GovernedList:
+    """A governed list with everything wrong with its content and its hash, its approval left
+    aside: for a reader that judges the approval itself (a contract release's frozen copy,
+    ``forge_core.releases``)."""
     from forge_core.fxts.shared.runner import verify_spec_hash
 
     path = list_path(name, lists_dir)
@@ -288,12 +294,20 @@ def load(name: str, lists_dir: Path | None = None) -> GovernedList:
         verified, message = verify_spec_hash(document)
         if verified is not True:
             problems.append(f"{name}: {message}")
-        if integrity.get("hash_state") != "approved" or not integrity.get("approved_by"):
-            problems.append(
-                f"{name}: its hash is {integrity.get('hash_state') or 'unknown'}, not approved "
-                "by the owner"
-            )
     return GovernedList(name, path, document, problems)
+
+
+def load(name: str, lists_dir: Path | None = None) -> GovernedList:
+    """A governed list with everything wrong with it; ``usable`` when nothing is."""
+    governed = read(name, lists_dir)
+    integrity = governed.document.get("integrity")
+    hashed = isinstance(integrity, dict) and integrity.get("spec_hash")
+    if hashed and (integrity.get("hash_state") != "approved" or not integrity.get("approved_by")):
+        governed.problems.append(
+            f"{name}: its hash is {integrity.get('hash_state') or 'unknown'}, not approved by the "
+            "owner"
+        )
+    return governed
 
 
 def data_class_parent(class_id: str) -> str:

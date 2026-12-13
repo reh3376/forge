@@ -10,7 +10,7 @@ carries a hash, and only the owner approves one.
 
 | List | What it is | Entries | Format | State | Hash | Approved by |
 |---|---|---|---|---|---|---|
-| [`admission-refusals`](../contract/lists/admission-refusals.list.json) | Why a hub refuses to admit a module | 12 | 0.2.0 | approved | `e0b0870de27d` | reh3376 |
+| [`admission-refusals`](../contract/lists/admission-refusals.list.json) | Why a hub refuses to admit a module | 18 | 0.2.0 | approved | `15d877e1d5a5` | reh3376 |
 | [`application-protocols`](../contract/lists/application-protocols.list.json) | Application-side protocols | 7 | 0.2.0 | approved | `290d54d1d329` | reh3376 |
 | [`approval-meanings`](../contract/lists/approval-meanings.list.json) | What a signed approval means | 4 | 0.2.0 | approved | `6100eaafac22` | reh3376 |
 | [`approval-refusals`](../contract/lists/approval-refusals.list.json) | Why a signed approval does not count | 42 | 0.2.0 | approved | `f130d1ff832d` | reh3376 |
@@ -20,6 +20,7 @@ carries a hash, and only the owner approves one.
 | [`data-classes`](../contract/lists/data-classes.list.json) | Data classes | 13 | 0.2.0 | approved | `359f970a080e` | reh3376 |
 | [`hard-limits`](../contract/lists/hard-limits.list.json) | Hard limits on decisions in the chain of command | 4 | 0.2.0 | approved | `3f7b0fc75e77` | reh3376 |
 | [`module-functions`](../contract/lists/module-functions.list.json) | Module functions | 14 | 0.2.0 | approved | `a9f2a90caa53` | reh3376 |
+| [`participant-kinds`](../contract/lists/participant-kinds.list.json) | What kind of participant a module is | 4 | 0.2.0 | approved | `215982290a67` | reh3376 |
 | [`pruning-strategies`](../contract/lists/pruning-strategies.list.json) | Store-and-forward pruning strategies | 2 | 0.2.0 | approved | `9e9b47d0a11a` | reh3376 |
 | [`time-doubts`](../contract/lists/time-doubts.list.json) | Why a value's time is not reliable for sequence | 10 | 0.2.0 | approved | `8829ad8ed525` | reh3376 |
 

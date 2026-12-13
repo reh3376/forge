@@ -1,0 +1,152 @@
+// Forge Platform — Adapter control plane messages
+// Maps to: forge_core.models.adapter (Pydantic v2)
+//
+// These messages handle adapter registration, configuration, health
+// monitoring, and capability negotiation. They are NOT high-volume
+// streaming messages — they're control plane RPCs.
+
+syntax = "proto3";
+
+package forge.v1;
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/struct.proto";
+import "forge/v1/enums.proto";
+
+option go_package = "github.com/reh3376/forge/proto/v1";
+
+// ---------------------------------------------------------------------------
+// AdapterCapabilities — what this adapter can do
+// Maps to: forge_core.models.adapter.AdapterCapabilities
+// ---------------------------------------------------------------------------
+
+message AdapterCapabilities {
+  bool read = 1;
+  bool write = 2;
+  bool subscribe = 3;
+  bool backfill = 4;
+  bool discover = 5;
+}
+
+// ---------------------------------------------------------------------------
+// ConnectionParam — a parameter required to connect to the source system
+// Maps to: forge_core.models.adapter.ConnectionParam
+// ---------------------------------------------------------------------------
+
+message ConnectionParam {
+  string name = 1;
+  string description = 2;
+  bool required = 3;
+  bool secret = 4;
+  string default_value = 5;     // "default" is a proto reserved word
+}
+
+// ---------------------------------------------------------------------------
+// DataContract — what this adapter produces
+// Maps to: forge_core.models.adapter.DataContract
+// ---------------------------------------------------------------------------
+
+message DataContract {
+  string schema_ref = 1;                   // e.g. "forge://schemas/forge-wms/v0.1.0"
+  string output_format = 2;               // e.g. "contextual_record"
+  repeated string context_fields = 3;     // required context fields
+}
+
+// ---------------------------------------------------------------------------
+// AdapterManifest — adapter self-description
+// Maps to: forge_core.models.adapter.AdapterManifest
+//
+// The manifest is the adapter's registration document. It declares what
+// the adapter is, what it can do, what it produces, and what it needs.
+// Validated against the FACTS schema at registration time.
+// ---------------------------------------------------------------------------
+
+message AdapterManifest {
+  string adapter_id = 1;                  // unique identifier, e.g. "forge-wms"
+  string name = 2;                        // human-readable name
+  string version = 3;                     // semver string
+  string type = 4;                        // e.g. "INGESTION"
+  string protocol = 5;                    // e.g. "graphql+amqp", "graphql+amqp+mqtt"
+  AdapterTier tier = 6;
+  AdapterCapabilities capabilities = 7;
+  DataContract data_contract = 8;
+  int32 health_check_interval_ms = 9;
+  repeated ConnectionParam connection_params = 10;
+  repeated string auth_methods = 11;      // e.g. ["azure_entra_id", "bearer_token"]
+  google.protobuf.Struct metadata = 12;   // flexible key-value metadata
+  // How the spoke is time-governed: the FACTS time_governance section (one clock, FB-090).
+  // Unset only for a manifest built before FB-090; the hub refuses a registration without
+  // it once FB-093 lands.
+  TimeGovernance time_governance = 13;
+}
+
+// The FACTS time_governance section (docs/decisions/one-clock-ot-source-time.md P-7).
+message TimeGovernance {
+  string time_source = 1;                 // "hub-ntp" | "site-ptp" | "gnss"
+  string sync_protocol = 2;               // "ntp" | "ptp-cip-sync" | "ptp-802.1as" | "profinet-ptcp" ("none" fails conformance)
+  string clock_read_method = 3;           // empty when the spoke's protocol offers none (the hub measures it)
+  double clock_probe_interval_seconds = 4;
+  string source_timestamp_origin = 5;     // "device" | "server" | "edge" | "forge"
+  string tolerance_class = 6;             // "T0".."T5" | "it-lan" | "it-wan" | "edge-mqtt"
+  bool fail_closed = 7;                   // must be true
+  repeated ConnectionTimeGovernance connections = 8;
+}
+
+// A per-connection declaration where the spoke knows its connections statically.
+message ConnectionTimeGovernance {
+  string name = 1;
+  string clock_read_method = 2;
+  optional double clock_probe_interval_seconds = 3;
+  string source_timestamp_origin = 4;
+  string tolerance_class = 5;
+}
+
+// ---------------------------------------------------------------------------
+// One clock: the hub <-> spoke time exchange
+// (docs/decisions/one-clock-ot-source-time.md P-9, FB-092)
+//
+// NTP's four timestamps, in band on Register, Health and Ingest. The spoke sends T1
+// with its request, the hub answers with T2 and T3, the spoke takes T4 on receipt and
+// computes the offset and the round trip by RFC 5905, and reports them with its next
+// Health so the hub keeps the series. No new RPC.
+// Maps to: forge_core.models.adapter.SpokeTime / HubTime
+// ---------------------------------------------------------------------------
+
+// What a spoke sends with a request.
+message SpokeTime {
+  // T1: the spoke's clock when it sent this request.
+  google.protobuf.Timestamp transmit_time = 1;
+  // The spoke's last completed exchange. offset = hub clock minus spoke clock,
+  // ((T2 - T1) + (T3 - T4)) / 2, in seconds.
+  optional double offset_seconds = 2;
+  // round trip = (T4 - T1) - (T3 - T2), in seconds; half of it bounds the offset's error.
+  optional double round_trip_seconds = 3;
+  // T4 of that exchange, by the spoke's clock: when the measurement was taken.
+  google.protobuf.Timestamp measured_at = 4;
+}
+
+// What the hub answers with.
+message HubTime {
+  // T2: the hub's clock when the request arrived.
+  google.protobuf.Timestamp receive_time = 1;
+  // T3: the hub's clock when it sent the response.
+  google.protobuf.Timestamp transmit_time = 2;
+}
+
+// ---------------------------------------------------------------------------
+// AdapterHealth — current health status of an adapter instance
+// Maps to: forge_core.models.adapter.AdapterHealth
+// ---------------------------------------------------------------------------
+
+message AdapterHealth {
+  string adapter_id = 1;
+  AdapterState state = 2;
+  google.protobuf.Timestamp last_check = 3;
+  google.protobuf.Timestamp last_healthy = 4;
+  string error_message = 5;
+  int64 records_collected = 6;
+  int64 records_failed = 7;
+  double uptime_seconds = 8;
+  // The hub's half of the time exchange, set on the response to Health (FB-092).
+  HubTime hub_time = 9;
+}

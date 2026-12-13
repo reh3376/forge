@@ -230,6 +230,15 @@ LINK_BATCH = 100
 
 def _link(get: Get) -> dict[str, Any]:
     module = get("/v1/info", {}).get("ot_module") or {}
+    if module.get("admitted") is False:
+        # forge-ot was refused at its mount: the hub says why, and so does the check (FB-164)
+        return {
+            "state": "absent",
+            "cause": (
+                f"the hub refused forge-ot at its mount ({module.get('cause')}, instance "
+                f"{module.get('instance_id') or 'not presented'}): {module.get('refusal')}"
+            ),
+        }
     return module.get("hub_link") or {"state": "absent", "cause": "the hub hosts no forge-ot"}
 
 

@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from forge_hub.api.main import create_app  # noqa: E402
 from forge_hub.storage.record_store import MemoryRecordStore  # noqa: E402
+from tests.contract_releases import releases_for_tests  # noqa: E402
 
 
 def free_port() -> int:
@@ -117,9 +118,13 @@ def hosted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("FORGE_SHIFT_CALENDAR_DIR", str(site / "calendar"))
         monkeypatch.setenv("FORGE_GRPC_ENABLED", "true" if link else "false")
         monkeypatch.setenv("FORGE_GRPC_PORT", str(free_port()))
+        # the hosted forge-ot's instance, as the stack sets it (FB-164)
+        monkeypatch.setenv("FORGE_OT_INSTANCE_ID", "forge-ot-sample-1")
         # a store with the database's promises, as the stack's hub has its database
         store = store if store is not None else MemoryRecordStore()
-        client = TestClient(create_app(record_store=store))
+        # the hub holds the test run's approved copy of the tree's contract release: the
+        # tree's awaits the owner
+        client = TestClient(create_app(record_store=store, release_source=releases_for_tests()))
         client.record_store = store
         return client
 

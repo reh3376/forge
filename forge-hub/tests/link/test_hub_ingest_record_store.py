@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tests.admission_specs import hub_admissions
+from tests.admission_specs import hub_admissions, mes_agreement
 from tests.samples import module_manifest_path
 
 from forge_core.link.serialization import pydantic_to_proto
@@ -86,7 +86,9 @@ async def session(servicer: HubIngestServicer) -> str:
     manifest = AdapterManifest.model_validate(
         json.loads(module_manifest_path("forge-mes").read_text())
     )
-    registered = await servicer.register(pydantic_to_proto(manifest))
+    registered = await servicer.register(
+        pydantic_to_proto(manifest), agreement=mes_agreement(manifest.adapter_id)
+    )
     assert registered["accepted"], registered
     sid = registered["session_id"]
     await servicer.configure("forge-mes", sid, {"graphql_url": "http://mes/graphql"})

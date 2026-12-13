@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 from tests.admission_specs import LINK_SERVER, register_over_grpc, running, specs_stating
+from tests.contract_releases import releases_for_tests
 
 from forge_core.link.spoke_callback import CALLBACK_PARAM, WriteDispatcher
 from forge_core.link.spoke_client import InMemoryChannel
@@ -70,7 +71,9 @@ def app(tmp_path):
     }
     with patch.dict(os.environ, env):
         application = create_app(
-            storage_config=StorageConfig(), spec_source=specs_stating(tmp_path, MANIFEST)
+            storage_config=StorageConfig(),
+            spec_source=specs_stating(tmp_path, MANIFEST),
+            release_source=releases_for_tests(),
         )
     dispatcher: WriteDispatcher = application.state.write_dispatcher
 

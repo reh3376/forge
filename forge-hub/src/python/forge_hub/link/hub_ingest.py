@@ -3,10 +3,13 @@
 Replaces ``InMemoryServicer`` in the hub API. Differences:
 
 * ``Register`` is a door of admission (D-18, FB-256): the hub's one decision
-  (:mod:`forge_hub.admission`) admits the module on its approved specs with the manifest held
-  to them, or refuses it with one cause, counted and shown, and named to the module in the
-  answer and its trailer. The gate on the module's clock is declared with the class its
-  approved spec states, never the one the manifest sends (FB-427).
+  (:mod:`forge_hub.admission`) reads the agreement the module presents first (a contract
+  release both hold, its kind, its instance and its specs' hashes: D-15 T-3, FB-164), then
+  admits it on its approved specs with the manifest held to them, or refuses it with one cause,
+  counted and shown, and named to the module in the answer (with its reaction) and its trailer.
+  Every answer names the releases the hub holds, and an acceptance the release agreed. The gate
+  on the module's clock is declared with the class its approved spec states, never the one the
+  manifest sends (FB-427).
 * Records are not parked in an unbounded queue; they are buffered per
   session and handed to the :class:`~forge_hub.ingest.pipeline.IngestPipeline`
   in batches (``batch_size`` or end of stream, whichever comes first).
@@ -136,21 +139,25 @@ class HubIngestServicer(AdapterServiceServicer):
 
     async def register(
         self,
-        manifest_dict: dict[str, Any],
+        manifest: Any,
         *,
+        agreement: Any = None,
         spoke_time: SpokeTime | None = None,
         peer: str | None = None,
     ) -> dict[str, Any]:
-        manifest = proto_to_pydantic(manifest_dict, "AdapterManifest")
-        adapter_id = manifest.adapter_id
+        """One Register: ``manifest`` and ``agreement`` as they came (a ``forge.v1`` message or
+        its in-process mapping). The decision reads the agreement before it decodes the
+        manifest, so nothing a module presents is answered as an internal error."""
         now = self.clock()
         try:
-            admission = self.admissions.admit(manifest, Door.GRPC_REGISTER)
+            admission = self.admissions.admit(manifest, Door.GRPC_REGISTER, agreement=agreement)
         except AdmissionRefused as refused:
-            # Not admitted: on approved specs, with the manifest held to them, or not at all
-            # (D-18 AD-1, AD-3). A manifest with no time governance is refused here too, under
-            # the clock's own cause: there is no class to hold its clock to (P-7, FB-093).
+            # Not admitted: on a release both hold and approved specs, with the manifest held to
+            # them, or not at all (D-18 AD-1, AD-3; FB-164). A manifest with no time governance
+            # is refused here too: there is no class to hold its clock to (P-7, FB-093).
             return await self._refuse_admission(refused, now)
+        adapter_id = admission.adapter_id
+        held = [release.wire() for release in admission.held]
         governance = admission.manifest.time_governance
         # The clock is held to the class the approved spec states (FB-427); the decision has
         # held the manifest's to it, so the two are the same.
@@ -166,11 +173,15 @@ class HubIngestServicer(AdapterServiceServicer):
                 "message": str(refusal),
                 "session_id": "",
                 "refusal_cause": refusal.cause,
+                "held": held,
             }
         if changed:
             await self._announce(adapter_id, now)
 
-        result = await super().register(manifest_dict, peer=peer)
+        result = await self._open_session(
+            admission.manifest, peer=peer, agreement=admission.agreement
+        )
+        result["held"] = held
         if not result.get("accepted"):
             # a second Register while the module's session is active (FB-292): counted
             # with the other refusals, named in the trailer by the transport
@@ -185,8 +196,9 @@ class HubIngestServicer(AdapterServiceServicer):
                 logger.exception("on_registered callback failed for %s", adapter_id)
         result["message"] = (
             f"admitted on {admission.facts_spec.name} and {admission.module_spec.name} "
-            f"({admission.approval})"
+            f"({admission.approval}), contract release {admission.agreement.release}"
         )
+        result["agreed"] = admission.agreement.wire()
         return result
 
     async def configure(
@@ -329,7 +341,9 @@ class HubIngestServicer(AdapterServiceServicer):
         """
         adapter_id = refused.adapter_id
         if self._on_refused is not None:
-            health = refusal_health(refused, self._refusals_of(adapter_id), at)
+            health = refusal_health(
+                refused, self._refusals_of(adapter_id, refused.instance_id or ""), at
+            )
             try:
                 await _maybe_await(self._on_refused(refused, health))
             except Exception:  # pragma: no cover - callback is best effort
@@ -338,12 +352,21 @@ class HubIngestServicer(AdapterServiceServicer):
             "accepted": False,
             "message": str(refused),
             "session_id": "",
+            # the cause in the trailer, and in the answer with its reaction (FB-164)
             "refusal_cause": refused.cause,
+            "cause": refused.cause,
+            "reaction": refused.reaction,
+            "held": [release.wire() for release in refused.held],
         }
 
-    def _refusals_of(self, adapter_id: str) -> dict[str, int]:
-        """The module's refusals by cause: its clock's and its admission's."""
-        return {**self.gates.refused_requests(adapter_id), **self.admissions.refusals(adapter_id)}
+    def _refusals_of(self, adapter_id: str, instance_id: str | None = None) -> dict[str, int]:
+        """The module's refusals by cause: its clock's and its admission's. With ``instance_id``
+        (a module that holds a session) only that instance's admission refusals: another
+        caller's refusals under its id stay in the hub's record, by instance (FB-164)."""
+        return {
+            **self.gates.refused_requests(adapter_id),
+            **self.admissions.refusals(adapter_id, instance_id),
+        }
 
     def _latest_session(self, adapter_id: str) -> AdapterSession | None:
         for session in reversed(list(self._sessions.values())):
@@ -380,7 +403,10 @@ class HubIngestServicer(AdapterServiceServicer):
                 (at - session.created_at).total_seconds() if session is not None else 0.0
             ),
             clock=self.pipeline.offsets.stats(adapter_id),
-            refusals=self._refusals_of(adapter_id),
+            refusals=self._refusals_of(
+                adapter_id,
+                (session.instance_id or "") if session is not None else None,
+            ),
             last_refusal=str(refusal) if refusal is not None else None,
             clock_state=self.gates.state(adapter_id),
             clock_gate=self.gates.describe_gate(adapter_id),

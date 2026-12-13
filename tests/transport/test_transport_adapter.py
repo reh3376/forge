@@ -9,6 +9,7 @@ from forge_core.link.spoke_client import InMemoryChannel
 from forge_core.link.transport_adapter import GrpcTransportAdapter
 from forge_core.models.contextual_record import ContextualRecord
 from forge_hub.link.hub_server import InMemoryServicer, is_unguessable_session_id
+from tests.admission_specs import mes_presenting
 
 # ── Import WMS and MES adapters if available ──────────────────────────────
 
@@ -43,7 +44,9 @@ class TestWmsTransportAdapter:
     async def test_register_wms(self, servicer: InMemoryServicer) -> None:
         adapter = ForgeWmsAdapter()
         channel = InMemoryChannel(servicer)
-        transport = GrpcTransportAdapter(adapter=adapter, channel=channel)
+        transport = GrpcTransportAdapter(
+            adapter=adapter, channel=channel, presenting=mes_presenting(adapter.adapter_id)
+        )
 
         session_id = await transport.register()
         assert is_unguessable_session_id(session_id, "forge-wms")
@@ -56,7 +59,9 @@ class TestWmsTransportAdapter:
     ) -> None:
         adapter = ForgeWmsAdapter()
         channel = InMemoryChannel(servicer)
-        transport = GrpcTransportAdapter(adapter=adapter, channel=channel)
+        transport = GrpcTransportAdapter(
+            adapter=adapter, channel=channel, presenting=mes_presenting(adapter.adapter_id)
+        )
 
         await transport.register()
         await transport.configure(
@@ -88,7 +93,9 @@ class TestWmsTransportAdapter:
     async def test_health_check_wms(self, servicer: InMemoryServicer) -> None:
         adapter = ForgeWmsAdapter()
         channel = InMemoryChannel(servicer)
-        transport = GrpcTransportAdapter(adapter=adapter, channel=channel)
+        transport = GrpcTransportAdapter(
+            adapter=adapter, channel=channel, presenting=mes_presenting(adapter.adapter_id)
+        )
 
         await transport.register()
         await transport.configure(
@@ -116,7 +123,9 @@ class TestMesTransportAdapter:
     async def test_register_mes(self, servicer: InMemoryServicer) -> None:
         adapter = ForgeMesAdapter()
         channel = InMemoryChannel(servicer)
-        transport = GrpcTransportAdapter(adapter=adapter, channel=channel)
+        transport = GrpcTransportAdapter(
+            adapter=adapter, channel=channel, presenting=mes_presenting(adapter.adapter_id)
+        )
 
         session_id = await transport.register()
         assert is_unguessable_session_id(session_id, "forge-mes")
@@ -125,7 +134,9 @@ class TestMesTransportAdapter:
     async def test_full_lifecycle_mes(self, servicer: InMemoryServicer) -> None:
         adapter = ForgeMesAdapter()
         channel = InMemoryChannel(servicer)
-        transport = GrpcTransportAdapter(adapter=adapter, channel=channel)
+        transport = GrpcTransportAdapter(
+            adapter=adapter, channel=channel, presenting=mes_presenting(adapter.adapter_id)
+        )
 
         await transport.register()
         await transport.configure(
@@ -155,7 +166,9 @@ class TestMesTransportAdapter:
     async def test_close_mes(self, servicer: InMemoryServicer) -> None:
         adapter = ForgeMesAdapter()
         channel = InMemoryChannel(servicer)
-        transport = GrpcTransportAdapter(adapter=adapter, channel=channel)
+        transport = GrpcTransportAdapter(
+            adapter=adapter, channel=channel, presenting=mes_presenting(adapter.adapter_id)
+        )
 
         await transport.register()
         await transport.close()

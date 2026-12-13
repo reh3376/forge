@@ -7,7 +7,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from tests.admission_specs import hub_admissions
+from tests.admission_specs import hub_admissions, mes_presenting
 from tests.samples import module_manifest_path
 from tests.tls import self_signed
 
@@ -41,7 +41,7 @@ async def handshake(port: int, tls: ChannelTls | None) -> str:
     channel = GrpcChannel(f"localhost:{port}", tls=tls)
     await channel.connect()
     try:
-        spoke = SpokeClient(channel=channel)
+        spoke = SpokeClient(presenting=mes_presenting(), channel=channel)
         sid = await spoke.register(mes_manifest())
         await spoke.configure({"graphql_url": "http://mes/graphql"})
         await spoke.start()

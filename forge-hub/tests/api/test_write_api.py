@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 from tests.admission_specs import LINK_SERVER, register_over_grpc, running, specs_stating
+from tests.contract_releases import releases_for_tests
 
 from forge_core.link.spoke_callback import CALLBACK_PARAM, WriteDispatcher
 from forge_core.link.spoke_client import InMemoryChannel
@@ -71,7 +72,9 @@ def app(spoke: FakeSpoke, tmp_path):
     # and a module whose spec grants no write
     specs = specs_stating(tmp_path, _manifest("forge-mes"), _manifest("forge-wms", write=False))
     with patch.dict(os.environ, LINK_SERVER):
-        application = create_app(storage_config=StorageConfig(), spec_source=specs)
+        application = create_app(
+            storage_config=StorageConfig(), spec_source=specs, release_source=releases_for_tests()
+        )
         # Use the app's own capability gate but an in-memory channel.
         default: WriteDispatcher = application.state.write_dispatcher
         default._channel_factory = factory

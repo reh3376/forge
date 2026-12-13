@@ -31,6 +31,7 @@ import pytest
 
 from forge_core.clock_judgement import Reading
 from forge_core.link.serialization import pydantic_to_proto
+from forge_hub.admission import Admissions, SpecSource
 from forge_hub.ingest.pipeline import IngestPipeline
 from forge_hub.link.hub_ingest import HubIngestServicer
 from forge_hub.storage.record_store import MemoryRecordStore, StoreUnavailableError
@@ -39,6 +40,8 @@ from forge_ot.control import ControlDependencies
 from forge_ot.opcua_client.types import QualityCode
 from forge_ot.tag_engine.models import StandardTag
 from forge_ot.tag_engine.registry import TagRegistry
+from tests.admission_specs import agreement_for
+from tests.contract_releases import releases_for_tests
 
 PV, NAME = "SITE/LINE01/Machine01/State", "LINE01"
 T = datetime(2026, 6, 1, 8, tzinfo=UTC)
@@ -96,8 +99,17 @@ class Line:
         )
         self.judge = self.adapter.control_runtime.connections.judge(NAME)
         self.adapter.send_records_to(self.out.append)
-        self.hub = HubIngestServicer(IngestPipeline(fallback_sink=self.store), batch_size=100)
-        registered = await self.hub.register(pydantic_to_proto(self.adapter.manifest))
+        # the hub on the specs it carries and the test run's copy of the tree's contract
+        # release; the module presents its agreement as its SDK does (FB-164)
+        self.hub = HubIngestServicer(
+            IngestPipeline(fallback_sink=self.store),
+            batch_size=100,
+            admissions=Admissions(releases=releases_for_tests()),
+        )
+        registered = await self.hub.register(
+            pydantic_to_proto(self.adapter.manifest),
+            agreement=agreement_for(self.adapter.adapter_id, SpecSource()),
+        )
         assert registered["accepted"], registered
         self.session = registered["session_id"]
         await self.hub.configure(self.adapter.adapter_id, self.session, {})

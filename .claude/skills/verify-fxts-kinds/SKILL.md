@@ -15,14 +15,14 @@ description: "Check a change to what counts as a governed file (the kinds a gove
 
 | File | What the check covers in it |
 |---|---|
-| `forge-core/src/python/forge_core/fxts/locations.py` | `RULES` and `Rule.match`, `kind_of`, `matching_rules`, `is_governed_place`, `is_spec_name`, `SPEC_SUFFIXES`, `STRAY_SUFFIXES`, `NAMED_SUFFIXES`, `CONTRACT_FRAMEWORKS`, `FIXTURES`, `GOVERNED_KINDS`, `OTHER_KINDS` |
+| `forge-core/src/python/forge_core/fxts/locations.py` | `RULES` and `Rule.match`, `kind_of`, `matching_rules`, `is_governed_place`, `is_spec_name`, `SPEC_SUFFIXES`, `STRAY_SUFFIXES`, `NAMED_SUFFIXES`, `CONTRACT_FRAMEWORKS`, `FIXTURES`, `GOVERNED_KINDS`, `OTHER_KINDS`; the proto files at `forge-core/contract/proto/forge/v1/` and `buf.yaml` beside them; the contract releases (FB-164): `contract-release` (`releases/<semver>/release.json`), `frozen-proto` (`releases/<semver>/proto/forge/v<major>/*.proto`), `frozen-list` (`releases/<semver>/lists/*.list.json`) and the `releases` schema beside them |
 
 It does **not** cover what the gate does with a kind (`closed_set_problems`, `identity_problems` in `forge-hub/src/python/forge_hub/cli/governance.py`, tested in `forge-hub/tests/cli/test_governance_closed_set.py`), or whether git's file list is the repository's (that is git's).
 
-**Sync commit:** `044b9be3` (2026-11-24, the change that closed FB-268). See what changed since:
+**Sync commit:** this change (2026-12-13, FB-164's first part: the proto files moved to `contract/proto/forge/v1/`, `buf.gen.yaml` gone, and the contract releases' three kinds and their schema added); before it `044b9be3` (2026-11-24, the change that closed FB-268). See what changed since:
 
 ```bash
-git log --oneline 044b9be3..HEAD -- forge-core/src/python/forge_core/fxts/locations.py
+git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/fxts/locations.py
 ```
 
 If that prints commits you did not check, look before you trust a pass. Move the sync commit forward only after you have confirmed the check still describes the code.
@@ -33,15 +33,15 @@ If that prints commits you did not check, look before you trust a pass. Move the
 uv run pytest forge-core/tests/fxts/test_kinds.py -q
 ```
 
-Well under a second. The expected result at the sync commit is `9 passed`.
+Well under a second. The expected result at the sync commit is `11 passed`. Until the move of the proto files is staged, `test_the_repository_today_has_nothing_unknown_or_stray` also lists their old flat paths, which git's index still holds.
 
 ## What it does, and why a pass is a proof here
 
 - `kind_of` reads only the path, and the rules look at four things in it: the owner folder, the folders under `fxts` or the contract, the depth, and the file name.
-- **The grid** crosses every owner (the hub, a module, a hidden folder that is no module), every folder a rule names and some it does not (an unknown framework, a folder nested one deeper than any rule allows), and every file name a rule names, each in every place, plus hidden files, `.DS_Store` and plain files: about 2,800 paths. `test_the_grid_reaches_every_rule_and_every_kind` fails when a rule or a kind is added that the grid does not reach.
+- **The grid** crosses every owner (the hub, a module, a hidden folder that is no module), every folder a rule names and some it does not (an unknown framework, a folder nested one deeper than any rule allows, the proto's old flat folder, release folders named `1.0.0`, `10.2.30` and, outside strict semver, `01.0.0`, `1.0`, `1.0.0-rc1`, `schema` and `x`, a frozen proto one folder too deep or under `v0`), and every file name a rule names, each in every place, plus hidden files, `.DS_Store` and plain files: about 4,400 paths. `test_the_grid_reaches_every_rule_and_every_kind` fails when a rule or a kind is added that the grid does not reach.
 - **Two answers for every path:** `kind_of`, and `oracle` in the test, written a second time with plain conditions instead of the rules' patterns. They must agree; and no path may match two rules (`matching_rules`).
 - **The real tree:** no file the repository holds today is `unknown` or `stray`.
-- **Able to fail:** four broken rule sets must each be caught with the path that shows it: the API rule without its naming rule (as the old `*.json` glob was), object schemas allowed one folder deeper, an index rule that overlaps the real one, a placeholder rule that reaches the proto folder.
+- **Able to fail:** six broken rule sets must each be caught with the path that shows it: the API rule without its naming rule (as the old `*.json` glob was), object schemas allowed one folder deeper, an index rule that overlaps the real one, a placeholder rule that reaches the proto folder, a release document in a folder of any name, a frozen proto file one folder deeper.
 
 A pass covers the rules as written, for every combination of the four things they read.
 

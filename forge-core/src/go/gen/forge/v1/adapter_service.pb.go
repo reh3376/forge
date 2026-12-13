@@ -38,17 +38,79 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type RegisterRequest struct {
+// A contract release: one governed document in forge-core/contract/releases naming the hash
+// of every proto file and of every governed list whose values cross the wire (D-17 §12).
+type ContractRelease struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Manifest      *AdapterManifest       `protobuf:"bytes,1,opt,name=manifest,proto3" json:"manifest,omitempty"`
-	SpokeTime     *SpokeTime             `protobuf:"bytes,2,opt,name=spoke_time,json=spokeTime,proto3" json:"spoke_time,omitempty"` // T1 of the time exchange (one clock, FB-092)
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"` // strict semver; its major is the package's
+	Hash          string                 `protobuf:"bytes,2,opt,name=hash,proto3" json:"hash,omitempty"` // the release document's spec_hash, 64 lowercase hex
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
+func (x *ContractRelease) Reset() {
+	*x = ContractRelease{}
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ContractRelease) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ContractRelease) ProtoMessage() {}
+
+func (x *ContractRelease) ProtoReflect() protoreflect.Message {
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ContractRelease.ProtoReflect.Descriptor instead.
+func (*ContractRelease) Descriptor() ([]byte, []int) {
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *ContractRelease) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ContractRelease) GetHash() string {
+	if x != nil {
+		return x.Hash
+	}
+	return ""
+}
+
+// The module presents its manifest and the agreement (D-15 Q-3, T-3, T-4): the releases it
+// holds, its kind, its instance and the hashes of its two specs. The hub reads the agreement
+// before it decodes the manifest.
+type RegisterRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Manifest       *AdapterManifest       `protobuf:"bytes,1,opt,name=manifest,proto3" json:"manifest,omitempty"`
+	SpokeTime      *SpokeTime             `protobuf:"bytes,2,opt,name=spoke_time,json=spokeTime,proto3" json:"spoke_time,omitempty"`                  // T1 of the time exchange (one clock, FB-092)
+	Releases       []*ContractRelease     `protobuf:"bytes,3,rep,name=releases,proto3" json:"releases,omitempty"`                                     // every release of this major the module holds
+	Kind           string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                             // a value of the governed list participant-kinds
+	InstanceId     string                 `protobuf:"bytes,5,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`               // the running process: a name of forge_core.trust.ids.NAME
+	FactsSpecHash  string                 `protobuf:"bytes,6,opt,name=facts_spec_hash,json=factsSpecHash,proto3" json:"facts_spec_hash,omitempty"`    // the module's FACTS spec's recorded hash, 64 lowercase hex
+	ModuleSpecHash string                 `protobuf:"bytes,7,opt,name=module_spec_hash,json=moduleSpecHash,proto3" json:"module_spec_hash,omitempty"` // the module's module spec's recorded hash, 64 lowercase hex
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
 func (x *RegisterRequest) Reset() {
 	*x = RegisterRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[0]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -60,7 +122,7 @@ func (x *RegisterRequest) String() string {
 func (*RegisterRequest) ProtoMessage() {}
 
 func (x *RegisterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[0]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -73,7 +135,7 @@ func (x *RegisterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterRequest.ProtoReflect.Descriptor instead.
 func (*RegisterRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{0}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *RegisterRequest) GetManifest() *AdapterManifest {
@@ -90,19 +152,58 @@ func (x *RegisterRequest) GetSpokeTime() *SpokeTime {
 	return nil
 }
 
+func (x *RegisterRequest) GetReleases() []*ContractRelease {
+	if x != nil {
+		return x.Releases
+	}
+	return nil
+}
+
+func (x *RegisterRequest) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *RegisterRequest) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
+func (x *RegisterRequest) GetFactsSpecHash() string {
+	if x != nil {
+		return x.FactsSpecHash
+	}
+	return ""
+}
+
+func (x *RegisterRequest) GetModuleSpecHash() string {
+	if x != nil {
+		return x.ModuleSpecHash
+	}
+	return ""
+}
+
 type RegisterResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Accepted      bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
 	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`                      // human-readable status or rejection reason
 	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"` // hub-assigned session ID for this adapter
 	HubTime       *HubTime               `protobuf:"bytes,4,opt,name=hub_time,json=hubTime,proto3" json:"hub_time,omitempty"`       // T2 and T3 of the time exchange (FB-092)
+	Agreed        *ContractRelease       `protobuf:"bytes,5,opt,name=agreed,proto3" json:"agreed,omitempty"`                        // on acceptance: the highest release both hold
+	Cause         string                 `protobuf:"bytes,6,opt,name=cause,proto3" json:"cause,omitempty"`                          // a value of admission-refusals, set exactly on an admission refusal
+	Reaction      string                 `protobuf:"bytes,7,opt,name=reaction,proto3" json:"reaction,omitempty"`                    // that cause's reaction
+	Held          []*ContractRelease     `protobuf:"bytes,8,rep,name=held,proto3" json:"held,omitempty"`                            // on every answer: the releases the hub holds
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RegisterResponse) Reset() {
 	*x = RegisterResponse{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[1]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -114,7 +215,7 @@ func (x *RegisterResponse) String() string {
 func (*RegisterResponse) ProtoMessage() {}
 
 func (x *RegisterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[1]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -127,7 +228,7 @@ func (x *RegisterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterResponse.ProtoReflect.Descriptor instead.
 func (*RegisterResponse) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{1}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *RegisterResponse) GetAccepted() bool {
@@ -158,6 +259,34 @@ func (x *RegisterResponse) GetHubTime() *HubTime {
 	return nil
 }
 
+func (x *RegisterResponse) GetAgreed() *ContractRelease {
+	if x != nil {
+		return x.Agreed
+	}
+	return nil
+}
+
+func (x *RegisterResponse) GetCause() string {
+	if x != nil {
+		return x.Cause
+	}
+	return ""
+}
+
+func (x *RegisterResponse) GetReaction() string {
+	if x != nil {
+		return x.Reaction
+	}
+	return ""
+}
+
+func (x *RegisterResponse) GetHeld() []*ContractRelease {
+	if x != nil {
+		return x.Held
+	}
+	return nil
+}
+
 type ConfigureRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	AdapterId string                 `protobuf:"bytes,1,opt,name=adapter_id,json=adapterId,proto3" json:"adapter_id,omitempty"`
@@ -170,7 +299,7 @@ type ConfigureRequest struct {
 
 func (x *ConfigureRequest) Reset() {
 	*x = ConfigureRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[2]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -182,7 +311,7 @@ func (x *ConfigureRequest) String() string {
 func (*ConfigureRequest) ProtoMessage() {}
 
 func (x *ConfigureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[2]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -195,7 +324,7 @@ func (x *ConfigureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigureRequest.ProtoReflect.Descriptor instead.
 func (*ConfigureRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{2}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ConfigureRequest) GetAdapterId() string {
@@ -229,7 +358,7 @@ type ConfigureResponse struct {
 
 func (x *ConfigureResponse) Reset() {
 	*x = ConfigureResponse{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[3]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -241,7 +370,7 @@ func (x *ConfigureResponse) String() string {
 func (*ConfigureResponse) ProtoMessage() {}
 
 func (x *ConfigureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[3]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -254,7 +383,7 @@ func (x *ConfigureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigureResponse.ProtoReflect.Descriptor instead.
 func (*ConfigureResponse) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{3}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ConfigureResponse) GetSuccess() bool {
@@ -281,7 +410,7 @@ type StartRequest struct {
 
 func (x *StartRequest) Reset() {
 	*x = StartRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[4]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -293,7 +422,7 @@ func (x *StartRequest) String() string {
 func (*StartRequest) ProtoMessage() {}
 
 func (x *StartRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[4]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -306,7 +435,7 @@ func (x *StartRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartRequest.ProtoReflect.Descriptor instead.
 func (*StartRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{4}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *StartRequest) GetAdapterId() string {
@@ -333,7 +462,7 @@ type StartResponse struct {
 
 func (x *StartResponse) Reset() {
 	*x = StartResponse{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[5]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -345,7 +474,7 @@ func (x *StartResponse) String() string {
 func (*StartResponse) ProtoMessage() {}
 
 func (x *StartResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[5]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -358,7 +487,7 @@ func (x *StartResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartResponse.ProtoReflect.Descriptor instead.
 func (*StartResponse) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{5}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *StartResponse) GetSuccess() bool {
@@ -386,7 +515,7 @@ type StopRequest struct {
 
 func (x *StopRequest) Reset() {
 	*x = StopRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[6]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -398,7 +527,7 @@ func (x *StopRequest) String() string {
 func (*StopRequest) ProtoMessage() {}
 
 func (x *StopRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[6]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -411,7 +540,7 @@ func (x *StopRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopRequest.ProtoReflect.Descriptor instead.
 func (*StopRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{6}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *StopRequest) GetAdapterId() string {
@@ -446,7 +575,7 @@ type StopResponse struct {
 
 func (x *StopResponse) Reset() {
 	*x = StopResponse{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[7]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -458,7 +587,7 @@ func (x *StopResponse) String() string {
 func (*StopResponse) ProtoMessage() {}
 
 func (x *StopResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[7]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -471,7 +600,7 @@ func (x *StopResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopResponse.ProtoReflect.Descriptor instead.
 func (*StopResponse) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{7}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *StopResponse) GetSuccess() bool {
@@ -508,7 +637,7 @@ type HealthRequest struct {
 
 func (x *HealthRequest) Reset() {
 	*x = HealthRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[8]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -520,7 +649,7 @@ func (x *HealthRequest) String() string {
 func (*HealthRequest) ProtoMessage() {}
 
 func (x *HealthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[8]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -533,7 +662,7 @@ func (x *HealthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthRequest.ProtoReflect.Descriptor instead.
 func (*HealthRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{8}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *HealthRequest) GetAdapterId() string {
@@ -568,7 +697,7 @@ type CollectRequest struct {
 
 func (x *CollectRequest) Reset() {
 	*x = CollectRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[9]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -580,7 +709,7 @@ func (x *CollectRequest) String() string {
 func (*CollectRequest) ProtoMessage() {}
 
 func (x *CollectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[9]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -593,7 +722,7 @@ func (x *CollectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CollectRequest.ProtoReflect.Descriptor instead.
 func (*CollectRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{9}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CollectRequest) GetAdapterId() string {
@@ -628,7 +757,7 @@ type SubscribeRequest struct {
 
 func (x *SubscribeRequest) Reset() {
 	*x = SubscribeRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[10]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -640,7 +769,7 @@ func (x *SubscribeRequest) String() string {
 func (*SubscribeRequest) ProtoMessage() {}
 
 func (x *SubscribeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[10]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -653,7 +782,7 @@ func (x *SubscribeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscribeRequest.ProtoReflect.Descriptor instead.
 func (*SubscribeRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{10}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SubscribeRequest) GetAdapterId() string {
@@ -688,7 +817,7 @@ type UnsubscribeRequest struct {
 
 func (x *UnsubscribeRequest) Reset() {
 	*x = UnsubscribeRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[11]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -700,7 +829,7 @@ func (x *UnsubscribeRequest) String() string {
 func (*UnsubscribeRequest) ProtoMessage() {}
 
 func (x *UnsubscribeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[11]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -713,7 +842,7 @@ func (x *UnsubscribeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsubscribeRequest.ProtoReflect.Descriptor instead.
 func (*UnsubscribeRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{11}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *UnsubscribeRequest) GetAdapterId() string {
@@ -747,7 +876,7 @@ type UnsubscribeResponse struct {
 
 func (x *UnsubscribeResponse) Reset() {
 	*x = UnsubscribeResponse{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[12]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -759,7 +888,7 @@ func (x *UnsubscribeResponse) String() string {
 func (*UnsubscribeResponse) ProtoMessage() {}
 
 func (x *UnsubscribeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[12]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -772,7 +901,7 @@ func (x *UnsubscribeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsubscribeResponse.ProtoReflect.Descriptor instead.
 func (*UnsubscribeResponse) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{12}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *UnsubscribeResponse) GetSuccess() bool {
@@ -801,7 +930,7 @@ type IngestResponse struct {
 
 func (x *IngestResponse) Reset() {
 	*x = IngestResponse{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[13]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -813,7 +942,7 @@ func (x *IngestResponse) String() string {
 func (*IngestResponse) ProtoMessage() {}
 
 func (x *IngestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[13]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -826,7 +955,7 @@ func (x *IngestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IngestResponse.ProtoReflect.Descriptor instead.
 func (*IngestResponse) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{13}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *IngestResponse) GetRecordsReceived() int64 {
@@ -880,7 +1009,7 @@ type WriteRequest struct {
 
 func (x *WriteRequest) Reset() {
 	*x = WriteRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[14]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -892,7 +1021,7 @@ func (x *WriteRequest) String() string {
 func (*WriteRequest) ProtoMessage() {}
 
 func (x *WriteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[14]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -905,7 +1034,7 @@ func (x *WriteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteRequest.ProtoReflect.Descriptor instead.
 func (*WriteRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{14}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *WriteRequest) GetAdapterId() string {
@@ -1049,7 +1178,7 @@ type WriteResponse struct {
 
 func (x *WriteResponse) Reset() {
 	*x = WriteResponse{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[15]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1061,7 +1190,7 @@ func (x *WriteResponse) String() string {
 func (*WriteResponse) ProtoMessage() {}
 
 func (x *WriteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[15]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1074,7 +1203,7 @@ func (x *WriteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteResponse.ProtoReflect.Descriptor instead.
 func (*WriteResponse) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{15}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *WriteResponse) GetSuccess() bool {
@@ -1112,7 +1241,7 @@ type BackfillRequest struct {
 
 func (x *BackfillRequest) Reset() {
 	*x = BackfillRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[16]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1124,7 +1253,7 @@ func (x *BackfillRequest) String() string {
 func (*BackfillRequest) ProtoMessage() {}
 
 func (x *BackfillRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[16]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1137,7 +1266,7 @@ func (x *BackfillRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackfillRequest.ProtoReflect.Descriptor instead.
 func (*BackfillRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{16}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *BackfillRequest) GetAdapterId() string {
@@ -1192,7 +1321,7 @@ type DiscoverRequest struct {
 
 func (x *DiscoverRequest) Reset() {
 	*x = DiscoverRequest{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[17]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1204,7 +1333,7 @@ func (x *DiscoverRequest) String() string {
 func (*DiscoverRequest) ProtoMessage() {}
 
 func (x *DiscoverRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[17]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1217,7 +1346,7 @@ func (x *DiscoverRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscoverRequest.ProtoReflect.Descriptor instead.
 func (*DiscoverRequest) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{17}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *DiscoverRequest) GetAdapterId() string {
@@ -1243,7 +1372,7 @@ type DiscoverResponse struct {
 
 func (x *DiscoverResponse) Reset() {
 	*x = DiscoverResponse{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[18]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1255,7 +1384,7 @@ func (x *DiscoverResponse) String() string {
 func (*DiscoverResponse) ProtoMessage() {}
 
 func (x *DiscoverResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[18]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1268,7 +1397,7 @@ func (x *DiscoverResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscoverResponse.ProtoReflect.Descriptor instead.
 func (*DiscoverResponse) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{18}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DiscoverResponse) GetTags() []*TagDescriptor {
@@ -1292,7 +1421,7 @@ type TagDescriptor struct {
 
 func (x *TagDescriptor) Reset() {
 	*x = TagDescriptor{}
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[19]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1304,7 +1433,7 @@ func (x *TagDescriptor) String() string {
 func (*TagDescriptor) ProtoMessage() {}
 
 func (x *TagDescriptor) ProtoReflect() protoreflect.Message {
-	mi := &file_forge_v1_adapter_service_proto_msgTypes[19]
+	mi := &file_forge_v1_adapter_service_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1317,7 +1446,7 @@ func (x *TagDescriptor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TagDescriptor.ProtoReflect.Descriptor instead.
 func (*TagDescriptor) Descriptor() ([]byte, []int) {
-	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{19}
+	return file_forge_v1_adapter_service_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *TagDescriptor) GetTagPath() string {
@@ -1359,17 +1488,30 @@ var File_forge_v1_adapter_service_proto protoreflect.FileDescriptor
 
 const file_forge_v1_adapter_service_proto_rawDesc = "" +
 	"\n" +
-	"\x1eforge/v1/adapter_service.proto\x12\bforge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a forge/v1/contextual_record.proto\x1a\x16forge/v1/adapter.proto\"|\n" +
+	"\x1eforge/v1/adapter_service.proto\x12\bforge.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a forge/v1/contextual_record.proto\x1a\x16forge/v1/adapter.proto\"9\n" +
+	"\x0fContractRelease\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04hash\x18\x02 \x01(\tR\x04hash\"\xba\x02\n" +
 	"\x0fRegisterRequest\x125\n" +
 	"\bmanifest\x18\x01 \x01(\v2\x19.forge.v1.AdapterManifestR\bmanifest\x122\n" +
 	"\n" +
-	"spoke_time\x18\x02 \x01(\v2\x13.forge.v1.SpokeTimeR\tspokeTime\"\x95\x01\n" +
+	"spoke_time\x18\x02 \x01(\v2\x13.forge.v1.SpokeTimeR\tspokeTime\x125\n" +
+	"\breleases\x18\x03 \x03(\v2\x19.forge.v1.ContractReleaseR\breleases\x12\x12\n" +
+	"\x04kind\x18\x04 \x01(\tR\x04kind\x12\x1f\n" +
+	"\vinstance_id\x18\x05 \x01(\tR\n" +
+	"instanceId\x12&\n" +
+	"\x0ffacts_spec_hash\x18\x06 \x01(\tR\rfactsSpecHash\x12(\n" +
+	"\x10module_spec_hash\x18\a \x01(\tR\x0emoduleSpecHash\"\xa9\x02\n" +
 	"\x10RegisterResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x03 \x01(\tR\tsessionId\x12,\n" +
-	"\bhub_time\x18\x04 \x01(\v2\x11.forge.v1.HubTimeR\ahubTime\"\xcb\x01\n" +
+	"\bhub_time\x18\x04 \x01(\v2\x11.forge.v1.HubTimeR\ahubTime\x121\n" +
+	"\x06agreed\x18\x05 \x01(\v2\x19.forge.v1.ContractReleaseR\x06agreed\x12\x14\n" +
+	"\x05cause\x18\x06 \x01(\tR\x05cause\x12\x1a\n" +
+	"\breaction\x18\a \x01(\tR\breaction\x12-\n" +
+	"\x04held\x18\b \x03(\v2\x19.forge.v1.ContractReleaseR\x04held\"\xcb\x01\n" +
 	"\x10ConfigureRequest\x12\x1d\n" +
 	"\n" +
 	"adapter_id\x18\x01 \x01(\tR\tadapterId\x12\x1d\n" +
@@ -1505,78 +1647,82 @@ func file_forge_v1_adapter_service_proto_rawDescGZIP() []byte {
 	return file_forge_v1_adapter_service_proto_rawDescData
 }
 
-var file_forge_v1_adapter_service_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_forge_v1_adapter_service_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_forge_v1_adapter_service_proto_goTypes = []any{
-	(*RegisterRequest)(nil),       // 0: forge.v1.RegisterRequest
-	(*RegisterResponse)(nil),      // 1: forge.v1.RegisterResponse
-	(*ConfigureRequest)(nil),      // 2: forge.v1.ConfigureRequest
-	(*ConfigureResponse)(nil),     // 3: forge.v1.ConfigureResponse
-	(*StartRequest)(nil),          // 4: forge.v1.StartRequest
-	(*StartResponse)(nil),         // 5: forge.v1.StartResponse
-	(*StopRequest)(nil),           // 6: forge.v1.StopRequest
-	(*StopResponse)(nil),          // 7: forge.v1.StopResponse
-	(*HealthRequest)(nil),         // 8: forge.v1.HealthRequest
-	(*CollectRequest)(nil),        // 9: forge.v1.CollectRequest
-	(*SubscribeRequest)(nil),      // 10: forge.v1.SubscribeRequest
-	(*UnsubscribeRequest)(nil),    // 11: forge.v1.UnsubscribeRequest
-	(*UnsubscribeResponse)(nil),   // 12: forge.v1.UnsubscribeResponse
-	(*IngestResponse)(nil),        // 13: forge.v1.IngestResponse
-	(*WriteRequest)(nil),          // 14: forge.v1.WriteRequest
-	(*WriteResponse)(nil),         // 15: forge.v1.WriteResponse
-	(*BackfillRequest)(nil),       // 16: forge.v1.BackfillRequest
-	(*DiscoverRequest)(nil),       // 17: forge.v1.DiscoverRequest
-	(*DiscoverResponse)(nil),      // 18: forge.v1.DiscoverResponse
-	(*TagDescriptor)(nil),         // 19: forge.v1.TagDescriptor
-	nil,                           // 20: forge.v1.ConfigureRequest.ParamsEntry
-	(*AdapterManifest)(nil),       // 21: forge.v1.AdapterManifest
-	(*SpokeTime)(nil),             // 22: forge.v1.SpokeTime
-	(*HubTime)(nil),               // 23: forge.v1.HubTime
-	(*ContextualRecord)(nil),      // 24: forge.v1.ContextualRecord
-	(*timestamppb.Timestamp)(nil), // 25: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),       // 26: google.protobuf.Struct
-	(*AdapterHealth)(nil),         // 27: forge.v1.AdapterHealth
+	(*ContractRelease)(nil),       // 0: forge.v1.ContractRelease
+	(*RegisterRequest)(nil),       // 1: forge.v1.RegisterRequest
+	(*RegisterResponse)(nil),      // 2: forge.v1.RegisterResponse
+	(*ConfigureRequest)(nil),      // 3: forge.v1.ConfigureRequest
+	(*ConfigureResponse)(nil),     // 4: forge.v1.ConfigureResponse
+	(*StartRequest)(nil),          // 5: forge.v1.StartRequest
+	(*StartResponse)(nil),         // 6: forge.v1.StartResponse
+	(*StopRequest)(nil),           // 7: forge.v1.StopRequest
+	(*StopResponse)(nil),          // 8: forge.v1.StopResponse
+	(*HealthRequest)(nil),         // 9: forge.v1.HealthRequest
+	(*CollectRequest)(nil),        // 10: forge.v1.CollectRequest
+	(*SubscribeRequest)(nil),      // 11: forge.v1.SubscribeRequest
+	(*UnsubscribeRequest)(nil),    // 12: forge.v1.UnsubscribeRequest
+	(*UnsubscribeResponse)(nil),   // 13: forge.v1.UnsubscribeResponse
+	(*IngestResponse)(nil),        // 14: forge.v1.IngestResponse
+	(*WriteRequest)(nil),          // 15: forge.v1.WriteRequest
+	(*WriteResponse)(nil),         // 16: forge.v1.WriteResponse
+	(*BackfillRequest)(nil),       // 17: forge.v1.BackfillRequest
+	(*DiscoverRequest)(nil),       // 18: forge.v1.DiscoverRequest
+	(*DiscoverResponse)(nil),      // 19: forge.v1.DiscoverResponse
+	(*TagDescriptor)(nil),         // 20: forge.v1.TagDescriptor
+	nil,                           // 21: forge.v1.ConfigureRequest.ParamsEntry
+	(*AdapterManifest)(nil),       // 22: forge.v1.AdapterManifest
+	(*SpokeTime)(nil),             // 23: forge.v1.SpokeTime
+	(*HubTime)(nil),               // 24: forge.v1.HubTime
+	(*ContextualRecord)(nil),      // 25: forge.v1.ContextualRecord
+	(*timestamppb.Timestamp)(nil), // 26: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),       // 27: google.protobuf.Struct
+	(*AdapterHealth)(nil),         // 28: forge.v1.AdapterHealth
 }
 var file_forge_v1_adapter_service_proto_depIdxs = []int32{
-	21, // 0: forge.v1.RegisterRequest.manifest:type_name -> forge.v1.AdapterManifest
-	22, // 1: forge.v1.RegisterRequest.spoke_time:type_name -> forge.v1.SpokeTime
-	23, // 2: forge.v1.RegisterResponse.hub_time:type_name -> forge.v1.HubTime
-	20, // 3: forge.v1.ConfigureRequest.params:type_name -> forge.v1.ConfigureRequest.ParamsEntry
-	22, // 4: forge.v1.HealthRequest.spoke_time:type_name -> forge.v1.SpokeTime
-	23, // 5: forge.v1.IngestResponse.hub_time:type_name -> forge.v1.HubTime
-	24, // 6: forge.v1.WriteResponse.readback:type_name -> forge.v1.ContextualRecord
-	25, // 7: forge.v1.BackfillRequest.start_time:type_name -> google.protobuf.Timestamp
-	25, // 8: forge.v1.BackfillRequest.end_time:type_name -> google.protobuf.Timestamp
-	19, // 9: forge.v1.DiscoverResponse.tags:type_name -> forge.v1.TagDescriptor
-	26, // 10: forge.v1.TagDescriptor.metadata:type_name -> google.protobuf.Struct
-	0,  // 11: forge.v1.AdapterService.Register:input_type -> forge.v1.RegisterRequest
-	2,  // 12: forge.v1.AdapterService.Configure:input_type -> forge.v1.ConfigureRequest
-	4,  // 13: forge.v1.AdapterService.Start:input_type -> forge.v1.StartRequest
-	6,  // 14: forge.v1.AdapterService.Stop:input_type -> forge.v1.StopRequest
-	8,  // 15: forge.v1.AdapterService.Health:input_type -> forge.v1.HealthRequest
-	24, // 16: forge.v1.AdapterService.Ingest:input_type -> forge.v1.ContextualRecord
-	9,  // 17: forge.v1.AdapterService.Collect:input_type -> forge.v1.CollectRequest
-	10, // 18: forge.v1.AdapterService.Subscribe:input_type -> forge.v1.SubscribeRequest
-	11, // 19: forge.v1.AdapterService.Unsubscribe:input_type -> forge.v1.UnsubscribeRequest
-	14, // 20: forge.v1.AdapterService.Write:input_type -> forge.v1.WriteRequest
-	16, // 21: forge.v1.AdapterService.Backfill:input_type -> forge.v1.BackfillRequest
-	17, // 22: forge.v1.AdapterService.Discover:input_type -> forge.v1.DiscoverRequest
-	1,  // 23: forge.v1.AdapterService.Register:output_type -> forge.v1.RegisterResponse
-	3,  // 24: forge.v1.AdapterService.Configure:output_type -> forge.v1.ConfigureResponse
-	5,  // 25: forge.v1.AdapterService.Start:output_type -> forge.v1.StartResponse
-	7,  // 26: forge.v1.AdapterService.Stop:output_type -> forge.v1.StopResponse
-	27, // 27: forge.v1.AdapterService.Health:output_type -> forge.v1.AdapterHealth
-	13, // 28: forge.v1.AdapterService.Ingest:output_type -> forge.v1.IngestResponse
-	24, // 29: forge.v1.AdapterService.Collect:output_type -> forge.v1.ContextualRecord
-	24, // 30: forge.v1.AdapterService.Subscribe:output_type -> forge.v1.ContextualRecord
-	12, // 31: forge.v1.AdapterService.Unsubscribe:output_type -> forge.v1.UnsubscribeResponse
-	15, // 32: forge.v1.AdapterService.Write:output_type -> forge.v1.WriteResponse
-	24, // 33: forge.v1.AdapterService.Backfill:output_type -> forge.v1.ContextualRecord
-	18, // 34: forge.v1.AdapterService.Discover:output_type -> forge.v1.DiscoverResponse
-	23, // [23:35] is the sub-list for method output_type
-	11, // [11:23] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	22, // 0: forge.v1.RegisterRequest.manifest:type_name -> forge.v1.AdapterManifest
+	23, // 1: forge.v1.RegisterRequest.spoke_time:type_name -> forge.v1.SpokeTime
+	0,  // 2: forge.v1.RegisterRequest.releases:type_name -> forge.v1.ContractRelease
+	24, // 3: forge.v1.RegisterResponse.hub_time:type_name -> forge.v1.HubTime
+	0,  // 4: forge.v1.RegisterResponse.agreed:type_name -> forge.v1.ContractRelease
+	0,  // 5: forge.v1.RegisterResponse.held:type_name -> forge.v1.ContractRelease
+	21, // 6: forge.v1.ConfigureRequest.params:type_name -> forge.v1.ConfigureRequest.ParamsEntry
+	23, // 7: forge.v1.HealthRequest.spoke_time:type_name -> forge.v1.SpokeTime
+	24, // 8: forge.v1.IngestResponse.hub_time:type_name -> forge.v1.HubTime
+	25, // 9: forge.v1.WriteResponse.readback:type_name -> forge.v1.ContextualRecord
+	26, // 10: forge.v1.BackfillRequest.start_time:type_name -> google.protobuf.Timestamp
+	26, // 11: forge.v1.BackfillRequest.end_time:type_name -> google.protobuf.Timestamp
+	20, // 12: forge.v1.DiscoverResponse.tags:type_name -> forge.v1.TagDescriptor
+	27, // 13: forge.v1.TagDescriptor.metadata:type_name -> google.protobuf.Struct
+	1,  // 14: forge.v1.AdapterService.Register:input_type -> forge.v1.RegisterRequest
+	3,  // 15: forge.v1.AdapterService.Configure:input_type -> forge.v1.ConfigureRequest
+	5,  // 16: forge.v1.AdapterService.Start:input_type -> forge.v1.StartRequest
+	7,  // 17: forge.v1.AdapterService.Stop:input_type -> forge.v1.StopRequest
+	9,  // 18: forge.v1.AdapterService.Health:input_type -> forge.v1.HealthRequest
+	25, // 19: forge.v1.AdapterService.Ingest:input_type -> forge.v1.ContextualRecord
+	10, // 20: forge.v1.AdapterService.Collect:input_type -> forge.v1.CollectRequest
+	11, // 21: forge.v1.AdapterService.Subscribe:input_type -> forge.v1.SubscribeRequest
+	12, // 22: forge.v1.AdapterService.Unsubscribe:input_type -> forge.v1.UnsubscribeRequest
+	15, // 23: forge.v1.AdapterService.Write:input_type -> forge.v1.WriteRequest
+	17, // 24: forge.v1.AdapterService.Backfill:input_type -> forge.v1.BackfillRequest
+	18, // 25: forge.v1.AdapterService.Discover:input_type -> forge.v1.DiscoverRequest
+	2,  // 26: forge.v1.AdapterService.Register:output_type -> forge.v1.RegisterResponse
+	4,  // 27: forge.v1.AdapterService.Configure:output_type -> forge.v1.ConfigureResponse
+	6,  // 28: forge.v1.AdapterService.Start:output_type -> forge.v1.StartResponse
+	8,  // 29: forge.v1.AdapterService.Stop:output_type -> forge.v1.StopResponse
+	28, // 30: forge.v1.AdapterService.Health:output_type -> forge.v1.AdapterHealth
+	14, // 31: forge.v1.AdapterService.Ingest:output_type -> forge.v1.IngestResponse
+	25, // 32: forge.v1.AdapterService.Collect:output_type -> forge.v1.ContextualRecord
+	25, // 33: forge.v1.AdapterService.Subscribe:output_type -> forge.v1.ContextualRecord
+	13, // 34: forge.v1.AdapterService.Unsubscribe:output_type -> forge.v1.UnsubscribeResponse
+	16, // 35: forge.v1.AdapterService.Write:output_type -> forge.v1.WriteResponse
+	25, // 36: forge.v1.AdapterService.Backfill:output_type -> forge.v1.ContextualRecord
+	19, // 37: forge.v1.AdapterService.Discover:output_type -> forge.v1.DiscoverResponse
+	26, // [26:38] is the sub-list for method output_type
+	14, // [14:26] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_forge_v1_adapter_service_proto_init() }
@@ -1586,7 +1732,7 @@ func file_forge_v1_adapter_service_proto_init() {
 	}
 	file_forge_v1_contextual_record_proto_init()
 	file_forge_v1_adapter_proto_init()
-	file_forge_v1_adapter_service_proto_msgTypes[14].OneofWrappers = []any{
+	file_forge_v1_adapter_service_proto_msgTypes[15].OneofWrappers = []any{
 		(*WriteRequest_NumberValue)(nil),
 		(*WriteRequest_StringValue)(nil),
 		(*WriteRequest_BoolValue)(nil),
@@ -1600,7 +1746,7 @@ func file_forge_v1_adapter_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_forge_v1_adapter_service_proto_rawDesc), len(file_forge_v1_adapter_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   21,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

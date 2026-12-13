@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "forge://fxts/releases/v0.1.0",
+  "title": "Contract release",
+  "description": "A contract release: one governed document per release in forge-core/contract/releases/<release>/release.json, naming the hash of every proto file of its package and the spec_hash of every governed list whose values cross the wire, and which coded field each list governs (D-17 §12; D-15 Q-2, Q-3, T-3; FB-164). Sender: forge-core, where the owner approves its hash. Transmission: in the contract that every hub and module package carries, beside frozen copies of every file it names (proto/<path>, lists/<list>.list.json). Receiver: the one reader in forge_core.releases, used by the hub and by the module SDK: a release is held only when this document reads strictly, verifies, is approved, is named as its folder and as strict semver whose major is its package's, every frozen copy it names is in form and has the named hash, and every entry of each carried list has the carried member; a module and its hub agree the highest release both hold when the module registers. That a release is an addition to the one before it, and that each carried field is a string field of its proto, is proved where a release is made (forge_core.release_authoring, run by CI and by the governance gate), over the frozen bytes the reader then holds to their approved hashes. The release's identity is its spec_hash. Every pattern is matched on the whole string: it ends in (?![\\s\\S]) rather than $, which a search lets match before a final line feed. Definition: forge-core/docs/fxts/forge-contract-release-v1.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "spec_version",
+    "release",
+    "package",
+    "description",
+    "files",
+    "carries",
+    "integrity"
+  ],
+  "properties": {
+    "spec_version": {
+      "type": "string",
+      "const": "0.1.0",
+      "description": "The version of this format the release is written in.",
+      "x-forge-evidence": "structure"
+    },
+    "release": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?![\\s\\S])",
+      "description": "The release's name: strict semver (three numbers, no leading zero, ASCII, the whole string), equal to its folder's name, its major equal to the package's.",
+      "x-forge-evidence": "structure"
+    },
+    "package": {
+      "type": "string",
+      "pattern": "^forge\\.v[1-9][0-9]*(?![\\s\\S])",
+      "description": "The proto package every file of the release declares: forge.v<major>.",
+      "x-forge-evidence": "structure"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What the release carries and why it was cut.",
+      "x-forge-evidence": "description"
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proto",
+        "lists"
+      ],
+      "properties": {
+        "proto": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/protoFile"
+          },
+          "description": "Every proto file of the package, by its path under the include root and the hash of its text (the definition's §3)."
+        },
+        "lists": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/wireList"
+          },
+          "description": "Every governed list whose values cross the wire, by name and its spec_hash."
+        }
+      },
+      "description": "Every file the release names; each has a frozen copy in the release's folder.",
+      "x-forge-evidence": "claim"
+    },
+    "carries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/carried"
+      },
+      "description": "Each coded field of the package, the governed list whose values it carries and the member of the list's entries it carries. Every list in files.lists is carried by at least one field.",
+      "x-forge-evidence": "claim"
+    },
+    "integrity": {
+      "type": "object",
+      "description": "The FHTS block: the hash of everything else in the release, its state, and who approved it.",
+      "x-forge-evidence": "structure"
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "protoFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "hash"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^forge/v[1-9][0-9]*/[a-z][a-z0-9_]*\\.proto(?![\\s\\S])",
+          "description": "The file's path under the include root, as the files' imports name it."
+        },
+        "hash": {
+          "$ref": "#/$defs/hash",
+          "description": "The digest of sha256-c14n-v1 over {\"path\": <path>, \"text\": <the file's text>}."
+        }
+      }
+    },
+    "wireList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "list",
+        "spec_hash"
+      ],
+      "properties": {
+        "list": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])",
+          "description": "The governed list's name."
+        },
+        "spec_hash": {
+          "$ref": "#/$defs/hash",
+          "description": "The list's spec_hash, as its integrity block records it."
+        }
+      }
+    },
+    "carried": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "list",
+        "member"
+      ],
+      "properties": {
+        "field": {
+          "type": "string",
+          "pattern": "^forge\\.v[1-9][0-9]*(\\.[A-Z][A-Za-z0-9]*)+\\.[a-z][a-z0-9_]*(?![\\s\\S])",
+          "description": "The field's full name: package, message and field; a string field of the release's proto."
+        },
+        "list": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])",
+          "description": "The list among files.lists that governs the field's values."
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(?![\\s\\S])",
+          "description": "The member of the list's entries whose value the field carries: id for a field that carries an entry's id, or another member every entry has (a cause's reaction). The field carries exactly the values of that member across the list's entries."
+        }
+      }
+    }
+  }
+}

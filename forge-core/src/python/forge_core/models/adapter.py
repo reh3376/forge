@@ -249,3 +249,12 @@ class AdapterHealth(BaseModel):
             "and the requests refused by cause. None for a spoke the hub does not gate."
         ),
     )
+    agreement: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "What the hub agreed with this module's instance at Register (D-15 T-3, T-4; "
+            "FB-164): the contract release both hold, by name and hash, the kind and the "
+            "instance id. None while the module is not admitted in this hub's process. "
+            "Hub-side: on the wire the agreement is in the Register answer."
+        ),
+    )

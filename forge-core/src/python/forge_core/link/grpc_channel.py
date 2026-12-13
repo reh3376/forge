@@ -207,14 +207,32 @@ class GrpcChannel(TransportChannel):
         stub: service_grpc.AdapterServiceStub,
         request: dict[str, Any],
     ) -> dict[str, Any]:
-        """Register RPC: dict → RegisterRequest → RegisterResponse → dict."""
+        """Register RPC: dict → RegisterRequest → RegisterResponse → dict.
+
+        The request carries the manifest and the agreement the module presents (the contract
+        releases it holds, its kind, its instance id and its specs' hashes, FB-164), as given:
+        an absent value is sent empty, as proto3 has it. The answer's agreed release, cause,
+        reaction and the releases the hub holds come back in the dict.
+        """
         from forge_core.link.serialization import proto_to_pydantic
 
         manifest_dict = request.get("manifest", {})
         manifest_model = proto_to_pydantic(manifest_dict, "AdapterManifest")
         proto_manifest = manifest_to_proto(manifest_model)
 
-        proto_request = service_msg.RegisterRequest(manifest=proto_manifest)
+        proto_request = service_msg.RegisterRequest(
+            manifest=proto_manifest,
+            releases=[
+                service_msg.ContractRelease(
+                    name=item.get("name") or "", hash=item.get("hash") or ""
+                )
+                for item in request.get("releases") or ()
+            ],
+            **{
+                name: request.get(name) or ""
+                for name in ("kind", "instance_id", "facts_spec_hash", "module_spec_hash")
+            },
+        )
         self._set_spoke_time(proto_request, request)
         call = stub.Register(proto_request, metadata=self.metadata)
         response: service_msg.RegisterResponse = await call
@@ -222,7 +240,13 @@ class GrpcChannel(TransportChannel):
             "accepted": response.accepted,
             "message": response.message,
             "session_id": response.session_id,
+            "held": [{"name": r.name, "hash": r.hash} for r in response.held],
         }
+        if response.HasField("agreed"):
+            result["agreed"] = {"name": response.agreed.name, "hash": response.agreed.hash}
+        if response.cause:
+            result["cause"] = response.cause
+            result["reaction"] = response.reaction
         # a refused registration names its cause in the trailer (FB-093)
         cause = self._refusal_cause(await call.trailing_metadata())
         if cause:

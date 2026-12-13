@@ -1,8 +1,9 @@
 """Every copy of the hub's proto files is the hub's (BACKLOG FB-174; D-15, T-2).
 
-``forge-core/contract/proto`` is the contract between a hub and its modules. Two other trees keep
-copies of it: the Go tree generates its bindings from ``forge-core/src/go/proto``, and the
-interim MES bridge loads its own copies at run time, together with a copy of the forge-mes manifest.
+``forge-core/contract/proto/forge/v1`` is the contract between a hub and its modules. Two other
+trees keep copies of it: the Go tree generates its bindings from ``forge-core/src/go/proto``, and
+the interim MES bridge loads its own copies at run time, together with a copy of the forge-mes
+manifest.
 A copy that drifts is a module speaking a different contract without anyone being told,
 so this runs in the Python suite, which runs on every push and blocks a merge. The
 bridge's own parity test (``src/forge/__tests__/forge-parity.spec.ts``) says the same, and blocks
@@ -19,7 +20,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-HUB = REPO / "forge-core" / "contract" / "proto"
+HUB = REPO / "forge-core" / "contract" / "proto" / "forge" / "v1"
 GO = REPO / "forge-core" / "src" / "go" / "proto" / "forge" / "v1"
 BRIDGE = REPO / "forge-modules" / "forge-mes" / "bridge" / "backend" / "src" / "forge"
 BRIDGE_PROTO = BRIDGE / "proto" / "forge" / "v1"
@@ -56,7 +57,7 @@ def test_a_tree_copies_every_contract_file_and_no_other(copies: Path) -> None:
 def test_the_bridge_copy_is_identical(name: str) -> None:
     hub, copy = (HUB / name).read_bytes(), (BRIDGE_PROTO / name).read_bytes()
     assert copy == hub, (
-        f"{BRIDGE_PROTO.relative_to(REPO) / name} differs from forge-core/contract/proto/{name}: "
+        f"{BRIDGE_PROTO.relative_to(REPO) / name} differs from {HUB.relative_to(REPO) / name}: "
         "copy the hub's file over it in the same change"
     )
 
@@ -67,7 +68,7 @@ def test_the_go_copy_differs_only_in_its_go_package(name: str) -> None:
     copy = (GO / name).read_text(encoding="utf-8")
     assert len(GO_PACKAGE.findall(hub)) == len(GO_PACKAGE.findall(copy)) == 1, name
     assert _without_go_package(copy) == _without_go_package(hub), (
-        f"forge-core/src/go/proto/forge/v1/{name} differs from forge-core/contract/proto/{name} "
+        f"forge-core/src/go/proto/forge/v1/{name} differs from {HUB.relative_to(REPO) / name} "
         "in more than its go_package line: copy the contract's file, keep the Go go_package, "
         "and regenerate forge-core/src/go/gen"
     )

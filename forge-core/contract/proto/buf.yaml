@@ -1,5 +1,7 @@
 # buf.yaml — Buf configuration for Forge proto files
-# Run: buf lint, buf build, buf generate
+# The files lie at forge/v1/<file>.proto, the path their imports name and their package
+# (forge.v1) says. Run here: buf build, buf lint. Code is generated from the copies under
+# forge-core/src/go (buf generate there) and by the recipe in forge_core/proto_gen.
 version: v2
 modules:
   - path: .
@@ -7,9 +9,6 @@ modules:
 lint:
   use:
     - STANDARD
-  except:
-    # We use short package names (forge.v1) not directory-based
-    - PACKAGE_DIRECTORY_MATCH
 breaking:
   use:
     - FILE

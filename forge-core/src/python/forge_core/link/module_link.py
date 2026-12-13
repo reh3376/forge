@@ -16,10 +16,14 @@ measurement the refused answer carried, so the next attempt proves the clock aga
 session is given up only when the hub says it no longer knows it.
 
 **A refusal of the module's admission ends the attempts.** When the hub refuses the module
-under a cause of the governed list ``admission-refusals`` whose reaction is ``stop`` (its specs
-are missing, unreadable, changed or not approved, or its manifest is not held to them), asking
-again cannot make it good: the link stops, says so with the cause on its status, and waits for
-an operator to restart the module (D-15 Q-13, D-18 AD-8). What waits stays waiting and is shown.
+under a cause of the governed list ``admission-refusals`` whose reaction is ``stop`` (the
+agreement it presents is incomplete or names no release the hub holds, its manifest does not
+decode, its specs are missing, unreadable, changed, not approved or not the ones it presents, or
+its manifest is not held to them), asking again cannot make it good: the link stops, says so
+with the cause on its status, and waits for an operator to restart the module (D-15 Q-13, D-18
+AD-8). The link obeys the reaction the hub's answer carries (FB-164), and uses the list's own
+reaction, as ``forge_core.admission`` holds it, only for an answer that carries none. What waits
+stays waiting and is shown. The release agreed at the last Register is on the status (Q-3).
 
 What this is not yet: the transport contract's own build (D-15, FB-164, FB-386). The outbox
 is in memory, so what waits is lost with the process. A batch that failed is sent again, so
@@ -47,6 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
     from datetime import datetime
 
+    from forge_core.agreement import Presentation
     from forge_core.link.spoke_client import TransportChannel
     from forge_core.models.adapter import AdapterManifest
     from forge_core.models.contextual_record import ContextualRecord
@@ -169,6 +174,7 @@ class ModuleLink:
         call_seconds: float | None = None,
         clock: Callable[[], datetime] = utc_now,
         client: Callable[[], Client] | None = None,
+        presenting: Presentation | None = None,
         pause: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         self.manifest = manifest
@@ -182,8 +188,15 @@ class ModuleLink:
         self._clock = clock
         self._pause = pause or self._wait
         # One client for the link's life: it carries the clock measurement from call to call,
-        # refused calls included, which is what readmits a module refused for its clock.
-        self._client: Client = (client or (lambda: SpokeClient(channel=channel, now=clock)))()
+        # refused calls included, which is what readmits a module refused for its clock. It
+        # presents the module's agreement at every Register (FB-164).
+        if client is None:
+            if presenting is None:
+                msg = "a link presents the module's agreement at Register: pass presenting"
+                raise ValueError(msg)
+            self._client: Client = SpokeClient(channel=channel, now=clock, presenting=presenting)
+        else:
+            self._client = client()
         self._session = _Session.NONE
         self._session_id: str | None = None
         self._session_sent = 0
@@ -200,6 +213,11 @@ class ModuleLink:
         #: Set when the hub refused the module for a cause it stops for (D-15 Q-13, D-18
         #: AD-8): the link tries no more, and waits for an operator to restart the module.
         self._waits_for_operator = False
+        #: The reaction the hub's last refusal told, as told (cut short), and the one acted on:
+        #: ``stop``, ``register``, ``retry`` (none told, and the cause is not one the module
+        #: stops for) or None before any refusal.
+        self._reaction_told: str | None = None
+        self._reaction: str | None = None
 
     # -- the module's side ---------------------------------------------------------------
 
@@ -228,6 +246,12 @@ class ModuleLink:
             "last_failure_at": self._last_failure_at.isoformat() if self._last_failure_at else None,
             "refusal_cause": self._refusal_cause,
             "waits_for_operator": self._waits_for_operator,
+            # the release the hub agreed at the last accepted Register (Q-3, FB-164): none after a
+            # refusal, since an agreement is made again at each Register
+            "agreed": getattr(self._client, "agreed", None),
+            # the reaction the hub's last refusal told, as told, and the reaction acted on
+            "reaction_told": self._reaction_told,
+            "reaction": self._reaction,
             "last_sent_at": self._last_sent_at.isoformat() if self._last_sent_at else None,
             "outbox_limit": self._limit,
             "call_seconds": self._call_seconds,
@@ -354,7 +378,24 @@ class ModuleLink:
         self._last_failure_at = self._clock()
         self._refusal_cause = cause if refused else None
         self._state = LinkState.REFUSED if refused else LinkState.UNREACHABLE
-        if admission.stops(cause):
+        # the reaction the hub's answer carries, coerced where the answer was read (a reaction
+        # this module does not know is stop: it fails closed); the list's own only when it
+        # carries none
+        told = getattr(error, "reaction", None)
+        self._reaction_told = getattr(error, "reaction_told", None)
+        stops = told == admission.STOP if told else admission.stops(cause)
+        if stops:
+            self._reaction = admission.STOP
+        elif told:
+            self._reaction = told  # register: it registers again
+        else:
+            self._reaction = "retry" if refused else None
+        if self._reaction_told is not None and self._reaction_told != told:
+            self._last_failure += (
+                f" (the hub told the reaction {self._reaction_told!r}, which this module does not "
+                "know: it stops and waits for an operator)"
+            )
+        if stops:
             self._waits_for_operator = True
             logger.error(
                 "%s: the hub refused the module (%s); it tries no more and waits for an "

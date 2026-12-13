@@ -299,6 +299,9 @@ services:
       # The hub hosts forge-ot for the sample site (FB-372): its connection and its tags
       FORGE_OT_CONTROL_CONFIG: /site/ot/ot-control.json
       FORGE_OT_TAGS_DIR: /site/ot/tags
+      # ... the instance it presents at Register (FB-164): one running process, one name; in
+      # Kubernetes the pod's name through the downward API, never one value for every replica
+      FORGE_OT_INSTANCE_ID: forge-ot-sample-1
       # ... and the site's shift calendar, one file per version (FB-375)
       FORGE_SHIFT_CALENDAR_DIR: /site/calendar
     volumes:

@@ -11,7 +11,7 @@ Usage:
     from forge_core.link.transport_adapter import GrpcTransportAdapter
 
     wms = ForgeWmsAdapter()
-    transport = GrpcTransportAdapter(adapter=wms, channel=grpc_channel)
+    transport = GrpcTransportAdapter(adapter=wms, channel=grpc_channel, presenting=presentation)
     await transport.register()
     await transport.configure(params)
     await transport.start()
@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from forge_core.adapter.interface import AdapterBase
+from forge_core.agreement import Presentation
 from forge_core.clock import ClockRefusedError, utc_now
 from forge_core.link.spoke_client import SpokeClient, TransportChannel
 
@@ -46,13 +47,15 @@ class GrpcTransportAdapter:
 
     adapter: AdapterBase
     channel: TransportChannel
+    #: What the module presents at Register beside its manifest (FB-164).
+    presenting: Presentation = field(kw_only=True)
     #: The module's own clock, read for the time exchange with the hub (FB-092).
     now: Callable[[], datetime] = utc_now
     _client: SpokeClient = field(init=False)
     _total_sent: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
-        self._client = SpokeClient(channel=self.channel, now=self.now)
+        self._client = SpokeClient(channel=self.channel, now=self.now, presenting=self.presenting)
 
     def _refused(self, exc: ClockRefusedError) -> None:
         """Put a refusal by the hub on the module's own health (module requirement M-5).

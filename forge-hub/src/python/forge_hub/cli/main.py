@@ -121,6 +121,9 @@ def adapter_list(
             state = a.get("state", "UNKNOWN")
             # a module known from before the hub's start grants nothing until it registers
             shown = "" if a.get("admitted", True) else " (not admitted since the hub started)"
+            if a.get("instance_id"):
+                # the instance admitted and the contract release agreed with it (FB-164)
+                shown += f" instance {a['instance_id']}, release {a.get('release')}"
             typer.echo(f"  [{state}] {a['adapter_id']} — {a.get('name', '')}{shown}")
     except httpx.ConnectError as exc:
         typer.echo(f"[ERROR] Cannot connect to {base_url}")
@@ -148,14 +151,35 @@ def adapter_admission(
     specs = admission.get("specs") or {}
     typer.echo(f"Specs:      {specs.get('specs')} (approval judged {specs.get('approval')})")
     typer.echo(f"Approvals:  {admission.get('approvals')}")
+    # the contract releases the hub holds, and each release folder it does not, with its fault
+    held = (admission.get("releases") or {}).get("held") or []
+    shown = ", ".join(f"{r.get('name')} ({str(r.get('hash'))[:12]})" for r in held)
+    typer.echo(f"Releases:   {shown or 'none held'}")
+    for item in (admission.get("releases") or {}).get("not_held") or []:
+        typer.echo(f"  not held: {item.get('folder')}: {item.get('fault')}: {item.get('message')}")
     typer.echo(f"Admitted:   {', '.join(admission.get('admitted') or []) or 'none'}")
+    for module, agreed in sorted((admission.get("agreements") or {}).items()):
+        typer.echo(
+            f"  {module}: instance {agreed.get('instance_id')}, kind {agreed.get('kind')}, "
+            f"release {agreed.get('release')}"
+        )
     refusals = admission.get("refusals") or {}
     counts = ", ".join(f"{cause}={n}" for cause, n in sorted(refusals.items()))
     typer.echo(f"Refused:    {counts or 'none'}")
-    for module, last in sorted((admission.get("last_refusal") or {}).items()):
+    # each module's refusals by instance: another caller's under a running module's id are here,
+    # never on that module's own health (FB-164)
+    for module, instances in sorted((admission.get("by_instance") or {}).items()):
+        for instance, kept in instances.items():
+            last = kept.get("last") or {}
+            counts = ", ".join(f"{c}={n}" for c, n in sorted((kept.get("refusals") or {}).items()))
+            typer.echo(
+                f"  {module} (instance {instance or 'not presented'}): {counts}; last "
+                f"{last.get('cause')} at {last.get('door')}, {last.get('at')}: {last.get('detail')}"
+            )
+    if admission.get("modules_not_kept"):
         typer.echo(
-            f"  {module}: {last.get('cause')} at {last.get('door')}, {last.get('at')}: "
-            f"{last.get('detail')}"
+            f"            and {admission['modules_not_kept']} module instances refused longest "
+            f"ago, no longer kept (at most {admission.get('modules_kept_at_most')})"
         )
     typer.echo(f"Kept:       {admission.get('kept')}")
 
@@ -393,3 +417,4 @@ governance_app.command("check")(governance_cli.check_command)
 governance_app.command("gaps")(governance_cli.gaps_command)
 governance_app.command("gap-approve")(governance_cli.gap_approve)
 governance_app.command("evidence")(governance_cli.evidence_command)
+governance_app.command("contract-release")(governance_cli.contract_release)

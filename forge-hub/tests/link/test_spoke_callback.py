@@ -9,7 +9,7 @@ from typing import Any
 import grpc
 import grpc.aio
 import pytest
-from tests.admission_specs import hub_admissions
+from tests.admission_specs import hub_admissions, mes_agreement, mes_presenting
 from tests.samples import module_manifest_path
 
 from forge_core.link.grpc_channel import GrpcChannel
@@ -219,7 +219,9 @@ class TestServicerWiring:
         spoke = FakeSpoke()
         dispatcher = in_memory_dispatcher(spoke)
         servicer = servicer_on_approved_specs(write_dispatcher=dispatcher)
-        reg = await servicer.register(pydantic_to_proto(mes_manifest()))
+        reg = await servicer.register(
+            pydantic_to_proto(mes_manifest()), agreement=mes_agreement(mes_manifest().adapter_id)
+        )
         sid = reg["session_id"]
         await servicer.configure(
             "forge-mes",
@@ -355,7 +357,7 @@ class TestLiveWriteBack:
         channel = GrpcChannel(f"localhost:{hub.port}")
         await channel.connect()
         try:
-            spoke = SpokeClient(channel=channel)
+            spoke = SpokeClient(presenting=mes_presenting(), channel=channel)
             sid = await spoke.register(mes_manifest())
             await spoke.configure(
                 {"graphql_url": "http://mes/graphql", CALLBACK_PARAM: f"localhost:{port}"}

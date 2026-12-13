@@ -18,6 +18,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from tests.admission_specs import mes_presenting
 
 # NOTE: the generated stubs import `forge_core.proto_gen.forge.v1`, so proto_gen must NOT be
 # prepended to sys.path: doing so shadows the real `forge` package whenever this
@@ -169,7 +170,7 @@ class TestGrpcControlPlane:
         manifest: AdapterManifest,
     ) -> None:
         """Register an adapter over real gRPC with binary protobuf."""
-        client = SpokeClient(channel=channel)
+        client = SpokeClient(presenting=mes_presenting(), channel=channel)
         session_id = await client.register(manifest)
         assert is_unguessable_session_id(session_id, "test-adapter")
 
@@ -179,7 +180,7 @@ class TestGrpcControlPlane:
         manifest: AdapterManifest,
     ) -> None:
         """Full control-plane lifecycle over real gRPC."""
-        client = SpokeClient(channel=channel)
+        client = SpokeClient(presenting=mes_presenting(), channel=channel)
         await client.register(manifest)
 
         # Configure
@@ -206,7 +207,7 @@ class TestGrpcControlPlane:
         channel: GrpcChannel,
     ) -> None:
         """Calling configure without register should fail."""
-        client = SpokeClient(channel=channel)
+        client = SpokeClient(presenting=mes_presenting(), channel=channel)
         with pytest.raises(RuntimeError, match="Not registered"):
             await client.configure({"url": "test"})
 
@@ -226,7 +227,7 @@ class TestGrpcDataPlane:
         servicer: InMemoryServicer,
     ) -> None:
         """Stream ContextualRecords from spoke to hub over binary protobuf."""
-        client = SpokeClient(channel=channel)
+        client = SpokeClient(presenting=mes_presenting(), channel=channel)
         session_id = await client.register(manifest)
         await client.configure({"url": "http://test:3000"})
         await client.start()
@@ -254,7 +255,7 @@ class TestGrpcDataPlane:
         servicer: InMemoryServicer,
     ) -> None:
         """Stream a larger batch of records over real gRPC."""
-        client = SpokeClient(channel=channel)
+        client = SpokeClient(presenting=mes_presenting(), channel=channel)
         session_id = await client.register(manifest)
         await client.configure({"url": "http://test:3000"})
         await client.start()
@@ -278,7 +279,7 @@ class TestGrpcDataPlane:
         manifest: AdapterManifest,
     ) -> None:
         """Streaming an empty iterator should work without errors."""
-        client = SpokeClient(channel=channel)
+        client = SpokeClient(presenting=mes_presenting(), channel=channel)
         await client.register(manifest)
         await client.configure({"url": "http://test:3000"})
         await client.start()
@@ -297,7 +298,7 @@ class TestGrpcDataPlane:
         servicer: InMemoryServicer,
     ) -> None:
         """Verify different RecordValue types survive binary protobuf round-trip."""
-        client = SpokeClient(channel=channel)
+        client = SpokeClient(presenting=mes_presenting(), channel=channel)
         session_id = await client.register(manifest)
         await client.configure({"url": "http://test:3000"})
         await client.start()
@@ -395,7 +396,9 @@ class TestGrpcTransportAdapter:
                     yield _make_record(i)
 
         adapter = MockAdapter()
-        transport = GrpcTransportAdapter(adapter=adapter, channel=channel)
+        transport = GrpcTransportAdapter(
+            adapter=adapter, channel=channel, presenting=mes_presenting(adapter.adapter_id)
+        )
 
         # Full lifecycle
         session_id = await transport.register()

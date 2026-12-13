@@ -152,6 +152,9 @@ GOVERNED_KINDS = (
     "proto",
     "proto-config",
     "placeholder",
+    "contract-release",
+    "frozen-proto",
+    "frozen-list",
 )
 #: What a file outside the governed folders is: a fixture of the tests, a governed kind of
 #: file in the wrong place (a stray), or nothing to governance.
@@ -161,6 +164,11 @@ KINDS = GOVERNED_KINDS + OTHER_KINDS
 _OWNER = rf"(?P<owner>{HUB_FOLDER}|{MODULES_FOLDER}/(?P<module>[^/.][^/]*))/{FXTS_FOLDER}"
 _FW = "|".join(CONTRACT_FRAMEWORKS)
 _CONTRACT = "forge-core/contract"
+#: The kinds with a schema of their own beside them in the contract: the governed lists and the
+#: contract releases (D-17 §12, FB-164).
+_OWN = "lists|releases"
+#: A contract release's folder: its name is strict semver (FB-164).
+_RELEASE = rf"{_CONTRACT}/releases/(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 
 
 @dataclass(frozen=True)
@@ -194,7 +202,7 @@ RULES: tuple[Rule, ...] = (
     Rule("index", re.compile(rf"(?:{HUB_FOLDER}|forge-core)/{FXTS_FOLDER}/README\.md")),
     Rule("accepted-gaps", re.compile(rf"forge-core/{FXTS_FOLDER}/accepted-gaps\.json")),
     Rule("schema", re.compile(rf"{_CONTRACT}/fxts/(?P<fw>{_FW})/schema/(?P=fw)\.schema\.json")),
-    Rule("schema", re.compile(rf"{_CONTRACT}/(?P<fw>lists)/schema/(?P=fw)\.schema\.json")),
+    Rule("schema", re.compile(rf"{_CONTRACT}/(?P<fw>{_OWN})/schema/(?P=fw)\.schema\.json")),
     Rule(
         "schema-version",
         re.compile(
@@ -204,20 +212,30 @@ RULES: tuple[Rule, ...] = (
     Rule(
         "schema-version",
         re.compile(
-            rf"{_CONTRACT}/(?P<fw>lists)/schema/versions/(?P=fw)\.v\d+\.\d+\.\d+\.schema\.json"
+            rf"{_CONTRACT}/(?P<fw>{_OWN})/schema/versions/(?P=fw)\.v\d+\.\d+\.\d+\.schema\.json"
         ),
     ),
     Rule(
         "schema-registry",
         re.compile(rf"{_CONTRACT}/fxts/(?P<fw>{_FW})/schema/schema-registry\.json"),
     ),
-    Rule("schema-registry", re.compile(rf"{_CONTRACT}/(?P<fw>lists)/schema/schema-registry\.json")),
+    Rule(
+        "schema-registry", re.compile(rf"{_CONTRACT}/(?P<fw>{_OWN})/schema/schema-registry\.json")
+    ),
     Rule("governed-list", re.compile(rf"{_CONTRACT}/lists/[a-z][a-z0-9-]*\.list\.json")),
-    Rule("proto", re.compile(rf"{_CONTRACT}/proto/[a-z][a-z0-9_]*\.proto")),
-    Rule("proto-config", re.compile(rf"{_CONTRACT}/proto/buf(?:\.gen)?\.yaml")),
+    Rule("proto", re.compile(rf"{_CONTRACT}/proto/forge/v1/[a-z][a-z0-9_]*\.proto")),
+    Rule("proto-config", re.compile(rf"{_CONTRACT}/proto/buf\.yaml")),
     Rule("placeholder", re.compile(rf"{_CONTRACT}/fxts/(?P<fw>{_FW})/schema/\.gitkeep")),
+    # A contract release: its document, and the frozen copies of what it names (FB-164).
+    Rule("contract-release", re.compile(rf"{_RELEASE}/release\.json")),
+    Rule(
+        "frozen-proto", re.compile(rf"{_RELEASE}/proto/forge/v[1-9][0-9]*/[a-z][a-z0-9_]*\.proto")
+    ),
+    Rule("frozen-list", re.compile(rf"{_RELEASE}/lists/[a-z][a-z0-9-]*\.list\.json")),
 )
-_GOVERNED_PLACE = re.compile(rf"(?:{_OWNER}|forge-core/{FXTS_FOLDER}|{_CONTRACT})/.+")
+#: A path in a governed folder, matched on the whole string: a file name ending in a line feed is
+#: in the folder too, and then no rule names it (FB-164).
+_GOVERNED_PLACE = re.compile(rf"(?:{_OWNER}|forge-core/{FXTS_FOLDER}|{_CONTRACT})/.+", re.DOTALL)
 
 
 def is_governed_place(rel: str) -> bool:
