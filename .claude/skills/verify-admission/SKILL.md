@@ -33,7 +33,7 @@ description: "Check a change to how a hub admits a module (no module is in the r
 | `forge-core/src/python/forge_core/fxts/locations.py` | `find_spec` counts a spec only under its exact file name |
 | `forge-hub/src/python/forge_hub/api/registry.py` (`refused`, `get_health`), `admission.py` (`Admissions.health_of`, `is_module_name`, `shown_id`, `shown`) | a refusal touches the registry only for a module it knows and has not admitted; an id that is not a module name names no spec and is kept only in a short ASCII spelling |
 
-**Sync commit:** this change (2026-12-13, FB-123: the REST register and the REST ingest are retired, so two doors are gone; before it `b6c08888`, FB-256, PR 245, where admission at every door was new). See what changed since:
+**Sync commit:** `936f0c12` (2026-12-13, FB-123, PR 246: the REST register and the REST ingest are retired, so two doors are gone; before it `b6c08888`, FB-256, PR 245, where admission at every door was new). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-hub/src/python/forge_hub/admission.py forge-core/src/python/forge_core/admission.py forge-core/contract/lists/admission-refusals.list.json forge-hub/src/python/forge_hub/link/hub_ingest.py forge-hub/src/python/forge_hub/api/main.py forge-hub/src/python/forge_hub/api/registry.py forge-hub/src/python/forge_hub/conformance.py forge-core/src/python/forge_core/link/module_link.py
