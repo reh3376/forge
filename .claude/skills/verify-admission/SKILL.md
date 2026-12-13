@@ -1,6 +1,6 @@
 ---
 name: verify-admission
-description: "Check a change to how a hub admits a module (no module is in the registry, and no record of it is accepted, without an admission given in this process; an admission is given only on an approved FACTS spec and an approved module spec, read strictly and verified, with the manifest held to them, its time governance and capabilities included; every refusal is recorded with its one cause, told to the module, counted and shown, and the module's link stops on a stop cause; nothing is admitted before the hub has read what is approved) against every door and every module state in a bound. Use when a change touches forge-hub/src/python/forge_hub/admission.py (decide, Admissions, SpecSource, AdmissionRefused, KEPT_MODULES), forge-core/src/python/forge_core/admission.py (CAUSES, REACTIONS, stops), the governed list forge-core/contract/lists/admission-refusals.list.json, the doors in forge_hub/link/hub_ingest.py (Register) and forge_hub/api/main.py (the hosted mount, REST register, REST ingest, backfill, collect, subscriptions, writes), the registry's admissions in forge_hub/api/registry.py (register, admission, admitted_manifest, require_admitted, load), the conformance kit's hub (forge_hub/conformance.py), or the link's stop in forge_core/link/module_link.py; or for 'can a module attach without an approved spec', 'does every door check admission', 'why was this module refused', 'does a refused module stop', 'verify admission'."
+description: "Check a change to how a hub admits a module (no module is in the registry, and no record of it is accepted, without an admission given in this process; an admission is given only on an approved FACTS spec and an approved module spec, read strictly and verified, with the manifest held to them, its time governance and capabilities included; every refusal is recorded with its one cause, told to the module, counted and shown, and the module's link stops on a stop cause; nothing is admitted before the hub has read what is approved) against every door and every module state in a bound. Use when a change touches forge-hub/src/python/forge_hub/admission.py (decide, Admissions, SpecSource, AdmissionRefused, KEPT_MODULES), forge-core/src/python/forge_core/admission.py (CAUSES, REACTIONS, stops), the governed list forge-core/contract/lists/admission-refusals.list.json, the doors in forge_hub/link/hub_ingest.py (Register) and forge_hub/api/main.py (the hosted mount, backfill, collect, subscriptions, writes, the curation service; the REST register and REST ingest are retired, FB-123), the registry's admissions in forge_hub/api/registry.py (register, admission, admitted_manifest, require_admitted, load), the conformance kit's hub (forge_hub/conformance.py), or the link's stop in forge_core/link/module_link.py; or for 'can a module attach without an approved spec', 'does every door check admission', 'why was this module refused', 'does a refused module stop', 'verify admission'."
 ---
 
 # Verify admission
@@ -24,7 +24,7 @@ description: "Check a change to how a hub admits a module (no module is in the r
 | `forge-core/src/python/forge_core/admission.py` | `CAUSES`, `REACTIONS`, `stops`: the list's causes in its order and what a module does on each |
 | `forge-core/contract/lists/admission-refusals.list.json` | the causes and reactions; its hash is the owner's to approve |
 | `forge-hub/src/python/forge_hub/link/hub_ingest.py` | gRPC Register through the decision; the gate declared with the spec's class; a refusal answered, counted and on health |
-| `forge-hub/src/python/forge_hub/api/main.py` | the hosted mount, REST register, REST ingest, backfill, collect, subscriptions and writes; `/v1/info`'s `admission` |
+| `forge-hub/src/python/forge_hub/api/main.py` | the hosted mount, backfill, collect, subscriptions, writes and the curation service's admission check; `/v1/info`'s `admission`. The REST register and the REST ingest are retired (FB-123): no REST route admits a module or takes its records |
 | `forge-hub/src/python/forge_hub/api/registry.py` | admitted in this process: `register`, `admission`, `admitted_manifest`, `require_admitted`; restored rows grant nothing |
 | `forge-hub/src/python/forge_hub/conformance.py` | the kit's source, judged `under-conformance-test`; no hub app is built on it |
 | `forge-core/src/python/forge_core/link/module_link.py` | the link stops on a `stop` cause (`waits_for_operator`); other refusals are tried again |
@@ -33,7 +33,7 @@ description: "Check a change to how a hub admits a module (no module is in the r
 | `forge-core/src/python/forge_core/fxts/locations.py` | `find_spec` counts a spec only under its exact file name |
 | `forge-hub/src/python/forge_hub/api/registry.py` (`refused`, `get_health`), `admission.py` (`Admissions.health_of`, `is_module_name`, `shown_id`, `shown`) | a refusal touches the registry only for a module it knows and has not admitted; an id that is not a module name names no spec and is kept only in a short ASCII spelling |
 
-**Sync commit:** `b6c08888` (2026-12-10, FB-256, PR 245: admission at every door is new). See what changed since:
+**Sync commit:** this change (2026-12-13, FB-123: the REST register and the REST ingest are retired, so two doors are gone; before it `b6c08888`, FB-256, PR 245, where admission at every door was new). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-hub/src/python/forge_hub/admission.py forge-core/src/python/forge_core/admission.py forge-core/contract/lists/admission-refusals.list.json forge-hub/src/python/forge_hub/link/hub_ingest.py forge-hub/src/python/forge_hub/api/main.py forge-hub/src/python/forge_hub/api/registry.py forge-hub/src/python/forge_hub/conformance.py forge-core/src/python/forge_core/link/module_link.py
@@ -47,18 +47,18 @@ If that prints commits you did not check, read "When the code changes on purpose
 uv run pytest forge-hub/tests/admission forge-core/tests/core/test_admission_causes.py -q
 ```
 
-About fifteen seconds; nothing beyond the locked dependencies, and no running service (every hub runs in the test process). The expected result at the sync commit is `103 passed`. The link's stop is held by `verify-module-link`'s check too.
+About fifteen seconds; nothing beyond the locked dependencies, and no running service (every hub runs in the test process). The expected result at the sync commit is `94 passed`. The link's stop is held by `verify-module-link`'s check too.
 
 ## What it does
 
 It is not a model. Every case runs the real decision and the real doors.
 
 - **The decision's order** (`test_laws.py::test_the_order`): 32 faults (every way steps 1 to 8 fail, the spec naming another module, no time governance, each held field and each time-governance field differing, and four capability cases including `"false"` and `"maybe"`), none, each alone and every pair: 529 cases, on the hub's source and the kit's, against an oracle that shares no code with the decision. The first step that fails names the cause.
-- **Every door** (`test_every_door`): 35 module states (the faults, admitted, and the specs awaiting review) by 27 runs of the doors (gRPC Register, the hosted mount and REST register on a fresh and a restored registry; the kit; REST ingest, backfill, collect, subscriptions and writes, each with and without a prior register, fresh and restored): 945 cases, each checked for L1, L2 and L3.
+- **Every door** (`test_every_door`): 35 module states (the faults, admitted, and the specs awaiting review) by 25 runs of the doors (gRPC Register and the hosted mount on a fresh and a restored registry; the kit; backfill, collect, subscriptions, writes and the curation service, each with and without a prior gRPC Register on the hub app's own link server, fresh and restored): 875 cases, each checked for L1, L2 and L3. The REST register and the REST ingest are retired (FB-123) and have no runs.
 - **The bounds** (`test_the_bounds`): every cause but `not-admitted` is reached by a fault, and every door by a run.
 - **L4 and the record** (`test_decision.py`): a missing folder, an unreadable folder and an unreadable spec each refuse; the record of refusals keeps at most `KEPT_MODULES` modules and counts what it dropped.
 - **One list** (`forge-core/tests/core/test_admission_causes.py`): the causes and reactions equal the governed list in its order.
-- **What a caller cannot do** (`test_refusal_record.py`, and the adversaries' findings of 2026-12-10 made tests): ids that are not module names (upper case, look-alikes, a lone surrogate, 4 MB) refused before anything is kept; invented ids at REST and gRPC growing nothing but the bounded record; a stranger's refusal changing nothing of an admitted module; `/curation/curate` and every ingesting door refusing a record whose source or lineage module is not admitted.
+- **What a caller cannot do** (`test_refusal_record.py`, and the adversaries' findings of 2026-12-10 made tests): ids that are not module names (upper case, look-alikes, a lone surrogate, 4 MB) refused before anything is kept, at the decision and at the curation service; invented ids at a REST door that asks for an admission and at gRPC Register growing nothing but the bounded record; a stranger's refusal at gRPC Register changing nothing of an admitted module; `/curation/curate` and every ingesting door refusing a record whose source or lineage module is not admitted.
 
 ## Reading a failure
 

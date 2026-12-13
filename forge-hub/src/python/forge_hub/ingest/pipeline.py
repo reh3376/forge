@@ -19,20 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
-from forge_core.clock import (
-    ClockOffsetTracker,
-    SpokeClockGates,
-    resolve_source_stamp,
-    utc_now,
-)
-from forge_core.models.contextual_record import (
-    ContextualRecord,
-    QualityCode,
-    RecordLineage,
-    RecordSource,
-    RecordTimestamp,
-    RecordValue,
-)
+from forge_core.clock import ClockOffsetTracker, SpokeClockGates, utc_now
 from forge_hub.admission import shown_id
 from forge_hub.storage.record_store import FirstRecords, Stored, StoreUnavailableError
 from forge_hub.storage.registry import SchemaRegistry, StorageEngine
@@ -42,6 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
     from forge_core.models.adapter import AdapterManifest
+    from forge_core.models.contextual_record import ContextualRecord
     from forge_hub.curation.engine import CurationEngine
 
 logger = logging.getLogger(__name__)
@@ -205,7 +193,7 @@ class IngestPipeline:
     """Validate, route and persist records from registered adapters.
 
     The pipeline is the hub's receipt point for every path (gRPC push, pull,
-    REST): each record is stamped with the hub clock on entry, see
+    subscription): each record is stamped with the hub clock on entry, see
     :func:`stamp_receipt`, and its timestamps feed the clock-offset
     measurement, see :class:`~forge_core.clock.ClockOffsetTracker` (FB-089).
     ``clock`` is the hub clock, ``utc_now`` unless a test or a hub-of-hubs link
@@ -233,7 +221,7 @@ class IngestPipeline:
         self.clock = self._clock
         self.offsets: ClockOffsetTracker = offsets or ClockOffsetTracker()
         #: The hub's gate on each spoke's clock (FB-093): one per pipeline, like the
-        #: tracker, so the gRPC servicer and the REST endpoint refuse the same spokes.
+        #: tracker, which the gRPC servicer holds every spoke's clock to.
         self.gates: SpokeClockGates = gates or SpokeClockGates()
         self.curation: CurationEngine | None = curation
         self._router = router or DataRouter(registry=SchemaRegistry())
@@ -323,7 +311,7 @@ class IngestPipeline:
         ``firsts`` is the caller's account of what the module's session has sent first for
         each tag. With it, a value the module reads again at a start is held already and
         not stored a second time (FB-419, :class:`FirstRecords`). A caller with no session
-        (the REST ingest, a pull) passes none, and nothing is compared.
+        (a pull, a subscription) passes none, and nothing is compared.
         """
         outcome = IngestOutcome()
         accepted: list[ContextualRecord] = []
@@ -443,21 +431,6 @@ class IngestPipeline:
                 outcome.by_engine[engine] = outcome.by_engine.get(engine, 0) + 1
         return fresh
 
-    def note_refused(self, outcome: IngestOutcome, errors: list[str]) -> IngestOutcome:
-        """Fold readings refused before ingest (a REST reading without a source stamp,
-        FB-088) into ``outcome`` and the cumulative stats, so the refusal shows on the
-        ingest log and ``GET /v1/ingest/stats`` like any other rejection (never silent).
-        """
-        if not errors:
-            return outcome
-        outcome.received += len(errors)
-        outcome.rejected += len(errors)
-        outcome.errors[:0] = errors
-        self.stats.received += len(errors)
-        self.stats.rejected += len(errors)
-        self.stats.last_error = errors[-1]
-        return outcome
-
     async def persist(self, records: list[ContextualRecord]) -> int:
         """Route and write hub-born records (curated outputs) without receipt or validation.
 
@@ -469,76 +442,6 @@ class IngestPipeline:
         outcome = IngestOutcome(received=len(records), accepted=len(records))
         await self._write(records, outcome)
         return outcome.persisted
-
-    # -- REST helper ---------------------------------------------------------
-
-    @staticmethod
-    def coerce(
-        raw: dict[str, Any], *, adapter_id: str, manifest: AdapterManifest
-    ) -> ContextualRecord:
-        """Turn a REST payload into a ContextualRecord.
-
-        Accepts a full ContextualRecord (Pydantic JSON or proto-shaped dict)
-        or a bare ``{"tag": ..., "value": ...}`` reading, which is wrapped
-        with the adapter's identity and schema reference.
-        """
-        if "source" in raw and "value" in raw and isinstance(raw.get("value"), dict):
-            try:
-                return ContextualRecord.model_validate(raw)
-            except Exception:
-                from forge_core.link.serialization import proto_to_pydantic
-
-                return proto_to_pydantic(raw, "ContextualRecord")
-
-        value = raw.get("value", raw)
-        data_type = {bool: "bool", int: "int64", float: "float64", str: "string"}.get(
-            type(value), "object"
-        )
-        tag = raw.get("tag") or raw.get("tag_path")
-        now = datetime.now(UTC)
-        sent = raw.get("timestamp") or raw.get("source_time")
-        detail: str | None = None
-        if isinstance(sent, str):
-            try:
-                sent = datetime.fromisoformat(sent.replace("Z", "+00:00"))
-            except ValueError:
-                detail = f"unparseable timestamp {sent!r}"
-                sent = None
-        elif sent is not None and not isinstance(sent, datetime):
-            detail = f"timestamp of type {type(sent).__name__}"
-            sent = None
-        # A reading without a timestamp is not given the hub's clock (one clock, FB-088):
-        # the adapter's FACTS time_governance section (on the manifest, FB-090) must
-        # declare source_timestamp_origin: forge for the hub's read time to stand in;
-        # otherwise the reading is refused, with the cause.
-        governance = manifest.time_governance
-        stamp = resolve_source_stamp(
-            sent,
-            origin=governance.source_timestamp_origin if governance is not None else None,
-            read_at=now,
-            adapter_id=adapter_id,
-            tag_path=tag,
-            detail=detail,
-        )
-        return ContextualRecord(
-            source=RecordSource(adapter_id=adapter_id, system=adapter_id, tag_path=tag),
-            # no ingestion_time: the client sent none, the hub stamps receipt in ingest()
-            timestamp=RecordTimestamp(
-                **stamp.timestamp_fields(),
-            ),
-            value=RecordValue(
-                raw=value,
-                engineering_units=raw.get("engineering_units") or raw.get("units"),
-                quality=QualityCode(raw["quality"]) if raw.get("quality") else QualityCode.GOOD,
-                data_type=data_type,
-            ),
-            lineage=RecordLineage(
-                schema_ref=manifest.data_contract.schema_ref,
-                adapter_id=adapter_id,
-                adapter_version=manifest.version,
-                transformation_chain=["rest:wrap"],
-            ),
-        )
 
 
 def build_pipeline_from_storage(

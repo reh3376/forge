@@ -10,6 +10,11 @@ change what it says of a module it admitted:
 * C. a refusal never changes the health or the state of a module admitted in this process;
 * D. the curation service takes records only of modules admitted in this process;
 * E. a record names its session's module as its lineage too, at every door that ingests.
+
+The REST register and the REST ingest are retired (FB-123). Their attacks that still have a door
+are made at it: an id that is not a module name, or of four megabytes, at the curation service
+(a body that names a module, as the REST ingest's did); invented ids at a REST door that asks
+for an admission and at gRPC Register. A module is admitted for a test by gRPC Register.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import specs_for_id
+from tests.admission_specs import register_over_grpc, running, specs_for_id
 
 from forge_core.link.grpc_channel import GrpcChannel
 from forge_core.link.module_link import ModuleLink
@@ -113,25 +118,27 @@ async def _until(done, seconds: float = 5.0) -> bool:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("door", ["records", "register"])
+def _curate_body(manifest: AdapterManifest, adapter_id: str) -> dict[str, Any]:
+    """A request to the curation service for one record that names ``adapter_id`` as its source
+    and its lineage: a body from outside that names a module, as the REST ingest's did."""
+    record = a_record(manifest, source=adapter_id, lineage=adapter_id).model_dump(mode="json")
+    return {"product_id": "any", "records": [record]}
+
+
 async def test_a_lone_surrogate_is_refused_and_the_hub_still_answers(
-    door: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A lone surrogate is valid JSON; the hub refused it with a 500 and then answered every
-    caller's /v1/info with a 500, since the id it kept could not be written as UTF-8."""
+    caller's /v1/info with a 500, since the id it kept could not be written as UTF-8. Made at
+    the REST ingest until FB-123, at the curation service now: the door that still takes a
+    module's id in a body. (gRPC Register cannot carry one: a protobuf string is UTF-8.)"""
     _env(monkeypatch)
     manifest = specs_for_id(tmp_path, "mod-a")
     app = _hub(tmp_path, InMemoryRecordSink())
-    async with app.router.lifespan_context(app), _client(app) as client:
-        if door == "records":
-            body = '{"adapter_id": "evil\\ud800", "records": []}'
-            answer = await client.post("/v1/records", content=body, headers=_JSON)
-            assert (answer.status_code, answer.json()["detail"]["cause"]) == (409, "not-admitted")
-        else:
-            text = json.dumps({**manifest.model_dump(mode="json"), "adapter_id": "EVIL"})
-            text = text.replace("EVIL", "evil\\ud800")
-            answer = await client.post("/v1/adapters/register", content=text, headers=_JSON)
-            assert (answer.status_code, answer.json()["detail"]["cause"]) == (403, "no-facts-spec")
+    async with running(app), _client(app) as client:
+        body = json.dumps(_curate_body(manifest, "EVIL")).replace("EVIL", "evil\\ud800")
+        answer = await client.post("/curation/curate", content=body, headers=_JSON)
+        assert (answer.status_code, answer.json()["detail"]["cause"]) == (409, "not-admitted")
         assert "evil\\\\ud800" in answer.text  # shown in its ASCII spelling
         info = await client.get("/v1/info")
         assert info.status_code == 200
@@ -145,11 +152,13 @@ _JSON = {"content-type": "application/json"}
 async def test_four_megabytes_of_id_are_kept_as_a_short_spelling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Made at the REST ingest until FB-123, at the curation service now."""
     _env(monkeypatch)
+    manifest = specs_for_id(tmp_path, "mod-a")
     app = _hub(tmp_path, InMemoryRecordSink())
     huge = "x" * 4_000_000
-    async with app.router.lifespan_context(app), _client(app) as client:
-        answer = await client.post("/v1/records", json={"adapter_id": huge, "records": []})
+    async with running(app), _client(app) as client:
+        answer = await client.post("/curation/curate", json=_curate_body(manifest, huge))
         assert answer.status_code == 409 and len(answer.content) < 1000
         assert "(4000000 characters)" in answer.json()["detail"]["message"]
         info = await client.get("/v1/info")
@@ -162,19 +171,22 @@ async def test_four_megabytes_of_id_are_kept_as_a_short_spelling(
 # ---------------------------------------------------------------------------
 
 
-async def test_invented_ids_at_rest_grow_nothing_but_the_bounded_record(
+async def test_invented_ids_at_a_rest_door_and_at_register_grow_nothing_but_the_bounded_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _env(monkeypatch)
+    """Invented ids at a REST door that asks for an admission (collect; the REST ingest until
+    FB-123) and at gRPC Register (the REST register until FB-123)."""
+    _env(monkeypatch, grpc=True)
     monkeypatch.setattr(hub_admission, "KEPT_MODULES", 5)
     manifest = specs_for_id(tmp_path, "mod-a")
     app = _hub(tmp_path, InMemoryRecordSink())
     record = app.state.adapter_registry.admissions
-    async with app.router.lifespan_context(app), _client(app) as client:
+    async with running(app), _client(app) as client:
         for n in range(20):
-            await client.post("/v1/records", json={"adapter_id": f"x{n}", "records": []})
-            invented = {**manifest.model_dump(mode="json"), "adapter_id": f"y{n}"}
-            await client.post("/v1/adapters/register", json=invented)
+            await client.post(f"/v1/adapters/x{n}/collect", json={})
+            invented = manifest.model_copy(update={"adapter_id": f"y{n}"})
+            with pytest.raises(RegistrationRefusedError):
+                await register_over_grpc(app, invented)
         assert _registry_size(app) == (0, 0, 0, 0)
         assert len(record.describe()["last_refusal"]) == 5 and record.modules_not_kept == 35
         # the health of a refused id is read from the record while it holds it, else none
@@ -196,7 +208,7 @@ async def test_invented_ids_at_grpc_register_grow_nothing_but_the_bounded_record
     _env(monkeypatch, grpc=True)
     manifest = specs_for_id(tmp_path, "mod-a")
     app = _hub(tmp_path, InMemoryRecordSink())
-    async with app.router.lifespan_context(app):
+    async with running(app):
         channel = GrpcChannel(f"localhost:{app.state.grpc_server.port}")
         await channel.connect()
         try:
@@ -218,38 +230,17 @@ async def test_invented_ids_at_grpc_register_grow_nothing_but_the_bounded_record
 # ---------------------------------------------------------------------------
 
 
-async def test_a_stranger_refused_at_rest_under_an_admitted_id_changes_nothing_of_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _env(monkeypatch)
-    manifest = specs_for_id(tmp_path, "mod-a")
-    store = InMemoryAdapterRegistryStore()
-    app = _hub(tmp_path, InMemoryRecordSink(), store)
-    async with app.router.lifespan_context(app), _client(app) as client:
-        body = manifest.model_dump(mode="json")
-        assert (await client.post("/v1/adapters/register", json=body)).status_code == 200
-        before = (await client.get("/v1/adapters/mod-a/health")).json()
-        stored = [r.state for r in await store.list_adapters()]
-        stranger = manifest.model_copy(deep=True)
-        stranger.capabilities.write = True
-        answer = await client.post("/v1/adapters/register", json=stranger.model_dump(mode="json"))
-        assert answer.json()["detail"]["cause"] == "capability-not-granted"
-        assert (await client.get("/v1/adapters/mod-a/health")).json() == before
-        assert before["state"] == "REGISTERED" and before["last_refusal"] is None
-        assert [r.state for r in await store.list_adapters()] == stored
-        last = (await client.get("/v1/info")).json()["admission"]["last_refusal"]["mod-a"]
-        assert (last["cause"], last["door"]) == ("capability-not-granted", "rest-register")
-
-
 async def test_a_stranger_refused_at_grpc_under_a_linked_module_changes_nothing_of_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The one register door a stranger can try (the REST register's twin went with it,
+    FB-123)."""
     _env(monkeypatch, grpc=True)
     manifest = specs_for_id(tmp_path, "mod-a")
     store = InMemoryAdapterRegistryStore()
     app = _hub(tmp_path, InMemoryRecordSink(), store)
     registry = app.state.adapter_registry
-    async with app.router.lifespan_context(app):
+    async with running(app):
         port = app.state.grpc_server.port
         channel = GrpcChannel(f"localhost:{port}")
         await channel.connect()
@@ -285,14 +276,12 @@ async def test_a_stranger_refused_at_grpc_under_a_linked_module_changes_nothing_
 async def test_curation_refuses_a_record_of_a_module_not_admitted(
     named: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _env(monkeypatch)
+    _env(monkeypatch, grpc=True)
     manifest = specs_for_id(tmp_path, "mod-a")
     sink = InMemoryRecordSink()
     app = _hub(tmp_path, sink)
-    async with app.router.lifespan_context(app), _client(app) as client:
-        assert (
-            await client.post("/v1/adapters/register", json=manifest.model_dump(mode="json"))
-        ).status_code == 200
+    async with running(app), _client(app) as client:
+        await register_over_grpc(app, manifest)
         made = await client.post(
             "/curation/products",
             json={"name": "p", "description": "d", "owner": "o", "schema_ref": _SCHEMA},
@@ -324,29 +313,15 @@ _SCHEMA = "forge://schemas/curated/v1"
 # ---------------------------------------------------------------------------
 
 
-async def test_rest_ingest_refuses_a_record_whose_lineage_names_another_module(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _env(monkeypatch)
-    manifest = specs_for_id(tmp_path, "mod-a")
-    sink = InMemoryRecordSink()
-    app = _hub(tmp_path, sink)
-    async with app.router.lifespan_context(app), _client(app) as client:
-        await client.post("/v1/adapters/register", json=manifest.model_dump(mode="json"))
-        record = a_record(manifest, lineage="mod-b").model_dump(mode="json")
-        answer = await client.post("/v1/records", json={"adapter_id": "mod-a", "records": [record]})
-        assert (answer.json()["accepted"], answer.json()["rejected"]) == (0, 1)
-        assert "lineage.adapter_id" in answer.json()["errors"][0] and sink.records == []
-
-
 async def test_grpc_ingest_refuses_a_record_whose_lineage_names_another_module(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The one door a module sends records by (the REST ingest's twin went with it, FB-123)."""
     _env(monkeypatch, grpc=True)
     manifest = specs_for_id(tmp_path, "mod-a")
     sink = InMemoryRecordSink()
     app = _hub(tmp_path, sink)
-    async with app.router.lifespan_context(app):
+    async with running(app):
         channel = GrpcChannel(f"localhost:{app.state.grpc_server.port}")
         await channel.connect()
         link = ModuleLink(manifest, channel, retry_seconds=(0.02, 0.05))
@@ -370,7 +345,7 @@ async def test_grpc_ingest_refuses_a_record_whose_lineage_names_another_module(
 async def test_a_pull_refuses_a_record_whose_lineage_names_another_module(
     pull: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _env(monkeypatch)
+    _env(monkeypatch, grpc=True)
     manifest = specs_for_id(tmp_path, "mod-a")
     sink = InMemoryRecordSink()
     app = _hub(tmp_path, sink)
@@ -398,8 +373,8 @@ async def test_a_pull_refuses_a_record_whose_lineage_names_another_module(
         return InMemoryChannel(Module())
 
     app.state.write_dispatcher._channel_factory = channel
-    async with app.router.lifespan_context(app), _client(app) as client:
-        await client.post("/v1/adapters/register", json=manifest.model_dump(mode="json"))
+    async with running(app), _client(app) as client:
+        await register_over_grpc(app, manifest)
         app.state.write_dispatcher.register_callback("mod-a", "s1", {CALLBACK_PARAM: "m:1"})
         window = {"start_time": "2026-12-01T00:00:00Z", "end_time": "2026-12-02T00:00:00Z"}
         body = window if pull == "backfill" else {}

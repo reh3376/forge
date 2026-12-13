@@ -932,7 +932,7 @@ async def test_what_looks_alike_is_another_thing_said(store: Any) -> None:
 
 
 async def test_records_with_no_session_are_written_as_before(store: Any) -> None:
-    """``write_batch`` compares nothing: the REST ingest, a pull and what the hub derives."""
+    """``write_batch`` compares nothing: a pull, a subscription and what the hub derives."""
     said = stated("Running")
     await store.write_batch([said])
     assert answer(await store.write_batch([read_again(said)])) == (1, 0, 0)

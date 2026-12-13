@@ -34,6 +34,7 @@ _ENDPOINT_LIMITS: dict[str, EndpointLimit] = {
     "/readyz": EndpointLimit(requests_per_minute=0),
     "/v1/health": EndpointLimit(requests_per_minute=60, burst=10),
     "/v1/adapters": EndpointLimit(requests_per_minute=120, burst=20),
+    # matched by path, any method: the reads GET /v1/records and /v1/records/latest
     "/v1/records": EndpointLimit(requests_per_minute=300, burst=50),
     "/v1/info": EndpointLimit(requests_per_minute=60, burst=10),
 }

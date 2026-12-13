@@ -1,15 +1,20 @@
-"""REST ingest goes through the shared IngestPipeline (FB-053)."""
+"""What the hub took in, on its REST API: ``GET /v1/ingest/stats`` (FB-053, FB-089).
+
+A module sends records only over gRPC (A-1): the REST ingest, ``POST /v1/records``, is retired
+(FB-123), and what its tests proved is proved where the records come in now, on the gRPC path
+(``forge-hub/tests/link``) and on :class:`IngestPipeline` (``forge-hub/tests/ingest``). These
+tests send records over gRPC to the hub app's own link server and read what the hub says of them.
+"""
 
 from __future__ import annotations
 
-import logging
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import specs_stating
+from tests.admission_specs import LINK_SERVER, register_over_grpc, running, specs_stating
 
 from forge_core.models.adapter import (
     AdapterCapabilities,
@@ -17,17 +22,21 @@ from forge_core.models.adapter import (
     DataContract,
     TimeGovernance,
 )
+from forge_core.models.contextual_record import (
+    ContextualRecord,
+    RecordContext,
+    RecordLineage,
+    RecordSource,
+    RecordTimestamp,
+    RecordValue,
+)
 from forge_hub.api.main import create_app
 from forge_hub.ingest.pipeline import IngestPipeline, InMemoryRecordSink
 from forge_hub.storage.config import StorageConfig
 
 
-def _manifest(adapter_id: str = "forge-wms", *, declared: bool = True) -> dict:
-    # declared: the adapter says Forge's read time may stand in for a reading that carries
-    # no timestamp (source_timestamp_origin: forge, one clock, FB-088); the declaration is
-    # the FACTS time_governance section on the manifest (FB-090). Not declared: its source
-    # stamps its readings (``server``). Every manifest declares its time governance, or the
-    # hub refuses it (D-18, FB-093).
+def _manifest(adapter_id: str = "forge-wms") -> AdapterManifest:
+    # Every manifest declares its time governance, or the hub refuses it (D-18, FB-093).
     return AdapterManifest(
         adapter_id=adapter_id,
         name=f"Test {adapter_id}",
@@ -42,14 +51,28 @@ def _manifest(adapter_id: str = "forge-wms", *, declared: bool = True) -> dict:
         time_governance=TimeGovernance(
             time_source="hub-ntp",
             sync_protocol="ntp",
-            source_timestamp_origin="forge" if declared else "server",
+            source_timestamp_origin="server",
             tolerance_class="it-lan",
         ),
-    ).model_dump(mode="json")
+    )
 
 
-#: The module whose source stamps its own readings: the hub's read time never stands in.
-SOURCE_STAMPED = "source-stamped"
+def _record() -> ContextualRecord:
+    """A forge-wms record stamped by its source and by its server, a second apart."""
+    return ContextualRecord(
+        source=RecordSource(adapter_id="forge-wms", system="forge-wms-prod", tag_path="a.b"),
+        timestamp=RecordTimestamp(
+            source_time=datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC),
+            server_time=datetime(2026, 6, 1, 12, 0, 1, tzinfo=UTC),
+        ),
+        value=RecordValue(raw=1, data_type="int64"),
+        context=RecordContext(equipment_id="E1", extra={"event_type": "x"}),
+        lineage=RecordLineage(
+            schema_ref="forge://schemas/forge-wms/v1",
+            adapter_id="forge-wms",
+            adapter_version="1.0.0",
+        ),
+    )
 
 
 @pytest.fixture()
@@ -58,217 +81,53 @@ def sink() -> InMemoryRecordSink:
 
 
 @pytest.fixture()
-def app(sink: InMemoryRecordSink, tmp_path):
-    # the hub admits a module only on approved specs that its manifest is held to (D-18)
-    specs = specs_stating(
-        tmp_path,
-        AdapterManifest.model_validate(_manifest()),
-        AdapterManifest.model_validate(_manifest(SOURCE_STAMPED, declared=False)),
-    )
-    with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
-        return create_app(
+async def hub(sink: InMemoryRecordSink, tmp_path):
+    """The app running with its link server, on approved specs that state the manifest (D-18),
+    and a client of its REST API."""
+    with patch.dict(os.environ, LINK_SERVER):
+        app = create_app(
             storage_config=StorageConfig(),
             ingest_pipeline=IngestPipeline(fallback_sink=sink),
-            spec_source=specs,
+            spec_source=specs_stating(tmp_path, _manifest()),
         )
+    transport = ASGITransport(app=app)
+    async with running(app), AsyncClient(transport=transport, base_url="http://test") as client:
+        yield app, client
 
 
-@pytest.fixture()
-async def client(app):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        yield ac
-
-
-@pytest.mark.asyncio
-async def test_raw_readings_are_wrapped_and_persisted(client, sink: InMemoryRecordSink) -> None:
-    await client.post("/v1/adapters/register", json=_manifest())
-    resp = await client.post(
-        "/v1/records",
-        json={"adapter_id": "forge-wms", "records": [{"tag": "temp", "value": 72.5}, {"value": 1}]},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body == {
-        "accepted": 2,
-        "rejected": 0,
-        "persisted": 2,
-        "already_held": 0,  # nothing came again (FB-374)
-        "errors": [],
-        # curation on ingest (FB-009): no product feeds on forge-wms here
-        "curated": {},
-        "curation_errors": [],
-    }
-    assert len(sink) == 2
-    assert sink.records[0].source.adapter_id == "forge-wms"
-    assert sink.records[0].lineage.schema_ref == "forge://schemas/forge-wms/v1"
-    # neither reading carried a timestamp: the hub's read time stands in, and says so
-    assert {r.timestamp.source_clock for r in sink.records} == {"forge"}
-
-
-@pytest.mark.asyncio
-async def test_reading_without_timestamp_is_refused_unless_the_adapter_declared_forge(
-    client, sink: InMemoryRecordSink, caplog: pytest.LogCaptureFixture
+async def test_ingest_stats_show_what_came_over_grpc_and_the_measured_clock_offsets(
+    hub, sink: InMemoryRecordSink
 ) -> None:
-    """One clock (FB-088): the hub never invents a source time, and the refusal is visible."""
-    registered = await client.post(
-        "/v1/adapters/register", json=_manifest(SOURCE_STAMPED, declared=False)
-    )
-    assert registered.status_code == 200
-    with caplog.at_level(logging.WARNING, logger="forge_hub.api.main"):
-        resp = await client.post(
-            "/v1/records",
-            json={
-                "adapter_id": SOURCE_STAMPED,
-                "records": [
-                    {"tag": "temp", "value": 72.5},
-                    {"tag": "temp", "value": 73.0, "timestamp": "2026-06-01T12:00:00Z"},
-                ],
-            },
-        )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["accepted"] == 1 and body["rejected"] == 1 and body["persisted"] == 1
-    assert len(body["errors"]) == 1
-    assert "tag temp" in body["errors"][0] and "without a source timestamp" in body["errors"][0]
-    assert "FB-088" in body["errors"][0]
-    assert "refused before ingest" in caplog.text
-    assert len(sink) == 1 and sink.records[0].timestamp.source_clock is None
-    # the refusal is on the ingest log too
-    log = (await client.get(f"/v1/adapters/{SOURCE_STAMPED}/ingest-log")).json()
-    assert log and log[0]["rejected"] == 1
-
-
-@pytest.mark.asyncio
-async def test_full_records_are_validated_against_the_manifest(
-    client, sink: InMemoryRecordSink
-) -> None:
-    await client.post("/v1/adapters/register", json=_manifest())
-    good = {
-        "source": {"adapter_id": "forge-wms", "system": "forge-wms-prod", "tag_path": "a.b"},
-        "timestamp": {"source_time": "2026-06-01T12:00:00Z"},
-        "value": {"raw": 1, "data_type": "int64"},
-        "context": {"equipment_id": "E1", "extra": {"event_type": "x"}},
-        "lineage": {
-            "schema_ref": "forge://schemas/forge-wms/v1",
-            "adapter_id": "forge-wms",
-            "adapter_version": "1.0.0",
-        },
-    }
-    wrong_schema = {**good, "lineage": {**good["lineage"], "schema_ref": "forge://schemas/old/v0"}}
-    resp = await client.post(
-        "/v1/records", json={"adapter_id": "forge-wms", "records": [good, wrong_schema]}
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["accepted"] == 1 and body["rejected"] == 1 and body["persisted"] == 1
-    assert any("schema_ref" in e for e in body["errors"])
+    """/v1/ingest/stats carries the pipeline's counters, the link's sessions, and the clock
+    offsets the hub measured per adapter and link (FB-089)."""
+    app, client = hub
+    await register_over_grpc(app, _manifest(), [_record()])
     assert len(sink) == 1
 
-
-@pytest.mark.asyncio
-async def test_hub_stamps_receipt_on_rest_records(client, sink: InMemoryRecordSink) -> None:
-    """ingestion_time is the hub's clock on receipt; what the client sent is kept as spoke_time."""
-    await client.post("/v1/adapters/register", json=_manifest())
-    full = {
-        "source": {"adapter_id": "forge-wms", "system": "forge-wms-prod", "tag_path": "a.b"},
-        "timestamp": {
-            "source_time": "2026-06-01T12:00:00Z",
-            "ingestion_time": "2026-06-01T12:00:02Z",
-        },
-        "value": {"raw": 1, "data_type": "int64"},
-        "context": {"equipment_id": "E1", "extra": {"event_type": "x"}},
-        "lineage": {
-            "schema_ref": "forge://schemas/forge-wms/v1",
-            "adapter_id": "forge-wms",
-            "adapter_version": "1.0.0",
-        },
-    }
-    before = datetime.now(UTC)
-    resp = await client.post(
-        "/v1/records", json={"adapter_id": "forge-wms", "records": [full, {"tag": "t", "value": 1}]}
-    )
-    assert resp.status_code == 200 and resp.json()["persisted"] == 2
-    stamped, bare = sink.records[0].timestamp, sink.records[1].timestamp
-    assert stamped.source_clock is None and bare.source_clock == "forge"
-    assert stamped.spoke_time == datetime(2026, 6, 1, 12, 0, 2, tzinfo=UTC)
-    assert before <= stamped.ingestion_time <= datetime.now(UTC)
-    assert bare.spoke_time is None and bare.ingestion_time == stamped.ingestion_time
-
-
-@pytest.mark.asyncio
-async def test_ingest_stats_expose_the_measured_clock_offsets(
-    client, sink: InMemoryRecordSink
-) -> None:
-    """/v1/ingest/stats carries the clock offsets the hub measured per adapter and link (FB-089)."""
-    await client.post("/v1/adapters/register", json=_manifest())
-    record = {
-        "source": {"adapter_id": "forge-wms", "system": "forge-wms-prod", "tag_path": "a.b"},
-        "timestamp": {
-            "source_time": "2026-06-01T12:00:00Z",
-            "server_time": "2026-06-01T12:00:01Z",
-            "ingestion_time": "2026-06-01T12:00:02Z",
-        },
-        "value": {"raw": 1, "data_type": "int64"},
-        "context": {"equipment_id": "E1", "extra": {"event_type": "x"}},
-        "lineage": {
-            "schema_ref": "forge://schemas/forge-wms/v1",
-            "adapter_id": "forge-wms",
-            "adapter_version": "1.0.0",
-        },
-    }
-    await client.post("/v1/records", json={"adapter_id": "forge-wms", "records": [record]})
-    offsets = (await client.get("/v1/ingest/stats")).json()["pipeline"]["clock_offsets"]
-    links = offsets["adapters"]["forge-wms"]
-    assert set(links) == {"spoke", "server", "source"}
-    assert links["source"]["last_seconds"] == -1.0 and links["source"]["within_tolerance"] is True
-    # a stamp from June against today's hub clock: far outside any tolerance
-    assert links["spoke"]["within_tolerance"] is False and offsets["breaches"] >= 2
-    assert offsets["tolerance_seconds"] > 0
-
-
-@pytest.mark.asyncio
-async def test_an_adapter_not_admitted_is_refused(client, sink: InMemoryRecordSink) -> None:
-    resp = await client.post("/v1/records", json={"adapter_id": "nope", "records": [{"value": 1}]})
-    assert resp.status_code == 409
-    assert resp.json()["detail"]["cause"] == "not-admitted" and len(sink) == 0
-
-
-@pytest.mark.asyncio
-async def test_ingest_stats_endpoint(client, sink: InMemoryRecordSink) -> None:
-    await client.post("/v1/adapters/register", json=_manifest())
-    await client.post("/v1/records", json={"adapter_id": "forge-wms", "records": [{"value": 1}]})
-    resp = await client.get("/v1/ingest/stats")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["grpc"] is None  # gRPC disabled in this app
+    body = (await client.get("/v1/ingest/stats")).json()
     assert body["pipeline"]["fallback_sink"] == "InMemoryRecordSink"
     assert body["pipeline"]["stats"]["persisted"] == 1
     assert body["pipeline"]["stats"]["batches"] == 1
+    sessions = body["grpc"]["sessions"]
+    assert [(s["adapter_id"], s["stats"]["persisted"]) for s in sessions] == [("forge-wms", 1)]
+
+    offsets = body["pipeline"]["clock_offsets"]
+    links = offsets["adapters"]["forge-wms"]
+    assert {"server", "source"} <= set(links)
+    assert links["source"]["last_seconds"] == -1.0 and links["source"]["within_tolerance"] is True
+    # a server stamp from June against today's hub clock: far outside any tolerance
+    assert links["server"]["within_tolerance"] is False and offsets["breaches"] >= 1
+    assert offsets["tolerance_seconds"] > 0
+
+    log = (await client.get("/v1/adapters/forge-wms/ingest-log")).json()
+    assert [(row["batch_size"], row["persisted"]) for row in log] == [(1, 1)]
+    assert log[0]["session_id"] == sessions[0]["session_id"]
 
 
-@pytest.mark.asyncio
-async def test_a_spoke_refused_for_its_clock_is_refused_on_rest_too(
-    app, client, sink: InMemoryRecordSink, caplog: pytest.LogCaptureFixture
-) -> None:
-    """One clock (FB-093): REST honours the refusal the time exchange established."""
-    await client.post("/v1/adapters/register", json=_manifest())
-    body = {"adapter_id": "forge-wms", "records": [{"tag": "temp", "value": 72.5}]}
-    assert (await client.post("/v1/records", json=body)).status_code == 200
-
-    gates = app.state.ingest_pipeline.gates
-    gates.declare("forge-wms", "it-lan")
-    start = datetime(2026, 6, 1, 12, tzinfo=UTC)
-    for i in range(3):  # three measurements 2 s off, as the gRPC exchange reports them
-        at = start + timedelta(seconds=30 * i)
-        gates.probe("forge-wms", at, offset_seconds=-2.0, round_trip_seconds=0.002, measured_at=at)
-
-    with caplog.at_level(logging.WARNING, logger="forge_hub.api.main"):
-        resp = await client.post("/v1/records", json=body)
-    assert resp.status_code == 409
-    detail = resp.json()["detail"]
-    assert detail.startswith(
-        "Ingest refused: CLOCK_OUT_OF_TOLERANCE: clock spoke:forge-wms is +2.0"
-    )
-    assert "REST ingest from adapter 'forge-wms' refused" in caplog.text
-    assert len(sink) == 1  # nothing of the refused request was taken
-    assert gates.refused_requests("forge-wms") == {"clock_out_of_tolerance": 1}
+async def test_ingest_stats_of_a_hub_without_its_link_server_say_so() -> None:
+    with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
+        app = create_app(storage_config=StorageConfig())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        body = (await client.get("/v1/ingest/stats")).json()
+    assert body["grpc"] is None
+    assert body["pipeline"]["stats"]["batches"] == 0

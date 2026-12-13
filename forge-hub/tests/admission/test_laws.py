@@ -22,8 +22,9 @@ id of its own in one folder of specs a test owner approved, so one hub serves th
 * ``test_every_door`` runs every door on every state, on a fresh registry and on one that put
   every module back at start (the sixth door): gRPC Register on the hub app's own link server
   with a real module link; the hosted module's mount; the conformance kit's hub (fresh only: it
-  has no store to put anything back from); the REST register; and REST ingest, backfill,
-  collect, a subscription and a write, each after a REST register and without one.
+  has no store to put anything back from); and backfill, collect, a subscription, a write and
+  the curation service, each after a gRPC Register and without one. The REST register and the
+  REST ingest are retired (FB-123): a module registers and sends records only over gRPC.
 
 The skill ``verify-*`` for these laws is the owner's to add with the rest of the documents.
 """
@@ -31,6 +32,7 @@ The skill ``verify-*`` for these laws is the owner's to add with the rest of the
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import itertools
 import os
@@ -40,7 +42,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import TEST_OWNER, manifest_of, real_spec
+from tests.admission_specs import (
+    LINK_SERVER,
+    TEST_OWNER,
+    manifest_of,
+    real_spec,
+    register_over_grpc,
+    running,
+)
 from tests.samples import REPO_ROOT
 
 from forge_core import admission as causes
@@ -400,7 +409,7 @@ def test_the_order(tmp_path: Path) -> None:
         for source, judged_by_kit in ((specs, False), (kit, True)):
             want = oracle(faults, kit=judged_by_kit)
             try:
-                admission = decide(made.manifest, specs=source, door="rest-register", at=at)
+                admission = decide(made.manifest, specs=source, door=Door.GRPC_REGISTER, at=at)
                 got: tuple[str, str | None] | None = None
             except AdmissionRefused as refused:
                 got = (refused.cause, _field(refused))
@@ -568,8 +577,9 @@ def _env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
 async def run_rest(
     door: str, registers_first: bool, restored: bool, folder: Path, monkeypatch
 ) -> dict[str, Seen]:
-    """One hub app; each state's module tries the door, after a REST register or without one."""
-    _env(monkeypatch, FORGE_GRPC_ENABLED="false")
+    """One hub app; each state's module tries the door, after a gRPC Register on the app's own
+    link server or without one."""
+    _env(monkeypatch, **(LINK_SERVER if registers_first else {"FORGE_GRPC_ENABLED": "false"}))
     sink = InMemoryRecordSink()
     store = restored_store(NAMES) if restored else InMemoryAdapterRegistryStore()
     app = create_app(
@@ -588,7 +598,7 @@ async def run_rest(
     registry: AdapterRegistry = app.state.adapter_registry
     seen: dict[str, Seen] = {}
     async with (
-        app.router.lifespan_context(app),
+        running(app),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://hub") as client,
     ):
         product = None
@@ -603,16 +613,14 @@ async def run_rest(
             adapter_id = manifest.adapter_id
             spoke.manifests[adapter_id] = manifest
             dispatcher.register_callback(adapter_id, "sess-1", {CALLBACK_PARAM: "module:1"})
-            answer = None
-            if registers_first or door == Door.REST_REGISTER:
-                answer = await client.post(
-                    "/v1/adapters/register", json=manifest.model_dump(mode="json")
-                )
-            if door != Door.REST_REGISTER:
-                answer = await _rest_door(client, door, manifest, product)
-                if door == Door.SUBSCRIPTION and answer.status_code == 200:
-                    await _until(lambda a=adapter_id: _stored(sink, a) >= 2)
-            assert answer is not None
+            if registers_first:
+                # one Register, as a module sends it; a refusal is named to it, and what the
+                # hub kept of it is judged with the rest
+                with contextlib.suppress(RegistrationRefusedError):
+                    await register_over_grpc(app, manifest)
+            answer = await _rest_door(client, door, manifest, product)
+            if door == Door.SUBSCRIPTION and answer.status_code == 200:
+                await _until(lambda a=adapter_id: _stored(sink, a) >= 2)
             body = answer.json()
             detail = body.get("detail") if isinstance(body, dict) else None
             result = _seen_on(registry, adapter_id, sink)
@@ -645,11 +653,6 @@ async def _rest_door(
         return await client.post(
             "/curation/curate", json={"product_id": product, "records": records}
         )
-    if door == Door.REST_INGEST:
-        reading = {"tag": "line/0", "value": 1.0, "timestamp": "2026-12-01T12:00:00Z"}
-        return await client.post(
-            "/v1/records", json={"adapter_id": adapter_id, "records": [reading]}
-        )
     if door == Door.BACKFILL:
         return await client.post(f"/v1/adapters/{adapter_id}/backfill", json=window)
     if door == Door.COLLECT:
@@ -674,7 +677,7 @@ async def run_grpc(restored: bool, folder: Path, monkeypatch) -> dict[str, Seen]
     )
     registry: AdapterRegistry = app.state.adapter_registry
     seen: dict[str, Seen] = {}
-    async with app.router.lifespan_context(app):
+    async with running(app):
         port = app.state.grpc_server.port
 
         async def one(name: str) -> None:
@@ -791,16 +794,14 @@ async def run_kit(folder: Path) -> dict[str, Seen]:
 # The laws, door by door
 # ---------------------------------------------------------------------------
 
-DECIDING = (Door.GRPC_REGISTER, Door.HOSTED_MOUNT, "kit", Door.REST_REGISTER)
-ASKING = (Door.REST_INGEST, Door.BACKFILL, Door.COLLECT, Door.SUBSCRIPTION, Door.WRITE)
-ASKING += (Door.CURATE,)
-MOVES_RECORDS = {Door.GRPC_REGISTER, "kit", Door.REST_INGEST, Door.BACKFILL, Door.COLLECT}
+DECIDING = (Door.GRPC_REGISTER, Door.HOSTED_MOUNT, "kit")
+ASKING = (Door.BACKFILL, Door.COLLECT, Door.SUBSCRIPTION, Door.WRITE, Door.CURATE)
+MOVES_RECORDS = {Door.GRPC_REGISTER, "kit", Door.BACKFILL, Door.COLLECT}
 MOVES_RECORDS |= {Door.SUBSCRIPTION, Door.CURATE}
 DOOR_RUNS = [
     *((Door.GRPC_REGISTER, False, restored) for restored in (False, True)),
     *((Door.HOSTED_MOUNT, False, restored) for restored in (False, True)),
     ("kit", False, False),
-    *((Door.REST_REGISTER, True, restored) for restored in (False, True)),
     *(
         (door, first, restored)
         for door in ASKING

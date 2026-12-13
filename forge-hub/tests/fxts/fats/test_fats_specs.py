@@ -32,15 +32,14 @@ def validator_for(spec: dict):
 
 
 class TestFatsSpecsExist:
-    """Verify all 28 expected spec files exist (one per hub-served route, FB-001)."""
+    """Verify all 26 expected spec files exist (one per hub-served route, FB-001). The specs
+    of the REST register and the REST ingest went with their routes (FB-123)."""
 
     EXPECTED_SPECS = [  # noqa: RUF012
         "healthz.json",
         "readyz.json",
         "v1_health.json",
         "v1_adapters_list.json",
-        "v1_adapters_register.json",
-        "v1_records_ingest.json",
         "v1_info.json",
         # F20 — Schema Registry
         "v1_registry_register.json",
@@ -73,7 +72,7 @@ class TestFatsSpecsExist:
             assert name in existing, f"Missing FATS spec: {name}"
 
     def test_spec_count(self):
-        assert len(SPEC_FILES) >= 28
+        assert len(SPEC_FILES) >= 26
 
 
 @pytest.mark.parametrize("spec_file", SPEC_FILES, ids=[f.stem for f in SPEC_FILES])
@@ -135,5 +134,7 @@ async def test_every_fats_spec_carries_a_hash_that_verifies(path: Path) -> None:
     assert report.hash_verified is True
 
 
-def test_there_are_the_28_specs_of_the_api() -> None:
-    assert len(SPEC_FILES) == 28
+def test_there_are_the_26_specs_of_the_api() -> None:
+    assert len(SPEC_FILES) == 26
+    retired = {"v1_adapters_register.json", "v1_records_ingest.json"}  # FB-123
+    assert retired.isdisjoint(f.name for f in SPEC_FILES)

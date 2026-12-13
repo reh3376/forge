@@ -1,4 +1,6 @@
-"""REST pull from a spoke: POST /v1/adapters/{id}/backfill and /subscriptions (FB-061)."""
+"""REST pull from a spoke: POST /v1/adapters/{id}/backfill and /subscriptions (FB-061).
+
+The module is admitted by gRPC Register on the app's own link server (A-1, FB-123)."""
 
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import specs_of
+from tests.admission_specs import LINK_SERVER, register_over_grpc, running, specs_of
 from tests.samples import module_manifest_path
 
 from forge_core.link.serialization import pydantic_to_proto
@@ -97,7 +99,7 @@ def app(spoke: FakeSpoke):
     async def factory(url: str):
         return InMemoryChannel(spoke)
 
-    with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
+    with patch.dict(os.environ, LINK_SERVER):
         # forge-mes's module spec awaits the owner's approval: the hub is given approved copies
         application = create_app(storage_config=StorageConfig(), spec_source=specs_of("forge-mes"))
         dispatcher: WriteDispatcher = application.state.write_dispatcher
@@ -107,14 +109,16 @@ def app(spoke: FakeSpoke):
 
 @pytest.fixture()
 async def client(app):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+    # the lifespan's end closes the subscriptions
+    transport = ASGITransport(app=app)
+    async with running(app), AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
-    await app.state.subscriptions.close()
 
 
-async def _register(client: AsyncClient, app) -> None:
-    manifest = AdapterManifest.model_validate(MANIFEST).model_dump(mode="json")
-    assert (await client.post("/v1/adapters/register", json=manifest)).status_code == 200
+async def _register(app) -> None:
+    """forge-mes admitted at gRPC Register, with the write-back address its session advertises
+    on Configure."""
+    await register_over_grpc(app, AdapterManifest.model_validate(MANIFEST))
     app.state.write_dispatcher.register_callback(
         "forge-mes", "sess-1", {CALLBACK_PARAM: "mes-backend:50052"}
     )
@@ -138,7 +142,7 @@ async def test_backfill_endpoint_replays_and_logs(client, app, spoke) -> None:
     assert resp.status_code == 409  # not admitted yet (D-18)
     assert resp.json()["detail"]["cause"] == "not-admitted"
 
-    await _register(client, app)
+    await _register(app)
     resp = await client.post("/v1/adapters/forge-mes/backfill", json=body)
     assert resp.status_code == 200, resp.text
     data = resp.json()
@@ -165,7 +169,7 @@ async def test_backfill_endpoint_replays_and_logs(client, app, spoke) -> None:
 async def test_collect_endpoint_pulls_the_spoke_queue(client, app, spoke) -> None:
     early = await client.post("/v1/adapters/forge-mes/collect", json={})
     assert early.status_code == 409 and early.json()["detail"]["cause"] == "not-admitted"
-    await _register(client, app)
+    await _register(app)
 
     resp = await client.post(
         "/v1/adapters/forge-mes/collect", json={"max_records": 3, "batch_size": 2}
@@ -189,7 +193,7 @@ async def test_collect_endpoint_pulls_the_spoke_queue(client, app, spoke) -> Non
 async def test_subscription_endpoints_stream_into_the_pipeline(client, app, spoke) -> None:
     early = await client.post("/v1/adapters/forge-mes/subscriptions", json={})
     assert early.status_code == 409 and early.json()["detail"]["cause"] == "not-admitted"
-    await _register(client, app)
+    await _register(app)
 
     opened = await client.post(
         "/v1/adapters/forge-mes/subscriptions", json={"tags": ["mes.backend"]}
@@ -231,7 +235,7 @@ def stored_app(spoke: FakeSpoke, store: MemoryRecordStore):
     async def factory(url: str):
         return InMemoryChannel(spoke)
 
-    with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
+    with patch.dict(os.environ, LINK_SERVER):
         application = create_app(
             storage_config=StorageConfig(), record_store=store, spec_source=specs_of("forge-mes")
         )
@@ -241,16 +245,17 @@ def stored_app(spoke: FakeSpoke, store: MemoryRecordStore):
 
 @pytest.fixture()
 async def stored_client(stored_app):
-    async with AsyncClient(transport=ASGITransport(app=stored_app), base_url="http://test") as ac:
+    # the lifespan's end closes the subscriptions
+    transport = ASGITransport(app=stored_app)
+    async with running(stored_app), AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
-    await stored_app.state.subscriptions.close()
 
 
 async def test_a_pull_the_hub_cannot_store_says_so_with_the_cause(
     stored_client, stored_app, store: MemoryRecordStore
 ) -> None:
     """Found by review: with the store down these answered a bare 500."""
-    await _register(stored_client, stored_app)
+    await _register(stored_app)
     store.unavailable = "the database is stopped"
     window = {
         "start_time": T0.isoformat(),
@@ -273,7 +278,7 @@ async def test_a_subscription_keeps_what_it_could_not_store_and_stores_it_afterw
     """Found by review: the first flush that met a store that was down ended the
     subscription's flusher for good, the status went on saying it was active with no
     error, and what was sent after the store came back sat in the buffer."""
-    await _register(stored_client, stored_app)
+    await _register(stored_app)
     opened = await stored_client.post(
         "/v1/adapters/forge-mes/subscriptions", json={"tags": ["mes.backend"]}
     )

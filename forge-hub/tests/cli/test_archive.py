@@ -27,6 +27,17 @@ def test_the_root_has_an_archive_with_the_first_rows() -> None:
     assert sum(len(entry["paths"]) for entry in found["."].entries) == 102
 
 
+def test_the_hub_archive_holds_the_specs_of_its_retired_routes() -> None:
+    """The specs of the REST register and the REST ingest went with their routes (FB-123): rows
+    in the archive of the major directory they belonged to (D-17 A-4)."""
+    found = {a.directory.as_posix(): a for a in _archives()}
+    rows = {entry["id"]: entry["paths"] for entry in found["forge-hub"].entries}
+    assert rows == {
+        "fats-v1-adapters-register": ["forge-hub/fxts/fats/v1_adapters_register.json"],
+        "fats-v1-records-ingest": ["forge-hub/fxts/fats/v1_records_ingest.json"],
+    }
+
+
 def test_every_index_is_well_formed() -> None:
     for found in _archives():
         assert archive.problems(found) == [], found.directory

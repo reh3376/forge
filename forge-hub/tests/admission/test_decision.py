@@ -100,7 +100,7 @@ class TestOneCauseEach:
     def test_granted_and_not_claimed_is_fine(self, tmp_path: Path) -> None:
         manifest = specs_for_id(tmp_path, "claims-less")
         manifest.capabilities.subscribe = False
-        assert Admissions(SpecSource(tmp_path)).admit(manifest, Door.REST_REGISTER).manifest is (
+        assert Admissions(SpecSource(tmp_path)).admit(manifest, Door.GRPC_REGISTER).manifest is (
             manifest
         )
 
@@ -191,20 +191,20 @@ class TestTheKit:
 class TestWhatAnAdmissionCarries:
     def test_the_paths_the_hashes_the_door_and_the_judgement(self, tmp_path: Path) -> None:
         specs = approved_specs(tmp_path, "forge-scanner")
-        admission = Admissions(specs).admit(module_manifest("forge-scanner"), Door.REST_REGISTER)
+        admission = Admissions(specs).admit(module_manifest("forge-scanner"), Door.GRPC_REGISTER)
         described = admission.describe()
         assert described["facts_spec"]["path"].endswith("forge-scanner.facts.json")
         assert described["module_spec"]["hash"] == admission.module_hash
-        assert described["door"] == "rest-register" and described["approval"] == "approved"
+        assert described["door"] == "grpc-register" and described["approval"] == "approved"
 
     def test_a_cause_outside_the_list_is_never_raised(self) -> None:
         with pytest.raises(ValueError, match="not a cause"):
-            AdmissionRefused("spec-not-approved", "x", adapter_id="m", door="rest-register")
+            AdmissionRefused("spec-not-approved", "x", adapter_id="m", door="grpc-register")
 
     def test_the_decision_takes_the_specs_as_data(self, tmp_path: Path) -> None:
         specs = approved_specs(tmp_path, "forge-wms")
-        at = Admissions().admit(module_manifest("forge-wms"), Door.REST_REGISTER).at
-        admission = decide(module_manifest("forge-wms"), specs=specs, door="rest-register", at=at)
+        at = Admissions().admit(module_manifest("forge-wms"), Door.GRPC_REGISTER).at
+        admission = decide(module_manifest("forge-wms"), specs=specs, door="grpc-register", at=at)
         assert admission.facts_spec.parent == tmp_path
 
 
@@ -220,7 +220,7 @@ def test_the_record_of_refusals_is_bounded_and_says_what_it_dropped(tmp_path: Pa
     for number in range(limit + 5):
         manifest = base.model_copy(update={"adapter_id": f"nobody-{number}"})
         with pytest.raises(hub_admission.AdmissionRefused):
-            record.admit(manifest, "rest-register")
+            record.admit(manifest, "grpc-register")
     shown = record.describe()
     assert len(shown["last_refusal"]) == limit and shown["modules_not_kept"] == 5
     assert shown["refusals"] == {causes.NO_FACTS_SPEC: limit + 5}
@@ -307,7 +307,7 @@ class TestWhatARefusalShows:
         manifest = module_manifest("forge-wms").model_copy(update={"version": "9" * 1_000_000})
         record = Admissions(specs)
         with pytest.raises(AdmissionRefused) as caught:
-            record.admit(manifest, Door.REST_REGISTER)
+            record.admit(manifest, Door.GRPC_REGISTER)
         no = caught.value
         assert no.cause == causes.MANIFEST_DOES_NOT_MATCH and no.detail.startswith("version:")
         assert len(no.detail) < 400 and "(1000002 characters)" in no.detail
@@ -350,6 +350,6 @@ class TestAnApproverIsSomeone:
         spec = real_spec("facts", "forge-wms")
         spec["adapter_identity"]["adapter_id"] = "someone-approved"
         write_spec(tmp_path, "facts", "someone-approved", spec, approved_by="​reh3376")
-        assert Admissions(SpecSource(tmp_path)).admit(manifest, "rest-register").approval == (
+        assert Admissions(SpecSource(tmp_path)).admit(manifest, "grpc-register").approval == (
             APPROVED
         )

@@ -260,8 +260,8 @@ async def test_a_sessions_batches_are_taken_one_at_a_time_in_the_order_they_arri
 
 
 async def test_records_with_no_session_are_not_compared() -> None:
-    """The REST ingest and what the hub derives itself have no session: nothing is looked at,
-    and they are written as before."""
+    """A pull, a subscription and what the hub derives itself have no session: nothing is
+    looked at, and they are written as before."""
     store = MemoryRecordStore()
     pipeline = IngestPipeline(fallback_sink=store)
     for _ in range(2):

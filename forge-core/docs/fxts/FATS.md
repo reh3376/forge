@@ -26,7 +26,7 @@ FATS governs API contracts. When a FATS spec declares an endpoint, that endpoint
 
 ## Specs
 
-**Location:** `forge-hub/fxts/fats/` — 28 specs, one per route the hub app serves on its own (platform, Context Engine under `/v1/context`, Schema Registry under `/v1/schemas`). `forge-hub/tests/api/test_hub_api.py` holds the inventory in both directions: every spec's endpoint is served by the hub, and every served Context Engine and Schema Registry route has a spec (FB-001, 2026-10-22).
+**Location:** `forge-hub/fxts/fats/` — 26 specs, one per route the hub app serves on its own (platform, Context Engine under `/v1/context`, Schema Registry under `/v1/schemas`). The specs of the REST register and the REST ingest were retired with their routes on 2026-12-13 (FB-123): a module registers and sends records only over gRPC. `forge-hub/tests/api/test_hub_api.py` holds the inventory in both directions: every spec's endpoint is served by the hub, and every served Context Engine and Schema Registry route has a spec (FB-001, 2026-10-22).
 
 ## Schema
 
@@ -161,4 +161,4 @@ Examples:
 
 ## Integrity
 
-Every FATS spec carries an FHTS integrity block since 2026-11-18 (D-14, F-4); the 28 specs were stamped and the owner approved all of them that day. They are thin: none declares a request or response body, and the owner asked for them to be built out (FB-162). The shared runner gives `fats:hash-verified` and `fats:hash-approved` on every run. The schema gained the `integrity` property for this under its existing version; laying out schema versions is FB-151.
+Every FATS spec carries an FHTS integrity block since 2026-11-18 (D-14, F-4); the 28 specs of that day were stamped and the owner approved all of them that day (two were retired with their routes on 2026-12-13, FB-123). They are thin: none declares a request or response body, and the owner asked for them to be built out (FB-162). The shared runner gives `fats:hash-verified` and `fats:hash-approved` on every run. The schema gained the `integrity` property for this under its existing version; laying out schema versions is FB-151.

@@ -6,10 +6,11 @@ The enforcer checks the user's role and scopes against the requirement.
 
 Usage in routes::
 
-    @app.post("/v1/adapters/register")
-    async def register(
-        manifest: AdapterManifest,
-        user: ForgeUser = Depends(require_scope("adapters:register")),
+    @app.post("/v1/adapters/{adapter_id}/write")
+    async def write_to_adapter(
+        adapter_id: str,
+        request: WriteRequestModel,
+        user: ForgeUser = Depends(require_scope("adapters:write")),
     ):
         ...
 """
