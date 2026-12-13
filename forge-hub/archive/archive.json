@@ -1,0 +1,30 @@
+{
+  "scope": "forge-hub",
+  "about": "Documents and files retired from forge-hub. The content is not kept in the tree; each row names the commit that still holds it. Read one with: forge archive show <id>",
+  "entries": [
+    {
+      "id": "fats-v1-adapters-register",
+      "name": "FATS spec of the REST register, POST /v1/adapters/register",
+      "purpose": "The API contract of the hub route by which a module could register over REST, with no time exchange and no session.",
+      "retired": "2026-12-13",
+      "reason": "The route was retired: a module registers with its hub only at gRPC Register (A-1, A-4), and a REST register replaced the admission of a module that held a live gRPC session (adversarial review, 2026-12-12). The owner approved the removal of the spec on 2026-12-13. FB-123.",
+      "replaced_by": "forge-hub/fxts/ftts/grpc-hardened-transport.ftts.json (gRPC Register)",
+      "commit": "8c341b614b3d45ce1d56224c55d200accbfc50c9",
+      "paths": [
+        "forge-hub/fxts/fats/v1_adapters_register.json"
+      ]
+    },
+    {
+      "id": "fats-v1-records-ingest",
+      "name": "FATS spec of the REST ingest, POST /v1/records",
+      "purpose": "The API contract of the hub route by which records could be sent over REST, the fallback for a sender that could not use gRPC.",
+      "retired": "2026-12-13",
+      "reason": "The route was retired: a module sends records to its hub only over gRPC (A-1, A-4), and the route carried no time exchange. The owner approved the removal of the spec on 2026-12-13. FB-123.",
+      "replaced_by": "forge-hub/fxts/ftts/grpc-hardened-transport.ftts.json (gRPC Ingest)",
+      "commit": "8c341b614b3d45ce1d56224c55d200accbfc50c9",
+      "paths": [
+        "forge-hub/fxts/fats/v1_records_ingest.json"
+      ]
+    }
+  ]
+}

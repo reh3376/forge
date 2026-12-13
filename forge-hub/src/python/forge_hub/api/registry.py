@@ -9,10 +9,10 @@ remembers every spoke that ever registered, with its last known state.
 
 What is put back at start is kept for display and grants nothing (D-18 §12, the sixth door):
 a module is admitted in this process only by a door that registers it with an
-:class:`~forge_hub.admission.Admission` (gRPC Register, the hosted module's mount, the REST
-register). The registry is the one place that says whether a module is admitted now;
-REST ingest, the hub's pulls, its subscriptions and its writes ask it, and a module it does
-not hold as admitted is refused as ``not-admitted`` (FB-256).
+:class:`~forge_hub.admission.Admission` (gRPC Register, the hosted module's mount; the REST
+register is retired, FB-123). The registry is the one place that says whether a module is
+admitted now; the hub's pulls, its subscriptions, its writes and the curation service ask it,
+and a module it does not hold as admitted is refused as ``not-admitted`` (FB-256).
 
 Heartbeats arrive every few seconds per spoke; they update the cache at
 once but reach the store only when the state changed or
@@ -181,7 +181,7 @@ class AdapterRegistry:
     # -- durable API --------------------------------------------------------------
 
     async def registered(self, admission: Admission) -> None:
-        """Register and persist at once (Register RPC, REST register)."""
+        """Register and persist at once (the Register RPC)."""
         self.register(admission)
         await self._persist(admission.adapter_id)
 

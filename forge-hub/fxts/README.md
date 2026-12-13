@@ -13,7 +13,6 @@ forge-core's: [`../../forge-core/fxts/README.md`](../../forge-core/fxts/README.m
 | [`healthz.json`](fats/healthz.json) | `GET /healthz` | 0.1.0 | approved | `bdb3633c7f31` | reh3376 |
 | [`readyz.json`](fats/readyz.json) | `GET /readyz` | 0.1.0 | approved | `40332d18dc9d` | reh3376 |
 | [`v1_adapters_list.json`](fats/v1_adapters_list.json) | `GET /v1/adapters` | 0.1.0 | approved | `54d506f072ed` | reh3376 |
-| [`v1_adapters_register.json`](fats/v1_adapters_register.json) | `POST /v1/adapters/register` | 0.1.0 | approved | `78497774e3c2` | reh3376 |
 | [`v1_context_batches_active.json`](fats/v1_context_batches_active.json) | `GET /v1/context/batches/active` | 0.1.0 | approved | `cda087c85870` | reh3376 |
 | [`v1_context_batches_complete.json`](fats/v1_context_batches_complete.json) | `POST /v1/context/batches/{batch_id}/complete` | 0.1.0 | approved | `5cf21cd0f19b` | reh3376 |
 | [`v1_context_batches_register.json`](fats/v1_context_batches_register.json) | `POST /v1/context/batches` | 0.1.0 | approved | `425bdeef18b4` | reh3376 |
@@ -28,7 +27,6 @@ forge-core's: [`../../forge-core/fxts/README.md`](../../forge-core/fxts/README.m
 | [`v1_context_shifts_resolve.json`](fats/v1_context_shifts_resolve.json) | `POST /v1/context/shifts/resolve` | 0.1.0 | approved | `d805ba2b6ef6` | reh3376 |
 | [`v1_health.json`](fats/v1_health.json) | `GET /v1/health` | 0.1.0 | approved | `9a06a23082bd` | reh3376 |
 | [`v1_info.json`](fats/v1_info.json) | `GET /v1/info` | 0.1.0 | approved | `29244a79a1ab` | reh3376 |
-| [`v1_records_ingest.json`](fats/v1_records_ingest.json) | `POST /v1/records` | 0.1.0 | approved | `7420c2a6cd91` | reh3376 |
 | [`v1_registry_add_version.json`](fats/v1_registry_add_version.json) | `POST /v1/schemas/{schema_id}/versions` | 0.1.0 | approved | `f0c76a7a3009` | reh3376 |
 | [`v1_registry_compatibility.json`](fats/v1_registry_compatibility.json) | `POST /v1/schemas/{schema_id}/compatibility` | 0.1.0 | approved | `5019b7c4a017` | reh3376 |
 | [`v1_registry_delete.json`](fats/v1_registry_delete.json) | `DELETE /v1/schemas/{schema_id}` | 0.1.0 | approved | `2b618091f3ae` | reh3376 |

@@ -256,7 +256,7 @@ Every FxTS framework follows the same structure:
 
 | Framework | Full Name | Scope | CI Gate | Status |
 |-----------|-----------|-------|---------|--------|
-| [FATS](FATS.md) | Forge API Test Specification | API contract verification | Hard-fail | Schema + Runner implemented; 28 specs, hashed and approved 2026-11-18; thin, to be built out (FB-162) |
+| [FATS](FATS.md) | Forge API Test Specification | API contract verification | Hard-fail | Schema + Runner implemented; 26 specs (28 hashed and approved 2026-11-18, two retired with their routes 2026-12-13, FB-123); thin, to be built out (FB-162) |
 | [FACTS](FACTS.md) | Forge Adapter Conformance Test Specification | Adapter lifecycle and data contracts | Hard-fail | Schema + runner (`facts:schema-valid` + 35 rule checks, enums read from the schema) + 9 specs; 8 validate, the OT spec waits on FB-079 |
 | [FDTS](FDTS.md) | Forge Data Test Specification | Schema evolution and compatibility | Hard-fail | Planned |
 | [FQTS](FQTS.md) | Forge Quality Test Specification | Data quality rules | Hard-fail | Planned |
@@ -306,7 +306,7 @@ forge-core/src/python/forge_core/fxts/
 
 Signed by the owner on 2026-11-18: [`docs/decisions/fxts-framework-baseline.md`](../../../docs/decisions/fxts-framework-baseline.md) (D-14), twelve requirements, F-1 to F-12 (F-11 and F-12 added 2026-11-24 from D-19). A framework is either **planned** (a documentation page that says so; no code, no specs) or it meets the whole baseline. In force today:
 
-- **Every spec carries a hash** (F-4). The 28 FATS specs and the FTTS spec were stamped on 2026-11-18, and the owner approved them the same day. One spec awaits approval: `forge-mes.fmts.json` (FB-155).
+- **Every spec carries a hash** (F-4). The 28 FATS specs and the FTTS spec were stamped on 2026-11-18, and the owner approved them the same day; two of the FATS specs were retired with their routes on 2026-12-13 (FB-123). One spec awaits approval: `forge-mes.fmts.json` (FB-155).
 - **Every run gives two verdicts for it**, in every framework, from the shared runner: `<framework>:hash-verified` fails when the spec's content does not match its recorded hash, `<framework>:hash-approved` when the owner has not approved it. A spec with no hash fails both.
 - **Every spec lives in its framework's `specs/` directory** and is listed by `forge governance specs` (F-5). There is no other place for a spec.
 

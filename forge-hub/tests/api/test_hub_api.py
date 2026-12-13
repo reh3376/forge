@@ -5,22 +5,32 @@ gRPC is disabled in tests to avoid port binding.
 
 Test categories:
 1. Health endpoints (/healthz, /readyz, /v1/health)
-2. Adapter registry (/v1/adapters)
-3. Record ingestion (/v1/records)
+2. Adapter registry (/v1/adapters), with modules registered at gRPC Register
+3. The retired REST register and REST ingest (FB-123)
 4. Platform info (/v1/info)
 5. Curation mount (/curation/healthz)
 6. Context Engine and Schema Registry served by the hub (FB-001)
+
+A module registers and sends records only over gRPC (A-1): the tests that need a module admitted
+run the app with its link server and register it there (``tests.admission_specs``).
 """
 
 from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import admitted_as_stated, specs_stating
+from tests.admission_specs import (
+    LINK_SERVER,
+    admitted_as_stated,
+    register_over_grpc,
+    running,
+    specs_stating,
+)
 
 from forge_core.models.adapter import (
     AdapterCapabilities,
@@ -28,6 +38,14 @@ from forge_core.models.adapter import (
     AdapterState,
     DataContract,
     TimeGovernance,
+)
+from forge_core.models.contextual_record import (
+    ContextualRecord,
+    RecordContext,
+    RecordLineage,
+    RecordSource,
+    RecordTimestamp,
+    RecordValue,
 )
 from forge_hub import fxts as hub_fxts
 from forge_hub.api.main import _AdapterRegistry, create_app
@@ -46,9 +64,7 @@ REGISTERED = ("forge-wms", "forge-mes", "forge-cmms", "forge-integ-erp-netsuite"
 @pytest.fixture()
 def app(tmp_path):
     """Create a test Hub API app with gRPC disabled."""
-    specs = specs_stating(
-        tmp_path, *(AdapterManifest.model_validate(_make_manifest(aid)) for aid in REGISTERED)
-    )
+    specs = specs_stating(tmp_path, *(_manifest(aid) for aid in REGISTERED))
     with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
         return create_app(storage_config=StorageConfig(), spec_source=specs)
 
@@ -59,6 +75,18 @@ async def client(app):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
+
+
+@pytest.fixture()
+async def hub(tmp_path):
+    """The app running with its link server, and a client of its REST API: for the tests that
+    register a module, which a module does only at gRPC Register (A-1, FB-123)."""
+    specs = specs_stating(tmp_path, *(_manifest(aid) for aid in REGISTERED))
+    with patch.dict(os.environ, LINK_SERVER):
+        application = create_app(storage_config=StorageConfig(), spec_source=specs)
+    transport = ASGITransport(app=application)
+    async with running(application), AsyncClient(transport=transport, base_url="http://t") as ac:
+        yield application, ac
 
 
 def _make_manifest(adapter_id: str = "forge-wms") -> dict:
@@ -85,8 +113,8 @@ def _make_manifest(adapter_id: str = "forge-wms") -> dict:
         connection_params=[],
         auth_methods=["bearer_token"],
         health_check_interval_ms=15000,
-        # bare REST readings carry no timestamp: the hub's read time may stand in (FB-088),
-        # declared in the FACTS time_governance section (FB-090)
+        # the module declares that Forge's read time may stand in for a source stamp
+        # (FB-088), in the FACTS time_governance section (FB-090)
         time_governance=TimeGovernance(
             time_source="hub-ntp",
             sync_protocol="ntp",
@@ -94,6 +122,10 @@ def _make_manifest(adapter_id: str = "forge-wms") -> dict:
             tolerance_class="it-lan",
         ),
     ).model_dump(mode="json")
+
+
+def _manifest(adapter_id: str = "forge-wms") -> AdapterManifest:
+    return AdapterManifest.model_validate(_make_manifest(adapter_id))
 
 
 # ---------------------------------------------------------------------------
@@ -149,18 +181,17 @@ class TestAdapterRegistry:
         assert resp.json() == []
 
     @pytest.mark.asyncio
-    async def test_register_adapter(self, client):
-        manifest = _make_manifest("forge-wms")
-        resp = await client.post("/v1/adapters/register", json=manifest)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "registered"
-        assert data["adapter_id"] == "forge-wms"
+    async def test_a_module_registered_at_grpc_register_is_listed_as_admitted(self, hub):
+        app, client = hub
+        session_id = await register_over_grpc(app, _manifest("forge-wms"))
+        assert session_id
+        adapters = (await client.get("/v1/adapters")).json()
+        assert [(a["adapter_id"], a["admitted"]) for a in adapters] == [("forge-wms", True)]
 
     @pytest.mark.asyncio
-    async def test_list_after_register(self, client):
-        manifest = _make_manifest("forge-mes")
-        await client.post("/v1/adapters/register", json=manifest)
+    async def test_list_after_register(self, hub):
+        app, client = hub
+        await register_over_grpc(app, _manifest("forge-mes"))
 
         resp = await client.get("/v1/adapters")
         assert resp.status_code == 200
@@ -175,9 +206,9 @@ class TestAdapterRegistry:
         assert resp.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_adapter_health_after_register(self, client):
-        manifest = _make_manifest("forge-integ-erp-netsuite")
-        await client.post("/v1/adapters/register", json=manifest)
+    async def test_adapter_health_after_register(self, hub):
+        app, client = hub
+        await register_over_grpc(app, _manifest("forge-integ-erp-netsuite"))
 
         resp = await client.get("/v1/adapters/forge-integ-erp-netsuite/health")
         assert resp.status_code == 200
@@ -186,65 +217,36 @@ class TestAdapterRegistry:
         assert data["state"] == "REGISTERED"
 
     @pytest.mark.asyncio
-    async def test_register_multiple_adapters(self, client):
+    async def test_register_multiple_adapters(self, hub):
+        app, client = hub
         for aid in ["forge-wms", "forge-mes", "forge-cmms"]:
-            await client.post("/v1/adapters/register", json=_make_manifest(aid))
+            await register_over_grpc(app, _manifest(aid))
 
         resp = await client.get("/v1/adapters")
         assert len(resp.json()) == 3
 
 
 # ---------------------------------------------------------------------------
-# Record Ingestion
+# The REST register and the REST ingest are retired (FB-123)
 # ---------------------------------------------------------------------------
 
 
-class TestRecordIngestion:
+class TestRetiredRoutes:
     @pytest.mark.asyncio
-    async def test_ingest_for_an_adapter_not_admitted_is_refused(self, client):
-        resp = await client.post(
-            "/v1/records",
-            json={
-                "adapter_id": "unknown",
-                "records": [{"value": 42}],
-            },
+    async def test_the_rest_register_and_the_rest_ingest_are_gone(self, app, client):
+        """A module registers and sends records only over gRPC (A-1). No route is left at
+        ``POST /v1/adapters/register``; ``/v1/records`` answers only the read."""
+        register = await client.post("/v1/adapters/register", json=_make_manifest("forge-wms"))
+        assert register.status_code == 404
+        ingest = await client.post(
+            "/v1/records", json={"adapter_id": "forge-wms", "records": [{"value": 1}]}
         )
-        assert resp.status_code == 409
-        assert resp.json()["detail"]["cause"] == "not-admitted"
-
-    @pytest.mark.asyncio
-    async def test_ingest_records(self, client):
-        # Register adapter first
-        await client.post("/v1/adapters/register", json=_make_manifest("forge-wms"))
-
-        resp = await client.post(
-            "/v1/records",
-            json={
-                "adapter_id": "forge-wms",
-                "records": [
-                    {"tag": "temp", "value": 72.5},
-                    {"tag": "pressure", "value": 14.7},
-                ],
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["accepted"] == 2
-        assert data["rejected"] == 0
-
-    @pytest.mark.asyncio
-    async def test_ingest_empty_batch(self, client):
-        await client.post("/v1/adapters/register", json=_make_manifest("forge-wms"))
-
-        resp = await client.post(
-            "/v1/records",
-            json={
-                "adapter_id": "forge-wms",
-                "records": [],
-            },
-        )
-        assert resp.status_code == 200
-        assert resp.json()["accepted"] == 0
+        assert ingest.status_code == 405 and ingest.headers["allow"] == "GET"
+        served = _served(app)
+        assert ("POST", "/v1/adapters/register") not in served
+        assert ("POST", "/v1/records") not in served
+        assert {("GET", "/v1/records"), ("GET", "/v1/records/latest")} <= served
+        assert app.state.adapter_registry.list_all() == []
 
 
 # ---------------------------------------------------------------------------
@@ -264,13 +266,14 @@ class TestPlatformInfo:
         assert "grpc_enabled" in data
 
     @pytest.mark.asyncio
-    async def test_info_reflects_adapter_count(self, client):
-        # Register 2 adapters
+    async def test_info_reflects_adapter_count(self, hub):
+        app, client = hub
         for aid in ["forge-wms", "forge-mes"]:
-            await client.post("/v1/adapters/register", json=_make_manifest(aid))
+            await register_over_grpc(app, _manifest(aid))
 
         resp = await client.get("/v1/info")
         assert resp.json()["adapters_registered"] == 2
+        assert resp.json()["admission"]["admitted"] == ["forge-mes", "forge-wms"]
 
 
 # ---------------------------------------------------------------------------
@@ -293,10 +296,27 @@ class TestCurationMount:
 # ---------------------------------------------------------------------------
 
 
+def _temperature(value: float, minute: int) -> ContextualRecord:
+    """A forge-wms record, as the module sends it over gRPC."""
+    return ContextualRecord(
+        source=RecordSource(adapter_id="forge-wms", system="forge-wms", tag_path="temp"),
+        timestamp=RecordTimestamp(source_time=datetime(2026, 6, 1, 12, minute, tzinfo=UTC)),
+        value=RecordValue(raw=value, data_type="float64"),
+        context=RecordContext(equipment_id="FERM-01", extra={"event_type": "reading"}),
+        lineage=RecordLineage(
+            schema_ref="forge://schemas/forge-wms/v1",
+            adapter_id="forge-wms",
+            adapter_version="1.0.0",
+        ),
+    )
+
+
 class TestCurationOnIngest:
     @pytest.mark.asyncio
-    async def test_ingested_records_curate_the_published_products_they_feed(self, client):
-        await client.post("/v1/adapters/register", json=_make_manifest("forge-wms"))
+    async def test_ingested_records_curate_the_published_products_they_feed(self, hub):
+        """Records a module sends over gRPC curate the products they feed, through the hub
+        app's one pipeline (FB-009); sent over REST until FB-123."""
+        app, client = hub
         created = await client.post(
             "/curation/products",
             json={
@@ -310,24 +330,16 @@ class TestCurationOnIngest:
         product_id = created.json()["product_id"]
         assert (await client.put(f"/curation/products/{product_id}/publish")).status_code == 200
 
-        ingested = await client.post(
-            "/v1/records",
-            json={
-                "adapter_id": "forge-wms",
-                "records": [
-                    {"tag": "temp", "value": 70.0, "equipment_id": "FERM-01"},
-                    {"tag": "temp", "value": 74.0, "equipment_id": "FERM-01"},
-                ],
-            },
+        await register_over_grpc(
+            app, _manifest("forge-wms"), [_temperature(70.0, 0), _temperature(74.0, 1)]
         )
-        assert ingested.status_code == 200, ingested.text
-        assert ingested.json()["accepted"] == 2
-        assert ingested.json()["curated"] == {product_id: 1}
-        assert ingested.json()["curation_errors"] == []
+        log = (await client.get("/v1/adapters/forge-wms/ingest-log")).json()
+        assert [(row["accepted"], row["persisted"]) for row in log] == [(2, 2)]
 
         window = await client.get(f"/curation/products/{product_id}/curated")
         assert window.json()["count"] == 1
         assert window.json()["records"][0]["value"]["raw"] == 72.0
+        assert app.state.curation_engine.describe()["products"] == {product_id: 1}
         assert (await client.get("/v1/info")).status_code == 200
 
 
@@ -463,7 +475,8 @@ class TestHubServedServices:
         }
 
     def test_every_fats_spec_names_a_route_the_hub_serves(self, app):
-        """A FATS spec declares an endpoint that MUST exist; the hub serves all 28."""
+        """A FATS spec declares an endpoint that MUST exist; the hub serves all 26 (the specs
+        of the REST register and the REST ingest went with their routes, FB-123)."""
         served = _served(app)
         missing = []
         for spec_file in FATS_SPECS:
@@ -471,7 +484,7 @@ class TestHubServedServices:
             if (spec["method"], spec["endpoint"]) not in served:
                 missing.append(f"{spec['method']} {spec['endpoint']} ({spec_file.name})")
         assert missing == []
-        assert len(FATS_SPECS) == 28
+        assert len(FATS_SPECS) == 26
 
     def test_every_context_and_registry_route_has_a_fats_spec(self, app):
         declared = set()

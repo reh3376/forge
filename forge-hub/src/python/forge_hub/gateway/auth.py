@@ -114,6 +114,9 @@ def _scopes_for_role(role: Role) -> frozenset[str]:
     if role == Role.OPERATOR:
         return base | frozenset(
             {
+                # records:write and adapters:register guarded the REST ingest and the REST
+                # register, retired with FB-123: no route asks for them now. A scope's name is
+                # permanent (permissions framework PF-14), so they stay named here, unused.
                 "records:write",
                 "adapters:write",
                 "adapters:register",

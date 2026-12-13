@@ -2,9 +2,10 @@
 
 ``docs/decisions/approved-spec-register.md`` §5 to §9 and §12. A module, or its data, reaches a
 hub by one of several doors: gRPC Register, the hosted module's mount, the conformance kit's
-hub, and for as long as they exist the REST register, REST ingest, the hub's pulls, its
-subscriptions and its writes; and a hub puts back at start what it stored of the modules it
-knew. :func:`decide` is the one place a module is admitted (AD-1): given a manifest and the door
+hub, the hub's pulls, its subscriptions, its writes and the curation service; and a hub puts
+back at start what it stored of the modules it knew. The REST register and REST ingest are
+retired (FB-123): a module registers and sends records only over gRPC (A-1).
+:func:`decide` is the one place a module is admitted (AD-1): given a manifest and the door
 it came by, it gives an :class:`Admission`, or raises :class:`AdmissionRefused` with one cause.
 The doors that register a module decide; the others ask the registry whether the module was
 admitted in this process, and refuse it as ``not-admitted`` when it was not.
@@ -102,8 +103,6 @@ class Door(StrEnum):
 
     GRPC_REGISTER = "grpc-register"
     HOSTED_MOUNT = "hosted-mount"
-    REST_REGISTER = "rest-register"
-    REST_INGEST = "rest-ingest"
     BACKFILL = "backfill"
     COLLECT = "collect"
     SUBSCRIPTION = "subscription"
@@ -539,8 +538,8 @@ def refusal_health(
 class Admissions:
     """The hub's decision and its record of what it refused, by cause and by module.
 
-    One per hub, shared by every door: the gRPC servicer and the REST routes decide through
-    :meth:`admit`, and the doors that only ask whether a module was admitted record their
+    One per hub, shared by every door: the gRPC servicer and the hosted module's mount decide
+    through :meth:`admit`, and the doors that only ask whether a module was admitted record their
     refusals through :meth:`note`. Which modules are admitted in this process is the
     registry's to keep (``forge_hub.api.registry``), set by the doors that register a module.
 

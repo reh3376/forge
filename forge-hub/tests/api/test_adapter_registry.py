@@ -7,8 +7,14 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
-from tests.admission_specs import admitted, specs_stating
+from httpx import ASGITransport, AsyncClient
+from tests.admission_specs import (
+    LINK_SERVER,
+    admitted,
+    register_over_grpc,
+    running,
+    specs_stating,
+)
 
 from forge_core.models.adapter import (
     AdapterCapabilities,
@@ -17,6 +23,14 @@ from forge_core.models.adapter import (
     AdapterState,
     DataContract,
     TimeGovernance,
+)
+from forge_core.models.contextual_record import (
+    ContextualRecord,
+    RecordContext,
+    RecordLineage,
+    RecordSource,
+    RecordTimestamp,
+    RecordValue,
 )
 from forge_hub.api.main import create_app
 from forge_hub.api.registry import AdapterRegistry
@@ -160,56 +174,61 @@ async def test_log_batch_and_store_failures(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _app(store: Any, approved: SpecSource) -> Any:
-    with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
+def _app(store: Any, approved: SpecSource, *, link_server: bool = False) -> Any:
+    env = LINK_SERVER if link_server else {"FORGE_GRPC_ENABLED": "false"}
+    with patch.dict(os.environ, env):
         return create_app(
             storage_config=StorageConfig(), adapter_registry_store=store, spec_source=approved
         )
 
 
-def test_hub_restart_remembers_registered_spokes_and_logs_rest_batches(tmp_path: Path) -> None:
+def _client(app: Any) -> AsyncClient:
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+def _record() -> ContextualRecord:
+    return ContextualRecord(
+        source=RecordSource(adapter_id="forge-mes", system="forge-mes", tag_path="x"),
+        timestamp=RecordTimestamp(source_time=datetime(2026, 6, 1, 12, tzinfo=UTC)),
+        value=RecordValue(raw=1, data_type="number"),
+        context=RecordContext(extra={"event_type": "t"}),
+        lineage=RecordLineage(
+            schema_ref="forge://schemas/forge-mes/v1",
+            adapter_id="forge-mes",
+            adapter_version="1.0.0",
+        ),
+    )
+
+
+async def test_hub_restart_remembers_registered_spokes_and_logs_their_batches(
+    tmp_path: Path,
+) -> None:
+    """A module registers and sends records over gRPC (A-1; over REST until FB-123)."""
     approved = specs(tmp_path)
     store = InMemoryAdapterRegistryStore()
-    with TestClient(_app(store, approved)) as client:
-        assert (
-            client.post(
-                "/v1/adapters/register", json=manifest().model_dump(mode="json")
-            ).status_code
-            == 200
-        )
-        info = client.get("/v1/info").json()["adapter_registry"]
+    app = _app(store, approved, link_server=True)
+    async with running(app), _client(app) as client:
+        session_id = await register_over_grpc(app, manifest(), [_record(), _record()])
+        info = (await client.get("/v1/info")).json()["adapter_registry"]
         assert info["store"] == "InMemoryAdapterRegistryStore" and info["persisted"] == 1
-        record = {
-            "source": {"adapter_id": "forge-mes", "system": "forge-mes", "tag_path": "x"},
-            "timestamp": {"source_time": "2026-06-01T12:00:00Z"},
-            "value": {"raw": 1, "quality": "GOOD", "data_type": "number"},
-            "context": {"extra": {"event_type": "t"}},
-            "lineage": {
-                "schema_ref": "forge://schemas/forge-mes/v1",
-                "adapter_id": "forge-mes",
-                "adapter_version": "1.0.0",
-            },
-        }
-        r = client.post(
-            "/v1/records", json={"adapter_id": "forge-mes", "records": [record, record]}
-        )
-        assert r.status_code == 200 and r.json()["accepted"] == 2
-        log = client.get("/v1/adapters/forge-mes/ingest-log").json()
-        assert len(log) == 1 and log[0]["session_id"] == "rest" and log[0]["batch_size"] == 2
-        assert (
-            client.get("/v1/ingest/log", params={"limit": 5}).json()[0]["adapter_id"] == "forge-mes"
-        )
-        assert client.get("/v1/adapters/nope/ingest-log").status_code == 404
+        assert [row.adapter_id for row in await store.list_adapters()] == ["forge-mes"]
+        log = (await client.get("/v1/adapters/forge-mes/ingest-log")).json()
+        assert len(log) == 1 and log[0]["session_id"] == session_id
+        assert (log[0]["batch_size"], log[0]["persisted"]) == (2, 2)
+        first = (await client.get("/v1/ingest/log", params={"limit": 5})).json()[0]
+        assert first["adapter_id"] == "forge-mes"
+        assert (await client.get("/v1/adapters/nope/ingest-log")).status_code == 404
 
     # Same store, new process: the spoke is still known, and grants nothing until it registers
-    # again (D-18 §12): its records are refused, with the cause.
-    with TestClient(_app(store, approved)) as client:
-        adapters = client.get("/v1/adapters").json()
+    # again (D-18 §12): a REST door that asks for its admission refuses it, with the cause.
+    app = _app(store, approved)
+    async with running(app), _client(app) as client:
+        adapters = (await client.get("/v1/adapters")).json()
         assert [a["adapter_id"] for a in adapters] == ["forge-mes"]
         assert adapters[0]["admitted"] is False
-        refused = client.post("/v1/records", json={"adapter_id": "forge-mes", "records": [record]})
+        refused = await client.post("/v1/adapters/forge-mes/collect", json={})
         assert refused.status_code == 409 and refused.json()["detail"]["cause"] == "not-admitted"
-        assert client.get("/v1/info").json()["adapter_registry"]["restored"] == 1
-        assert client.get("/v1/adapters/forge-mes/health").status_code == 200
-        assert len(client.get("/v1/ingest/log").json()) == 1
-        assert client.get("/v1/info").json()["admission"]["refusals"] == {"not-admitted": 1}
+        assert (await client.get("/v1/info")).json()["adapter_registry"]["restored"] == 1
+        assert (await client.get("/v1/adapters/forge-mes/health")).status_code == 200
+        assert len((await client.get("/v1/ingest/log")).json()) == 1
+        assert (await client.get("/v1/info")).json()["admission"]["refusals"] == {"not-admitted": 1}

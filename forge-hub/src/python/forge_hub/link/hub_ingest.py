@@ -115,8 +115,8 @@ class HubIngestServicer(AdapterServiceServicer):
         # One hub clock: T2 and T3 of the time exchange come from the clock that stamps
         # receipt on every record (FB-087, FB-092).
         self.clock = self.pipeline.clock
-        #: The gate on each spoke's clock (FB-093). The pipeline owns it, so the REST
-        #: endpoint refuses the spokes this servicer refuses.
+        #: The gate on each spoke's clock (FB-093). The pipeline owns it: one gate per spoke
+        #: for the whole hub.
         self.gates = self.pipeline.gates
         #: The hub's decision and its record of refusals (D-18, FB-256). Without one the
         #: servicer decides on the specs this hub carries, as a hub app does.

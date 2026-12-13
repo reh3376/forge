@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import specs_stating
+from tests.admission_specs import LINK_SERVER, register_over_grpc, running, specs_stating
 
 from forge_core.link.spoke_callback import CALLBACK_PARAM, WriteDispatcher
 from forge_core.link.spoke_client import InMemoryChannel
@@ -17,7 +17,6 @@ from forge_core.models.adapter import (
     DataContract,
     TimeGovernance,
 )
-from forge_hub.admission import Door
 from forge_hub.api.main import create_app
 from forge_hub.gateway.auth import configure_auth
 from forge_hub.gateway.models import AuthConfig
@@ -36,6 +35,10 @@ class FakeSpoke:
 
     async def subscribe(self, adapter_id, session_id, tags):
         yield {"subscription_id": "sub-1"}
+
+    async def collect(self, adapter_id, session_id, max_batch_size):
+        for record in ():  # nothing queued
+            yield record
 
     async def unsubscribe(self, adapter_id, session_id, subscription_id):
         return {"success": True, "message": "ended"}
@@ -61,7 +64,7 @@ MANIFEST = AdapterManifest(
 @pytest.fixture()
 def app(tmp_path):
     env = {
-        "FORGE_GRPC_ENABLED": "false",
+        **LINK_SERVER,
         "FORGE_AUTH_ENABLED": "true",
         "FORGE_API_KEYS": "ops-key:ops:operator,view-key:viewer:viewer",
     }
@@ -75,10 +78,6 @@ def app(tmp_path):
         return InMemoryChannel(FakeSpoke())
 
     dispatcher._channel_factory = factory
-    # admitted by the app's own decision, on approved specs that state its manifest (D-18)
-    registry = application.state.adapter_registry
-    registry.register(registry.admissions.admit(MANIFEST, Door.REST_REGISTER))
-    dispatcher.register_callback("forge-mes", "sess-1", {CALLBACK_PARAM: "mes-backend:50052"})
     yield application
     # The gateway config is process-global: put the kill-switch back for other tests.
     configure_auth(AuthConfig(enabled=False))
@@ -86,9 +85,17 @@ def app(tmp_path):
 
 @pytest.fixture()
 async def client(app):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+    # the lifespan's end closes the subscriptions
+    transport = ASGITransport(app=app)
+    async with running(app), AsyncClient(transport=transport, base_url="http://test") as ac:
+        # admitted at gRPC Register by the app's own decision, on approved specs that state its
+        # manifest (D-18; the REST register is retired, FB-123), with the write-back address
+        # its session advertises on Configure
+        await register_over_grpc(app, MANIFEST)
+        app.state.write_dispatcher.register_callback(
+            "forge-mes", "sess-1", {CALLBACK_PARAM: "mes-backend:50052"}
+        )
         yield ac
-    await app.state.subscriptions.close()
 
 
 async def test_write_path_requires_the_adapters_write_scope(client) -> None:
@@ -118,20 +125,16 @@ async def test_write_path_requires_the_adapters_write_scope(client) -> None:
     ).status_code == 200
 
 
-async def test_registering_and_ingesting_need_their_scopes(client) -> None:
-    """Both change state, so each names its permission and asks for it at one check point,
-    as the routes that drive a spoke do (role security built in; D-18, FB-256)."""
-    body = MANIFEST.model_dump(mode="json")
-    assert (await client.post("/v1/adapters/register", json=body)).status_code == 401
-    denied = await client.post("/v1/adapters/register", json=body, headers=VIEW)
-    assert denied.status_code == 403 and "adapters:register" in denied.json()["detail"]
-    assert (await client.post("/v1/adapters/register", json=body, headers=OPS)).status_code == 200
-    reading = {"tag": "t", "value": 1, "timestamp": "2026-12-01T00:00:00Z"}
-    batch = {"adapter_id": "forge-mes", "records": [reading]}
-    assert (await client.post("/v1/records", json=batch)).status_code == 401
-    denied = await client.post("/v1/records", json=batch, headers=VIEW)
-    assert denied.status_code == 403 and "records:write" in denied.json()["detail"]
-    assert (await client.post("/v1/records", json=batch, headers=OPS)).status_code == 200
+async def test_a_pull_that_takes_records_in_needs_its_scope(client) -> None:
+    """A route that takes records into the hub changes state, so it names its permission and
+    asks for it at one check point (role security built in; D-18, FB-256). The REST register and
+    the REST ingest were the examples here until FB-123 retired them: a module registers and
+    sends records only over gRPC."""
+    assert (await client.post("/v1/adapters/forge-mes/collect", json={})).status_code == 401
+    denied = await client.post("/v1/adapters/forge-mes/collect", json={}, headers=VIEW)
+    assert denied.status_code == 403 and "adapters:write" in denied.json()["detail"]
+    allowed = await client.post("/v1/adapters/forge-mes/collect", json={}, headers=OPS)
+    assert allowed.status_code == 200 and allowed.json()["received"] == 0
 
 
 async def test_reads_stay_open(client) -> None:

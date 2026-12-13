@@ -4,9 +4,10 @@ This is the main application that ``docker compose`` runs.  It provides:
 
     /v1/health          — Aggregated infrastructure health
     /v1/adapters        — Adapter registry and lifecycle (durable, FB-060); every door a
-                          module or its data comes by goes through admission (D-18, FB-256)
+                          module or its data comes by goes through admission (D-18, FB-256).
+                          A module registers and sends records only over gRPC (A-1, FB-123)
     /v1/ingest/log      — Ingest log (one row per batch, forge_core.records_log)
-    /v1/records         — Record ingestion (REST passthrough)
+    /v1/records         — Reading records back, and /v1/records/latest (FB-374)
     /v1/adapters/{id}/write — Hub → spoke write-back (FB-054)
     /v1/adapters/{id}/backfill, /subscriptions — pull from the spoke (FB-061)
     /v1/writes          — Write-back targets and counters
@@ -36,16 +37,11 @@ from uuid import UUID  # noqa: TC003 — a FastAPI query parameter type
 from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from forge_core import telemetry
-from forge_core.admission import NOT_ADMITTED
 from forge_core.alarming import AlarmEngine
 from forge_core.clock import utc_now
 from forge_core.coerce import env_boolean
 from forge_core.link.spoke_callback import WriteDispatcher, WriteDispatchError
 from forge_core.link.spoke_client import ChannelTls
-from forge_core.models.adapter import (
-    AdapterManifest,  # noqa: TC001 — FastAPI resolves these at runtime
-)
 from forge_core.models.contextual_record import ContextualRecord  # noqa: TC001
 from forge_hub.admission import (
     APPROVED,
@@ -111,27 +107,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Request / Response models
 # ---------------------------------------------------------------------------
-
-
-class IngestRequest(BaseModel):
-    """Batch of raw records to ingest via REST."""
-
-    adapter_id: str
-    records: list[dict[str, Any]]
-
-
-class IngestResponse(BaseModel):
-    """Result of an ingestion request."""
-
-    accepted: int
-    rejected: int = 0
-    persisted: int = 0
-    #: Records sent before and held already: kept once, and not stored again (FB-374).
-    already_held: int = 0
-    errors: list[str] = Field(default_factory=list)
-    # Curation on ingest (FB-009): curated records per data product, and failed runs.
-    curated: dict[str, int] = Field(default_factory=dict)
-    curation_errors: list[str] = Field(default_factory=list)
 
 
 class WriteRequestModel(BaseModel):
@@ -266,7 +241,8 @@ def create_app(
         )
     else:
         curation = CurationEngine()
-    # One ingest pipeline serves both transports (gRPC Ingest and REST /v1/records).
+    # One ingest pipeline serves every way records come in: gRPC Ingest, and the hub's pulls
+    # and subscriptions. A module sends records only over gRPC (A-1, FB-123).
     if ingest_pipeline is not None:
         pipeline = ingest_pipeline
         if pipeline.curation is None:
@@ -325,21 +301,18 @@ def create_app(
         }
         return refusal_health(refused, refusals, utc_now())
 
-    async def _refusal(refused: AdmissionRefused) -> HTTPException:
-        """A refusal at a REST door, answered with its cause: 409 for a module not admitted in
-        this process, 403 for every cause of its specs. The admission record has counted it;
-        the registry shows it on a module's health only where it may (FB-256)."""
-        await registry.refused(refused, _refused_health(refused))
-        status = 409 if refused.cause == NOT_ADMITTED else 403
-        return HTTPException(status, detail={"cause": refused.cause, "message": str(refused)})
-
     async def _admitted_for(adapter_id: str, door: str) -> Admission:
         """The module's admission in this process, or the refusal ``not-admitted`` answered
-        with its cause: every door that takes data or acts on a module asks this (FB-256)."""
+        with its cause (409): every REST door that takes data or acts on a module asks this
+        (FB-256). No REST door admits a module: a module registers over gRPC (A-1, FB-123).
+        The admission record has counted the refusal; the registry shows it on a module's
+        health only where it may."""
         try:
             return registry.require_admitted(adapter_id, door)
         except AdmissionRefused as refused:
-            raise await _refusal(refused) from refused
+            await registry.refused(refused, _refused_health(refused))
+            detail = {"cause": refused.cause, "message": str(refused)}
+            raise HTTPException(409, detail=detail) from refused
 
     # OT module hosted in-process (FB-065) when a control config is named. It is admitted at
     # mount by the same decision as every module, on its in-code manifest; refused, the hub
@@ -588,24 +561,6 @@ def create_app(
         """List all registered adapters."""
         return [item.model_dump() for item in registry.list_all()]
 
-    @app.post("/v1/adapters/register")
-    async def register_adapter(
-        manifest: AdapterManifest,
-        _user: ForgeUser = Depends(require_scope("adapters:register")),  # noqa: B008
-    ) -> dict[str, str]:
-        """Register a module by the hub's decision (D-18), and persist it (FB-060).
-
-        Admitted on its approved specs with the manifest held to them, or refused with one
-        cause: 403 with the cause in the body. This door carries no time exchange.
-        """
-        try:
-            admission = admissions.admit(manifest, Door.REST_REGISTER)
-        except AdmissionRefused as refused:
-            raise await _refusal(refused) from refused
-        await registry.registered(admission)
-        logger.info("Adapter registered: %s", manifest.adapter_id)
-        return {"status": "registered", "adapter_id": manifest.adapter_id}
-
     @app.get("/v1/adapters/{adapter_id}/health")
     async def adapter_health(adapter_id: str) -> dict[str, Any]:
         """Get health status of a specific adapter."""
@@ -629,77 +584,6 @@ def create_app(
     ) -> list[dict[str, Any]]:
         """The ingest log across adapters, newest first."""
         return await registry.ingest_log(adapter_id, limit=limit)
-
-    # ------------------------------------------------------------------
-    # Record ingestion (REST passthrough)
-    # ------------------------------------------------------------------
-
-    @app.post("/v1/records", response_model=IngestResponse)
-    async def ingest_records(
-        request: IngestRequest,
-        _user: ForgeUser = Depends(require_scope("records:write")),  # noqa: B008
-    ) -> IngestResponse:
-        """Ingest a batch of ContextualRecords via REST.
-
-        This is the REST fallback for systems that cannot use gRPC.
-        Records are validated and forwarded to the same pipeline as
-        gRPC-ingested records. Only a module admitted in this process sends records here;
-        any other is refused as ``not-admitted`` (409, D-18).
-        """
-        manifest = (await _admitted_for(request.adapter_id, Door.REST_INGEST)).manifest
-        refusal = pipeline.gates.refusal(request.adapter_id)
-        if refusal is not None:
-            # The hub refuses this spoke for its clock (FB-093). This endpoint carries no
-            # time exchange and is to be retired (FB-123: every module speaks to the hub
-            # over gRPC); until then it honours the state the gRPC exchange established,
-            # so there is no path around the refusal.
-            pipeline.gates.note_refused(request.adapter_id, refusal.cause)
-            telemetry.record_refusal(request.adapter_id, refusal.cause)
-            logger.warning("REST ingest from adapter '%s' refused: %s", request.adapter_id, refusal)
-            raise HTTPException(409, f"Ingest refused: {refusal}")
-
-        records = []
-        parse_errors: list[str] = []
-        for index, raw in enumerate(request.records):
-            try:
-                records.append(
-                    IngestPipeline.coerce(raw, adapter_id=request.adapter_id, manifest=manifest)
-                )
-            except Exception as exc:
-                parse_errors.append(f"record {index}: {exc}")
-                cause = getattr(exc, "cause", None)
-                if isinstance(cause, str):
-                    # A refusal (no source stamp, FB-088) is never silent: counted on the
-                    # metric, named in the response and the ingest log, logged with cause.
-                    telemetry.record_refusal(request.adapter_id, cause)
-        if parse_errors:
-            logger.warning(
-                "REST ingest from adapter '%s': %d of %d records refused before ingest; first: %s",
-                request.adapter_id,
-                len(parse_errors),
-                len(request.records),
-                parse_errors[0],
-            )
-        try:
-            outcome = await pipeline.ingest(
-                records, adapter_id=request.adapter_id, manifest=manifest
-            )
-        except StoreUnavailableError as exc:
-            # not taken: the caller still holds these records (FB-374)
-            raise _store_unavailable(exc) from exc
-        pipeline.note_refused(outcome, parse_errors)
-        if outcome.received:
-            await registry.log_batch(request.adapter_id, "rest", outcome)
-        logger.info("REST ingest from adapter '%s': %s", request.adapter_id, outcome.summary())
-        return IngestResponse(
-            accepted=outcome.accepted,
-            rejected=outcome.rejected,
-            curated=outcome.curated,
-            curation_errors=outcome.curation_errors,
-            persisted=outcome.persisted,
-            already_held=outcome.already_held,
-            errors=outcome.errors,
-        )
 
     @app.get("/v1/ingest/stats")
     async def ingest_stats() -> dict[str, Any]:

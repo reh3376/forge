@@ -8,11 +8,17 @@ hub a folder of its own: copies of real modules' specs, approved by a test owner
 has no spec for gets specs made from a real module's, under its own id. Data passed in, never
 a flag: the hub decides on these exactly as on the specs it carries.
 
+A module registers with a running hub only at gRPC Register (A-1; the REST register is retired,
+FB-123). A test that needs a module admitted in a hub app registers it there, by
+:func:`register_over_grpc`, on the app's own link server, so the hub's one decision admits it as
+it admits every module: never by writing to the registry around the decision.
+
 Shared between the hub's tests and the root's, so it lives beside ``tests/samples.py``.
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import tempfile
@@ -22,13 +28,18 @@ from typing import TYPE_CHECKING, Any
 from forge_core import c14n
 from forge_core.fxts import locations
 from forge_core.fxts.shared.runner import add_spec_hash, approve_spec_hash, verify_spec_hash
+from forge_core.link.grpc_channel import GrpcChannel
+from forge_core.link.spoke_client import SpokeClient
 from forge_hub.admission import Admission, Admissions, Door, SpecSource
 from tests.samples import module_manifest
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+
+    from fastapi import FastAPI
 
     from forge_core.models.adapter import AdapterManifest
+    from forge_core.models.contextual_record import ContextualRecord
 
 TEST_OWNER = "test-owner"
 FRAMEWORKS = ("facts", "fmts")
@@ -115,10 +126,67 @@ def manifest_of(facts: dict[str, Any], *, like: str = "forge-wms") -> AdapterMan
 
 
 def admitted(
-    manifest: AdapterManifest, specs: SpecSource, door: str = Door.REST_REGISTER
+    manifest: AdapterManifest, specs: SpecSource, door: str = Door.GRPC_REGISTER
 ) -> Admission:
-    """The admission the hub's decision gives ``manifest`` on ``specs``; raises when refused."""
+    """The admission the hub's decision gives ``manifest`` on ``specs``; raises when refused.
+    For a test of the registry itself, which is handed admissions; a test of a hub app registers
+    its modules by :func:`register_over_grpc`."""
     return Admissions(specs).admit(manifest, door)
+
+
+#: The environment a test builds a hub app in to run its link server: gRPC on a free port.
+LINK_SERVER = {"FORGE_GRPC_ENABLED": "true", "FORGE_GRPC_PORT": "0"}
+
+
+@contextlib.asynccontextmanager
+async def running(app: FastAPI) -> AsyncIterator[FastAPI]:
+    """The hub app's lifespan, ended the same way whether or not the body fails.
+
+    An error thrown into the app's lifespan at its ``yield`` skips the shutdown written after
+    it, and the app's link server goes on running: pytest then waits on it ("coroutine
+    'AioServer.shutdown' was never awaited", seen 2026-12-13 as a suite that hung for hours).
+    The body's error is held here, the lifespan ends as it does after a body that passed, and
+    the error is raised once the hub has stopped.
+    """
+    failed: BaseException | None = None
+    async with app.router.lifespan_context(app):
+        try:
+            yield app
+        except BaseException as error:  # raised again below, once the hub has stopped
+            failed = error
+    if failed is not None:
+        raise failed
+
+
+async def _each(records: list[ContextualRecord]) -> AsyncIterator[ContextualRecord]:
+    for record in records:
+        yield record
+
+
+async def register_over_grpc(
+    app: FastAPI, manifest: AdapterManifest, records: Iterable[ContextualRecord] = ()
+) -> str:
+    """Register ``manifest`` at the running hub app's gRPC Register, the one door a module
+    registers by (A-1, FB-123), over a real channel to the app's own link server: the hub's one
+    decision admits it, or refuses it with its cause (raised as ``RegistrationRefusedError``).
+    With ``records``, the module then starts and streams them on that session, as a module
+    sends records. Returns the session id.
+
+    The app was built in :data:`LINK_SERVER`'s environment and runs (:func:`running`).
+    """
+    channel = GrpcChannel(f"localhost:{app.state.grpc_server.port}")
+    await channel.connect()
+    try:
+        client = SpokeClient(channel=channel)
+        session_id = await client.register(manifest)
+        sent = list(records)
+        if sent:
+            await client.configure({})
+            await client.start()
+            await client.stream_records(_each(sent))
+        return session_id
+    finally:
+        await channel.close()
 
 
 #: Folders of approved copies made for this test run, kept until it ends.

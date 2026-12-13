@@ -1,4 +1,6 @@
-"""REST write-back: POST /v1/adapters/{id}/write, /tags, /v1/writes (FB-054)."""
+"""REST write-back: POST /v1/adapters/{id}/write, /tags, /v1/writes (FB-054).
+
+A module is admitted by gRPC Register on the app's own link server (A-1, FB-123)."""
 
 from __future__ import annotations
 
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import specs_stating
+from tests.admission_specs import LINK_SERVER, register_over_grpc, running, specs_stating
 
 from forge_core.link.spoke_callback import CALLBACK_PARAM, WriteDispatcher
 from forge_core.link.spoke_client import InMemoryChannel
@@ -22,7 +24,7 @@ from forge_hub.api.main import create_app
 from forge_hub.storage.config import StorageConfig
 
 
-def _manifest(adapter_id: str = "forge-mes", *, write: bool = True) -> dict:
+def _manifest(adapter_id: str = "forge-mes", *, write: bool = True) -> AdapterManifest:
     return AdapterManifest(
         adapter_id=adapter_id,
         name=f"Test {adapter_id}",
@@ -37,7 +39,7 @@ def _manifest(adapter_id: str = "forge-mes", *, write: bool = True) -> dict:
             source_timestamp_origin="server",
             tolerance_class="it-lan",
         ),
-    ).model_dump(mode="json")
+    )
 
 
 class FakeSpoke:
@@ -67,12 +69,8 @@ def app(spoke: FakeSpoke, tmp_path):
 
     # the hub admits a module only on approved specs its manifest is held to (D-18): a writer,
     # and a module whose spec grants no write
-    specs = specs_stating(
-        tmp_path,
-        AdapterManifest.model_validate(_manifest("forge-mes")),
-        AdapterManifest.model_validate(_manifest("forge-wms", write=False)),
-    )
-    with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
+    specs = specs_stating(tmp_path, _manifest("forge-mes"), _manifest("forge-wms", write=False))
+    with patch.dict(os.environ, LINK_SERVER):
         application = create_app(storage_config=StorageConfig(), spec_source=specs)
         # Use the app's own capability gate but an in-memory channel.
         default: WriteDispatcher = application.state.write_dispatcher
@@ -82,19 +80,25 @@ def app(spoke: FakeSpoke, tmp_path):
 
 @pytest.fixture()
 async def client(app):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+    transport = ASGITransport(app=app)
+    async with running(app), AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
 
 
-async def _register_with_callback(client, app, adapter_id="forge-mes", *, write=True) -> None:
-    await client.post("/v1/adapters/register", json=_manifest(adapter_id, write=write))
+def _callback(app, adapter_id: str = "forge-mes") -> None:
+    """The write-back address the module's session advertises on Configure."""
     app.state.write_dispatcher.register_callback(
         adapter_id, "sess-1", {CALLBACK_PARAM: "mes-backend:50052"}
     )
 
 
+async def _register_with_callback(app, adapter_id="forge-mes", *, write=True) -> None:
+    await register_over_grpc(app, _manifest(adapter_id, write=write))
+    _callback(app, adapter_id)
+
+
 async def test_write_round_trip_and_stats(client, app, spoke: FakeSpoke) -> None:
-    await _register_with_callback(client, app)
+    await _register_with_callback(app)
     resp = await client.post(
         "/v1/adapters/forge-mes/write",
         json={"tag_path": "mes.changeover.cooker.request", "value": {"requestedBy": "ot"}},
@@ -132,18 +136,18 @@ async def test_error_mapping(client, app, spoke: FakeSpoke) -> None:
     assert resp.status_code == 409 and resp.json()["detail"]["cause"] == "not-admitted"
 
     # registered but never advertised a callback
-    await client.post("/v1/adapters/register", json=_manifest("forge-mes"))
+    await register_over_grpc(app, _manifest("forge-mes"))
     resp = await client.post("/v1/adapters/forge-mes/write", json={"tag_path": "t", "value": 1})
     assert resp.status_code == 409
     assert CALLBACK_PARAM in resp.json()["detail"]
 
     # read-only adapter with a callback
-    await _register_with_callback(client, app, "forge-wms", write=False)
+    await _register_with_callback(app, "forge-wms", write=False)
     resp = await client.post("/v1/adapters/forge-wms/write", json={"tag_path": "t", "value": 1})
     assert resp.status_code == 403
 
-    # spoke unreachable
-    await _register_with_callback(client, app)
+    # spoke unreachable: the registered module advertises its callback
+    _callback(app)
     spoke.down = True
     resp = await client.post("/v1/adapters/forge-mes/write", json={"tag_path": "t", "value": 1})
     assert resp.status_code == 502

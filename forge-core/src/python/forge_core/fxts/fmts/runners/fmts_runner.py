@@ -107,7 +107,8 @@ TRANSPORT_KIT_ITEM = "FB-164"
 CONFORMANCE_KIT = ("M-4", "M-5", "M-6", "M-7")
 CONFORMANCE_KIT_ITEM = "FB-155"
 
-# The hub's REST routes a module must not call (M-1; the routes themselves retire with FB-123).
+# The hub's REST routes a module must not call (M-1). The REST ingest and the REST register were
+# retired with FB-123; the rule holds whether or not a route exists, so the check stays.
 HUB_REST_ROUTES = ("/v1/records", "/v1/adapters/register")
 
 SOURCE_SUFFIXES = frozenset({".py", ".go", ".ts", ".js", ".mjs", ".cjs"})
