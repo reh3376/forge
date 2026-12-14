@@ -155,7 +155,8 @@ class TestHealthEndpoints:
         data = resp.json()
         assert data["status"] in ("healthy", "degraded", "unhealthy")
         assert "uptime_seconds" in data
-        # Every compose-stack component is probed (RabbitMQ and the object store since FB-006).
+        # Every compose-stack component is probed (RabbitMQ and the object store since FB-006),
+        # and every hub says whether it has read its kept clock judgements (FB-460).
         assert set(data["components"]) == {
             "postgres",
             "timescaledb",
@@ -164,6 +165,7 @@ class TestHealthEndpoints:
             "kafka",
             "rabbitmq",
             "object-store",
+            "clock-judgements",
         }
 
     @pytest.mark.asyncio

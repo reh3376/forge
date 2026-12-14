@@ -13,16 +13,26 @@ the hub above (FB-092) build on it.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import inspect
 import logging
 import os
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 if TYPE_CHECKING:
     from forge_core.models.contextual_record import RecordTimestamp
@@ -596,6 +606,10 @@ CLOCK_OK = "OK"
 CLOCK_UNREADABLE = "CLOCK_UNREADABLE"
 CLOCK_OUT_OF_TOLERANCE = "CLOCK_OUT_OF_TOLERANCE"
 CLOCK_REFUSED_STATES: tuple[str, ...] = (CLOCK_UNREADABLE, CLOCK_OUT_OF_TOLERANCE)
+#: The closed set of a gated clock's states: the one it delivers in, then the two it is refused
+#: in. A kept judgement names one of them (:class:`ClockJudgement`, FB-460).
+CLOCK_STATES: tuple[str, ...] = (CLOCK_OK, *CLOCK_REFUSED_STATES)
+ClockState = Literal["OK", "CLOCK_UNREADABLE", "CLOCK_OUT_OF_TOLERANCE"]
 
 
 class ClockRefusedError(ValueError):
@@ -629,6 +643,90 @@ class ClockGateTransition:
     def refusal_cause(self) -> str:
         """The key this refusal is counted under (``clock_unreadable``, ...)."""
         return self.state.lower()
+
+
+class ClockJudgement(OneClockModel):
+    """The hub's judgement of one module's clock, as it is kept beyond the hub's process (FB-460).
+
+    One-clock record P-5: a refusal clears only after three consecutive good probes. A-25 HS-6:
+    nothing that must outlive a hub's process lives only in its memory. So each change of a
+    gate's state is kept as this value, and a gate is restored from it at the next start, never
+    from loose values: the module, the state (one of :data:`CLOCK_STATES`), its cause, the
+    tolerance class the clock was held to, and since when the state holds (for a refusal, since
+    the refusal began; for a trusted clock, since it was cleared). The counters are not kept: a
+    kept refusal needs three good probes counted by the process that reads it.
+
+    A value from outside (a row of the hub's store) is coerced to this once, strictly, and
+    refused when it is not in form: an unknown state or class, an empty name or cause, a time
+    with no zone.
+    """
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    module_id: str = Field(min_length=1)
+    state: ClockState
+    cause: str = Field(min_length=1)
+    tolerance_class: str
+    since: datetime
+
+    @field_validator("tolerance_class")
+    @classmethod
+    def _a_class_of_the_record(cls, value: str) -> str:
+        tolerance_for_class(value)  # one of the one-clock record's classes (P-8), or refused
+        return value
+
+    @property
+    def refused(self) -> bool:
+        return self.state in CLOCK_REFUSED_STATES
+
+
+class JudgementStoreError(Exception):
+    """The store of the hub's clock judgements gave no answer, or refused what was asked.
+
+    The message is the cause, shown on the hub's status as it is (FB-460): a store that cannot
+    be reached, or a kept judgement that is not in form, named by its module.
+    """
+
+
+class ClockJudgementStore(Protocol):
+    """Where a hub keeps its judgement of each module's clock (FB-460): one per module.
+
+    ``read`` gives every kept judgement, each coerced to :class:`ClockJudgement`; ``write`` keeps
+    the judgements of one round, all or none, each replacing its module's last, and writing a
+    judgement already kept changes nothing. Both raise :class:`JudgementStoreError` when the
+    store cannot answer. ``on_answering`` sets
+    (or, with None, clears) the one call the store makes when it answers again after it could
+    not, so that what was not kept is written then.
+    """
+
+    name: str
+
+    async def read(self) -> list[ClockJudgement]: ...
+
+    async def write(self, judgements: Sequence[ClockJudgement]) -> None: ...
+
+    def on_answering(self, listener: Callable[[], None] | None) -> None: ...
+
+
+class MemoryClockJudgements:
+    """Kept judgements in this process's memory: the store of a hub that keeps its records in
+    memory (the conformance kit's, a test's). It always answers. A hub with a record store keeps
+    them in that store's database instead (``forge_hub.storage.clock_judgements``)."""
+
+    name = "memory"
+
+    def __init__(self) -> None:
+        self.kept: dict[str, ClockJudgement] = {}
+
+    async def read(self) -> list[ClockJudgement]:
+        return [self.kept[module_id] for module_id in sorted(self.kept)]
+
+    async def write(self, judgements: Sequence[ClockJudgement]) -> None:
+        for judgement in judgements:
+            self.kept[judgement.module_id] = judgement
+
+    def on_answering(self, listener: Callable[[], None] | None) -> None:
+        """Never called: memory does not stop answering."""
 
 
 class ClockGate:
@@ -722,6 +820,26 @@ class ClockGate:
             self.entries += 1
         return ClockGateTransition(self.clock_id, previous, state, cause, at)
 
+    def hold_to(self, kept: ClockJudgement) -> bool:
+        """Take up a kept judgement of this clock: the stricter of it and this gate's own wins.
+
+        FB-460, read at a hub's start or once its store answers. A kept refusal makes a trusted
+        gate refused, with the kept state, cause and since. A gate this process has refused
+        keeps its own (newer) state and cause, and the refusal holds since the earlier of the
+        two. Either way the good probes counted so far no longer count: three more are needed,
+        counted by this process (P-5). A kept trusted judgement changes nothing. True when the
+        gate's state changed.
+        """
+        if not kept.refused:
+            return False
+        self._good = 0
+        if self.refused:
+            if self.since is None or kept.since < self.since:
+                self.since = kept.since
+            return False
+        self.state, self.cause, self.since = kept.state, kept.cause, kept.since
+        return True
+
     def describe(self) -> dict[str, Any]:
         return {
             "state": self.state,
@@ -783,6 +901,19 @@ class _SpokeGate:
         self.last_measured_at: datetime | None = None
         self.last_round_trip_seconds: float | None = None
         self.refused_requests: dict[str, int] = {}
+        #: The judgement as it stands after the gate's last change of state in this process, or
+        #: as kept and taken up; None while there is neither (FB-460).
+        self.judgement: ClockJudgement | None = None
+        #: What the hub's store holds for the module, as far as this process knows: the
+        #: judgement read at the start, then each one written. None: nothing, or not read yet.
+        self.kept: ClockJudgement | None = None
+        #: The gate's standing came from the store when the hub read it.
+        self.restored = False
+
+    @property
+    def unkept(self) -> bool:
+        """The gate's last change is not kept (yet): the store does not hold it."""
+        return self.judgement is not None and self.judgement != self.kept
 
 
 class SpokeClockGates:
@@ -807,17 +938,52 @@ class SpokeClockGates:
     Register and its Ingest and keeps answering its Health; Register and Health still
     return the hub's time, so the spoke goes on measuring and is readmitted by its own
     reports. The gates only decide: the servicer refuses, records and announces.
+
+    **The judgements outlive the hub's process** (FB-460; A-25 HS-6, row 16, HS-L6). The gates
+    own a :class:`ClockJudgementStore`, handed to them as data: the record store's database for
+    a hub that has one, memory otherwise. Each change of a gate's state takes effect in memory
+    at once (fail closed) and is written in the background (:meth:`keep`): no Register, Health
+    or probe waits on the store. One that could not be written is shown as not kept and written
+    again at the module's next probe and when the store answers again. The hub reads what is
+    kept at its start, before anything is judged by it (:meth:`settle`): a module with a kept
+    refusal is refused, with that cause and since, until three good probes counted by this
+    process. Until the read succeeds nothing is written (a write must not hide what was kept),
+    and the hub takes no record of any module (:meth:`unread`); a batch waits on the read alone
+    (:meth:`read`). When it succeeds, a kept refusal is applied to a gate made meanwhile
+    (:meth:`ClockGate.hold_to`). A change made outside a module's own request (at a read, or
+    when a write lands or fails) is told through ``on_change``, which the servicer sets.
     """
 
     def __init__(
         self,
         *,
+        store: ClockJudgementStore | None = None,
+        now: Callable[[], datetime] = utc_now,
         min_probe_interval_seconds: float = SPOKE_PROBE_MIN_INTERVAL_SECONDS,
         threshold: int = FAIL_CLOSED_PROBES,
     ) -> None:
         self.min_probe_interval_seconds = min_probe_interval_seconds
         self.threshold = threshold
         self._gates: dict[str, _SpokeGate] = {}
+        #: Where the judgements are kept: a hub's record store hands its own; without one, memory.
+        self.store: ClockJudgementStore = store if store is not None else MemoryClockJudgements()
+        self._now = now
+        #: Whether the kept judgements have been read in this process, and when; or since when
+        #: they have not been, and why.
+        self.judgements_read = False
+        self._read_at: datetime | None = None
+        self._unread_since = now()
+        self._unread_cause = "the hub has not asked its store yet"
+        #: The last write that failed: its cause and when.
+        self._write_failure: tuple[str, datetime] | None = None
+        #: The one read in flight, and the one keeping in flight (the read, then the writes).
+        self._reading: asyncio.Task[None] | None = None
+        self._keeping: asyncio.Task[None] | None = None
+        #: Told of each module whose standing changed outside its own request; set by whoever
+        #: announces a module's health (the servicer). The modules waiting to be told.
+        self.on_change: Callable[[str], Awaitable[None] | None] | None = None
+        self._to_tell: set[str] = set()
+        self.store.on_answering(self._answering)
 
     def declare(self, adapter_id: str, tolerance_class: str) -> ClockGate:
         """The gate of ``adapter_id`` on the class its manifest declares.
@@ -881,7 +1047,297 @@ class SpokeClockGates:
             # the gate judges "measured clock minus governing clock"; the spoke reports
             # the hub's clock minus its own
             transition = entry.gate.observe(-offset_seconds, at)
+        if transition is not None:
+            # in effect now, whatever becomes of the write (fail closed); the caller starts the
+            # keeping, in the background. The standing is this process's own from here on.
+            entry.judgement = self._judged(adapter_id, entry.gate, transition)
+            entry.restored = False
         return SpokeProbe(fresh=measured, counted=True, transition=transition)
+
+    @staticmethod
+    def _judged(
+        adapter_id: str, gate: ClockGate, transition: ClockGateTransition | None = None
+    ) -> ClockJudgement:
+        """The gate's judgement as it stands: a refusal with its cause and since, or the
+        clearing ``transition`` that made the clock trusted again."""
+        if gate.refused:
+            # a refused gate has its cause and since from the moment it is refused
+            return ClockJudgement.model_validate(
+                {
+                    "module_id": adapter_id,
+                    "state": gate.state,
+                    "cause": gate.cause,
+                    "tolerance_class": gate.tolerance_class,
+                    "since": gate.since,
+                }
+            )
+        if transition is None:  # pragma: no cover - a trusted gate is judged only at a clearing
+            msg = f"the clock of {adapter_id} is trusted and was not cleared: nothing to keep"
+            raise ValueError(msg)
+        return ClockJudgement(
+            module_id=adapter_id,
+            state=CLOCK_OK,
+            cause=transition.cause,
+            tolerance_class=gate.tolerance_class,
+            since=transition.at,
+        )
+
+    # -- the judgements kept beyond this process (FB-460) -----------------------------------------
+
+    def unkept(self, adapter_id: str) -> bool:
+        """The last change of ``adapter_id``'s gate is not kept yet."""
+        entry = self._gates.get(adapter_id)
+        return entry is not None and entry.unkept
+
+    def not_kept(self) -> list[str]:
+        """Every module whose gate's last change is not kept, by id."""
+        return sorted(aid for aid, entry in self._gates.items() if entry.unkept)
+
+    def unread(self) -> str | None:
+        """Why no record of any module may be taken yet: the kept judgements are not read. None
+        once they are. A batch is refused with this as its cause, and its module keeps it."""
+        if self.judgements_read:
+            return None
+        return (
+            f"the hub has not read its kept clock judgements (since "
+            f"{self._unread_since.isoformat()}): {self._unread_cause}; it takes no record of any "
+            "module until it has (FB-460)"
+        )
+
+    async def read(self) -> None:
+        """Read what is kept, once. Returns at once when it is read.
+
+        One read is in flight at a time, shared by every caller and shielded from a caller's
+        cancellation; it is bounded by the store's own time limits. A batch waits on this, and on
+        nothing the hub writes (law 5). A read that fails leaves the judgements not read, with its
+        cause on :meth:`unread`, and is tried again at the next call. Once it succeeds, what is
+        not kept is kept in the background (:meth:`keep`).
+        """
+        if self.judgements_read:
+            return
+        task = self._reading
+        if task is None or task.done():
+            task = asyncio.get_running_loop().create_task(
+                self._read_once(), name="forge-clock-judgements-read"
+            )
+            self._reading = task
+            task.add_done_callback(self._ended)
+        await asyncio.shield(task)
+
+    def keep(self) -> None:
+        """Keep what is not kept, in the background. No request awaits it (law 5).
+
+        One task at a time: it reads first if the judgements are not read yet, then writes every
+        change not kept in one statement, each gate's judgement as it stands when the statement
+        is sent, and goes round again while something changed meanwhile. It stops at the first
+        answer the store does not give: what is not kept is shown so, and is written at the
+        module's next probe and when the store answers again.
+        """
+        task = self._keeping
+        if task is None or task.done():
+            task = asyncio.get_running_loop().create_task(
+                self._keep(), name="forge-clock-judgements-keep"
+            )
+            self._keeping = task
+            task.add_done_callback(self._ended)
+
+    @property
+    def settling(self) -> asyncio.Task[None] | None:
+        """The keeping in flight, if any: one a probe or the store's answering started."""
+        return self._keeping
+
+    async def settle(self) -> None:
+        """Read, then keep until nothing is pending or the store fails: the hub's start, its stop
+        and tests. No request calls this. With everything read and kept it asks the store
+        nothing."""
+        await self.read()
+        if self.judgements_read and self.not_kept():
+            self.keep()
+        task = self._keeping
+        if task is not None and not task.done():
+            await asyncio.shield(task)
+
+    async def close(self) -> None:
+        """At the hub's stop, after its link has stopped: what is not kept is written once more,
+        in one statement, and the store is no longer listened to. Whatever is still not kept is
+        lost with this process, and the log says so.
+
+        A round in flight is not waited for: it is cancelled, as the store's own time limit
+        cancels one, and what it carried goes again with everything else in one statement
+        (writing a judgement kept already changes nothing). So the stop is at most one read and
+        one write, however many modules are pending."""
+        self.on_change = None  # the link has stopped: there is nobody to tell
+        keeping = self._keeping
+        if keeping is not None and not keeping.done():
+            keeping.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await keeping
+        await self.settle()
+        self.store.on_answering(None)
+        if self.unread() is not None or self.not_kept():
+            logger.error(
+                "The hub stops with clock judgements not kept: %s (FB-460)",
+                self.unread() or f"not written: {', '.join(self.not_kept())}",
+            )
+
+    def _ended(self, task: asyncio.Task[None]) -> None:
+        if self._keeping is task:
+            self._keeping = None
+        if self._reading is task:
+            self._reading = None
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error("Keeping the hub's clock judgements failed: %r", error, exc_info=error)
+
+    def _answering(self) -> None:
+        """The store answers again: read, if not read, and write what is not kept."""
+        if not self.judgements_read or self.not_kept():
+            self.keep()
+
+    async def _read_once(self) -> None:
+        try:
+            kept = await self.store.read()
+        except JudgementStoreError as exc:
+            self._unread_cause = str(exc)
+            return
+        self._take_up(kept)
+        if self.not_kept() or self._to_tell:
+            self.keep()  # what changed is written and told in the background
+
+    async def _keep(self) -> None:
+        await self.read()
+        while self.judgements_read:
+            await self._tell()
+            pending = [
+                (aid, judgement)
+                for aid in self.not_kept()
+                if (judgement := self._gates[aid].judgement) is not None
+            ]
+            if not pending:
+                return
+            # the gates' judgements as they stand now, in one statement: a change that lands
+            # while it is out stays not kept and goes in the next round
+            try:
+                await self.store.write([judgement for _aid, judgement in pending])
+            except JudgementStoreError as exc:
+                self._wrote_not([aid for aid, _j in pending], str(exc))
+                self._to_tell.update(aid for aid, _j in pending)
+                await self._tell()
+                return
+            for aid, judgement in pending:
+                self._gates[aid].kept = judgement
+            self._to_tell.update(aid for aid, _j in pending)
+            if self._write_failure is not None and not self.not_kept():
+                logger.info("Every clock judgement is kept again (FB-460)")
+                self._write_failure = None
+        await self._tell()
+
+    async def _tell(self) -> None:
+        """Announce each module whose standing changed outside its own request: at a read, or
+        when a write landed or failed. The gates only decide: ``on_change`` announces."""
+        told, self._to_tell = sorted(self._to_tell), set()
+        if self.on_change is None:
+            return
+        for adapter_id in told:
+            try:
+                said = self.on_change(adapter_id)
+                if inspect.isawaitable(said):
+                    await said
+            except Exception:
+                logger.exception("Announcing the clock judgement of %s failed", adapter_id)
+
+    def _wrote_not(self, modules: list[str], cause: str) -> None:
+        if self._write_failure is None or self._write_failure[0] != cause:
+            # once per cause: a store that is down is retried at every probe
+            logger.error(
+                "The clock judgements of %s are not kept, and are written again when the store "
+                "answers: %s (FB-460)",
+                ", ".join(modules),
+                cause,
+            )
+        self._write_failure = (cause, self._now())
+
+    def _take_up(self, kept: list[ClockJudgement]) -> None:
+        """The judgements read: each is the standing of its module's gate, or, for a gate made
+        while they were not read, held against it (the stricter wins). Every module this changes
+        is told: each with a kept refusal, and each gate made while they were not read, whose
+        ``kept`` is known from now on."""
+        self._to_tell.update(self._gates)
+        for judgement in kept:
+            adapter_id = judgement.module_id
+            entry = self._gates.get(adapter_id)
+            if entry is None:
+                gate = ClockGate(
+                    spoke_clock_id(adapter_id),
+                    tolerance_class=judgement.tolerance_class,
+                    threshold=self.threshold,
+                )
+                gate.hold_to(judgement)
+                entry = self._gates[adapter_id] = _SpokeGate(gate)
+                entry.judgement, entry.kept, entry.restored = judgement, judgement, True
+                if judgement.refused:
+                    self._to_tell.add(adapter_id)
+                    logger.warning(
+                        "Spoke %s stays refused, %s since %s: kept by the hub before this start "
+                        "(%s). Three good probes clear it (FB-460)",
+                        adapter_id,
+                        judgement.state,
+                        judgement.since.isoformat(),
+                        judgement.cause,
+                    )
+                continue
+            entry.kept = judgement
+            if not judgement.refused:
+                continue  # this process's own judgement stands
+            if entry.gate.hold_to(judgement):
+                entry.judgement, entry.restored = judgement, True
+                self._to_tell.add(adapter_id)
+                logger.error(
+                    "Spoke %s is refused by the hub's kept judgement, read after it was admitted "
+                    "in this process: %s since %s (%s). Its Register and Ingest are refused until "
+                    "three good probes (FB-460)",
+                    adapter_id,
+                    judgement.state,
+                    judgement.since.isoformat(),
+                    judgement.cause,
+                )
+            else:  # refused here too: its own state stands, since the earlier of the two
+                entry.judgement = self._judged(adapter_id, entry.gate)
+        self.judgements_read, self._read_at = True, self._now()
+        self._unread_cause = ""
+        logger.info(
+            "The hub read %d kept clock judgements, %d of them refusals (FB-460)",
+            len(kept),
+            sum(1 for judgement in kept if judgement.refused),
+        )
+
+    def describe_judgements(self) -> dict[str, Any]:
+        """Whether the kept judgements are read, since when or why not; what is not kept; and
+        every module refused by its gate, also one that has not called this process yet."""
+        failure = self._write_failure
+        not_kept = self.not_kept()
+        return {
+            "store": self.store.name,
+            # no record of any module is taken until they are read
+            "read": self.judgements_read,
+            "read_at": self._read_at.isoformat() if self._read_at is not None else None,
+            "not_read_since": None if self.judgements_read else self._unread_since.isoformat(),
+            "not_read_because": None if self.judgements_read else self._unread_cause,
+            "not_kept": len(not_kept),
+            "not_kept_modules": not_kept,
+            "last_write_failure": (
+                {"cause": failure[0], "at": failure[1].isoformat()} if failure is not None else None
+            ),
+            "refused": {
+                aid: {
+                    "state": entry.gate.state,
+                    "cause": entry.gate.cause,
+                    "since": entry.gate.since.isoformat() if entry.gate.since else None,
+                    "restored": entry.restored,
+                }
+                for aid, entry in sorted(self._gates.items())
+                if entry.gate.refused
+            },
+        }
 
     def state(self, adapter_id: str) -> str:
         entry = self._gates.get(adapter_id)
@@ -917,6 +1373,14 @@ class SpokeClockGates:
                 entry.last_probe_at.isoformat() if entry.last_probe_at is not None else None
             ),
             "refused_requests": dict(entry.refused_requests),
+            # FB-460: whether the standing came from the hub's store when it was read (until
+            # this process changes it); whether the store holds it: False while its last change
+            # is not written (lost with the process; written again at the next probe and when
+            # the store answers), True once read with nothing pending, None (not known) before
+            # the read with nothing pending; and whether the hub has read what is kept
+            "restored": entry.restored,
+            "kept": False if entry.unkept else (True if self.judgements_read else None),
+            "judgements_read": self.judgements_read,
         }
 
     def refused(self) -> dict[str, str]:
@@ -928,6 +1392,7 @@ class SpokeClockGates:
             "min_probe_interval_seconds": self.min_probe_interval_seconds,
             "threshold_probes": self.threshold,
             "refused": self.refused(),
+            "judgements": self.describe_judgements(),
             "spokes": {aid: self.describe_gate(aid) for aid in sorted(self._gates)},
         }
 

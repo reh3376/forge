@@ -39,6 +39,40 @@ def test_status_prints_the_refusals_and_their_cause(monkeypatch) -> None:
     assert "Error:            forge-wms" in result.output
 
 
+def test_status_says_where_a_clock_judgement_came_from_and_whether_it_is_kept(
+    monkeypatch,
+) -> None:
+    """FB-460: a refusal the hub read from its store at its start, and a change not kept."""
+    import httpx
+
+    gate = {
+        "since": "2026-12-14T08:00:00+00:00",
+        "tolerance_class": "it-lan",
+        "tolerance_seconds": 0.01,
+        "restored": True,
+        "kept": True,
+    }
+
+    class _Refused(_Response):
+        def json(self) -> dict:
+            return {
+                "state": "DEGRADED",
+                "clock_state": "CLOCK_OUT_OF_TOLERANCE",
+                "clock_gate": gate,
+            }
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: _Refused())
+    result = CliRunner().invoke(app, ["adapter", "status", "forge-wms"])
+    assert result.exit_code == 0, result.output
+    assert (
+        "Clock:            CLOCK_OUT_OF_TOLERANCE since 2026-12-14T08:00:00+00:00" in result.output
+    )
+    assert "Clock Judgement:  from the hub's store at its start; kept" in result.output
+    gate.update(restored=False, kept=False)
+    result = CliRunner().invoke(app, ["adapter", "status", "forge-wms"])
+    assert "Clock Judgement:  not kept yet: kept when the hub's store answers" in result.output
+
+
 def test_status_stays_quiet_when_nothing_was_refused(monkeypatch) -> None:
     import httpx
 

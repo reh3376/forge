@@ -166,8 +166,14 @@ async def backfill_into_pipeline(
     """Replay ``[start, end]`` from the spoke into the ingest pipeline.
 
     Raises :class:`~forge_core.link.spoke_callback.WriteDispatchError` when
-    the spoke cannot be reached; records already ingested stay ingested.
+    the spoke cannot be reached; records already ingested stay ingested. Raises
+    StoreUnavailableError, before the spoke is asked, while the hub has not read its
+    kept clock judgements (FB-460).
     """
+    # Nothing is asked of the module that the hub already knows it will not take (FB-460):
+    # no record is taken before the hub has read its kept clock judgements, and a replay
+    # asked for then is work for nothing.
+    await pipeline.judgements_read()
     stream = dispatcher.backfill(adapter_id, start, end, tags=list(tags), max_records=max_records)
     return await _pump(
         stream,
@@ -194,8 +200,14 @@ async def collect_into_pipeline(
 
     The spoke hands each record over once (it leaves the spoke's push queue),
     so this is the pull-model counterpart of the push ``Ingest`` stream.
-    Batches are logged under session ``collect``; ``max_records`` 0 = all.
+    Batches are logged under session ``collect``; ``max_records`` 0 = all. While the hub
+    has not read its kept clock judgements it takes no record (FB-460): the spoke is not
+    asked, keeps its queue, and StoreUnavailableError says why.
     """
+    # Nothing is asked of the module that the hub already knows it will not take (FB-460):
+    # no record is taken before the hub has read its kept clock judgements, and what a module
+    # hands over in a collect it holds no more (FB-394).
+    await pipeline.judgements_read()
     stream = dispatcher.collect(adapter_id, max_records=max_records)
     return await _pump(
         stream,

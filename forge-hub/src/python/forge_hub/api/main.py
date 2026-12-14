@@ -40,10 +40,11 @@ from pydantic import BaseModel, Field
 from forge_core import admission as causes
 from forge_core.agreement import ModuleSpecsUnreadable
 from forge_core.alarming import AlarmEngine
-from forge_core.clock import utc_now
+from forge_core.clock import SpokeClockGates, utc_now
 from forge_core.coerce import env_boolean
 from forge_core.link.spoke_callback import WriteDispatcher, WriteDispatchError
 from forge_core.link.spoke_client import ChannelTls
+from forge_core.models.adapter import AdapterHealth, AdapterState
 from forge_core.models.contextual_record import ContextualRecord  # noqa: TC001
 from forge_core.releases import ReleaseSource
 from forge_core.trust.ids import NAME
@@ -101,7 +102,6 @@ from forge_hub.storage.record_store import (
 )
 
 if TYPE_CHECKING:
-    from forge_core.models.adapter import AdapterHealth
     from forge_hub.context.equipment import EquipmentStore
     from forge_hub.registry.store import SchemaStore
 
@@ -264,8 +264,14 @@ def create_app(
         pipeline = build_pipeline_from_storage(storage_factory, curation=curation)
     elif record_store is not None:
         # Every record lands in the one store (FB-374). There is no sink beside it to fall
-        # back to: a store that cannot be reached takes nothing, and says so.
-        pipeline = IngestPipeline(curation=curation, fallback_sink=record_store)
+        # back to: a store that cannot be reached takes nothing, and says so. The hub's
+        # judgement of each module's clock is kept in the same database, so that a refusal
+        # outlives the hub's process (FB-460).
+        pipeline = IngestPipeline(
+            curation=curation,
+            fallback_sink=record_store,
+            gates=SpokeClockGates(store=record_store.clock_judgements()),
+        )
     else:
         pipeline = IngestPipeline(curation=curation)
     # Curated records land in the same stores as the raw ones.
@@ -312,6 +318,25 @@ def create_app(
             **admissions.refusals(adapter_id, refused.instance_id or ""),
         }
         return refusal_health(refused, refusals, utc_now())
+
+    def _clock_refused_health(adapter_id: str) -> AdapterHealth | None:
+        """A module's health as its gate shows it, while its clock is refused: degraded, the
+        refusal on error_message and last_refusal, the gate beside it (FB-460). None while the
+        gate does not refuse it."""
+        gates = pipeline.gates
+        refusal = gates.refusal(adapter_id)
+        if refusal is None:
+            return None
+        return AdapterHealth(
+            adapter_id=adapter_id,
+            state=AdapterState.DEGRADED,
+            last_check=utc_now(),
+            error_message=str(refusal),
+            refusals=gates.refused_requests(adapter_id),
+            last_refusal=str(refusal),
+            clock_state=gates.state(adapter_id),
+            clock_gate=gates.describe_gate(adapter_id),
+        )
 
     async def _admitted_for(adapter_id: str, door: str) -> Admission:
         """The module's admission in this process, or the refusal ``not-admitted`` answered
@@ -399,6 +424,38 @@ def create_app(
 
         health_orch.register("record-store", _record_store_health)
 
+    # The hub's judgement of each module's clock, kept beyond its process (FB-460): read at the
+    # start, or no record of any module is taken; each change kept, or shown as not kept. What
+    # the hub holds, with no I/O: the reading and the writing are the gates' own.
+    async def _clock_judgements_health() -> ComponentHealth:
+        held = pipeline.gates.describe_judgements()
+        if not held["read"]:
+            status, message = ComponentStatus.UNREACHABLE, str(pipeline.gates.unread())
+        elif held["not_kept"]:
+            status = ComponentStatus.DEGRADED
+            message = (
+                f"{held['not_kept']} clock judgement(s) not kept, written again when the store "
+                f"answers: {', '.join(held['not_kept_modules'])}"
+            )
+        else:
+            status, message = ComponentStatus.OK, "read, and every change kept"
+        # every module refused by its clock, also one that has not called this process yet; its
+        # refusal is the module's own health, not this component's state
+        refused = held["refused"]
+        if refused:
+            kept_before = ", from the hub's store"
+            named = ", ".join(
+                f"{module} ({one['state']} since {one['since']}"
+                f"{kept_before if one['restored'] else ''})"
+                for module, one in refused.items()
+            )
+            message = f"{message}; refused for their clocks: {named}"
+        return ComponentHealth(
+            name="clock-judgements", status=status, message=message, details=held
+        )
+
+    health_orch.register("clock-judgements", _clock_judgements_health)
+
     # The site's shift calendars (FB-375): versioned site data, read once at start from the
     # directory the environment names. A document that is refused, or a directory that holds
     # none, is on the hub's info and health with its cause, and the hub starts either way:
@@ -467,6 +524,13 @@ def create_app(
             # On the running loop, before anything can send a record. A store that cannot
             # be reached does not stop the hub: it refuses records, visibly, until it can.
             await record_store.open()
+        # The kept clock judgements, before the link serves and anything is judged by them
+        # (FB-460). A hub that cannot read them serves the link and takes no record of any
+        # module until it has: the read is tried again before each batch and when the store
+        # answers again.
+        await pipeline.gates.settle()
+        if (unread := pipeline.gates.unread()) is not None:
+            logger.error("%s", unread)
 
         # Durable registry (FB-060): restore spokes seen before, persist what
         # was registered while building the app (hosted OT module).
@@ -539,6 +603,8 @@ def create_app(
         await registry.flush()
 
         alarms.close()
+        # the link has stopped: what is not kept of the clock judgements is written once more
+        await pipeline.gates.close()
         if record_store is not None:
             await record_store.close()  # last: everything above may still write
         logger.info("Forge Hub API shut down")
@@ -602,6 +668,10 @@ def create_app(
     async def adapter_health(adapter_id: str) -> dict[str, Any]:
         """Get health status of a specific adapter."""
         health = registry.get_health(adapter_id)
+        if health is None:
+            # a module the registry does not know whose clock is refused: a refusal the hub read
+            # from its store, before the module called this process (FB-460)
+            health = _clock_refused_health(adapter_id)
         if health is None:
             raise HTTPException(404, f"Adapter {shown_id(adapter_id)} not found")
         return health.model_dump(mode="json")
@@ -930,6 +1000,9 @@ def create_app(
             # where records are kept, and whether it can be reached (FB-374); None means
             # this app was built with no store and keeps a bounded buffer in memory
             "record_store": record_store.describe() if record_store is not None else None,
+            # whether the hub has read its kept clock judgements (since when, or why not: until
+            # it has, it takes no record of any module), and which changes are not kept (FB-460)
+            "clock_judgements": pipeline.gates.describe_judgements(),
             # the shift calendar versions the hub holds, and each document it refused with
             # its cause (FB-375); a hub given no place to read one from says so
             "shift_calendar": calendars.describe(),

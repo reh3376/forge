@@ -12,6 +12,7 @@ import grpc.aio
 import pytest
 from tests.samples import module_manifest_path
 
+from forge_core.clock import SpokeClockGates
 from forge_core.link.proto_bridge import contextual_record_to_proto, timestamp_to_dt
 from forge_core.link.serialization import pydantic_to_proto
 from forge_core.link.spoke_callback import CALLBACK_PARAM, WriteDispatcher, WriteDispatchError
@@ -37,6 +38,7 @@ from forge_hub.link.spoke_pull import (
     backfill_into_pipeline,
     collect_into_pipeline,
 )
+from forge_hub.storage.record_store import MemoryRecordStore, StoreUnavailableError
 
 MANIFEST_PATH = module_manifest_path("forge-mes")
 MANIFEST = AdapterManifest.model_validate(json.loads(MANIFEST_PATH.read_text()))
@@ -235,6 +237,40 @@ async def test_collect_pulls_the_spoke_queue_once() -> None:
     spoke.down = True
     with pytest.raises(WriteDispatchError):
         await collect_into_pipeline(dispatcher, pipeline, adapter_id="forge-mes", manifest=MANIFEST)
+
+
+async def test_a_pull_asks_a_module_nothing_before_the_clock_judgements_are_read() -> None:
+    """FB-460: the hub takes no record before it has read its kept clock judgements, and a
+    one-time pull hands records over once (FB-394). So a hub that has not read them asks the
+    module for nothing: what the module queued stays with it until the hub can take it."""
+    spoke = FakeSpoke()
+    spoke.queued = [record(i) for i in range(4)]
+    dispatcher = dispatcher_for(spoke)
+    database = MemoryRecordStore()
+    database.unavailable = "the database is stopped (the test)"
+    pipeline = IngestPipeline(
+        fallback_sink=database, gates=SpokeClockGates(store=database.clock_judgements())
+    )
+
+    with pytest.raises(StoreUnavailableError, match="has not read its kept clock judgements"):
+        await collect_into_pipeline(dispatcher, pipeline, adapter_id="forge-mes", manifest=MANIFEST)
+    with pytest.raises(StoreUnavailableError, match="has not read its kept clock judgements"):
+        await backfill_into_pipeline(
+            dispatcher,
+            pipeline,
+            adapter_id="forge-mes",
+            start=T0,
+            end=T0 + timedelta(minutes=1),
+            manifest=MANIFEST,
+        )
+    assert spoke.calls == []  # the module was asked for nothing
+    assert len(spoke.queued) == 4  # and still holds what it queued
+
+    database.unavailable = None  # the database answers: the next pull reads them, then takes
+    outcome = await collect_into_pipeline(
+        dispatcher, pipeline, adapter_id="forge-mes", manifest=MANIFEST
+    )
+    assert outcome.received == 4 and spoke.queued == [] and len(database.records) == 4
 
 
 async def test_backfill_failures_surface_but_keep_what_landed() -> None:
