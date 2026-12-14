@@ -19,7 +19,7 @@ description: "Check a change to what counts as a governed file (the kinds a gove
 
 It does **not** cover what the gate does with a kind (`closed_set_problems`, `identity_problems` in `forge-hub/src/python/forge_hub/cli/governance.py`, tested in `forge-hub/tests/cli/test_governance_closed_set.py`), or whether git's file list is the repository's (that is git's).
 
-**Sync commit:** this change (2026-12-13, FB-164's first part: the proto files moved to `contract/proto/forge/v1/`, `buf.gen.yaml` gone, and the contract releases' three kinds and their schema added); before it `044b9be3` (2026-11-24, the change that closed FB-268). See what changed since:
+**Sync commit:** `dda9d9d6` (2026-12-13, FB-164's first part, PR 247: the proto files moved to `contract/proto/forge/v1/`, `buf.gen.yaml` gone, and the contract releases' three kinds and their schema added); before it `044b9be3` (2026-11-24, the change that closed FB-268). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/fxts/locations.py

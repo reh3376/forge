@@ -27,7 +27,7 @@ description: "Check a change to how a contract release is held and how it is mad
 | `forge-hub/src/python/forge_hub/cli/governance.py` | `cut_release` (worked out whole, read in a folder of its own, written only when it would stand; an approved release's frozen list refreshed only from an approved copy of the named hash), `release_goal`, `contract_release`, `release_authoring_problems` (the gate's line, NOT RUN without the compiler), the release in `spec_files`, `schema_dir_of`, `describe`, `schema_rows`, `gate_problems`, `validate_spec`, `visible_approver` and `approve` (the authoring checks on a release) |
 | `forge-core/src/python/forge_core/fxts/locations.py` | the kinds `contract-release`, `frozen-proto`, `frozen-list` and the `releases` schema rules (the closed set is `verify-fxts-kinds`'s) |
 
-**Sync commit:** this change (2026-12-13, FB-164's first part: the release kind, the reader, the authoring checks and release 1.0.0 are new; with the fixes of the review of 468c8ba1). See what changed since:
+**Sync commit:** `dda9d9d6` (2026-12-13, FB-164's first part, PR 247: the release kind, the reader, the authoring checks and release 1.0.0 are new; with the fixes of the review of 468c8ba1). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/releases.py forge-core/src/python/forge_core/release_authoring.py forge-core/contract/releases forge-core/contract/proto forge-hub/src/python/forge_hub/cli/governance.py forge-core/docs/fxts/forge-contract-release-v1.md
