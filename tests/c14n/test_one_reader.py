@@ -26,6 +26,9 @@ ROOT = locations.REPO_ROOT
 READERS = (
     "forge-core/src/python/forge_core/fxts/",
     "forge-core/src/python/forge_core/trust/",
+    "forge-core/src/python/forge_core/releases.py",
+    "forge-core/src/python/forge_core/agreement.py",
+    "forge-core/src/python/forge_core/release_authoring.py",
     "forge-hub/src/python/forge_hub/cli/governance.py",
     "forge-hub/src/python/forge_hub/admission.py",
     "forge-hub/src/python/forge_hub/context/calendar.py",

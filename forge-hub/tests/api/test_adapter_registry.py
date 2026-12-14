@@ -15,6 +15,7 @@ from tests.admission_specs import (
     running,
     specs_stating,
 )
+from tests.contract_releases import releases_for_tests
 
 from forge_core.models.adapter import (
     AdapterCapabilities,
@@ -178,7 +179,10 @@ def _app(store: Any, approved: SpecSource, *, link_server: bool = False) -> Any:
     env = LINK_SERVER if link_server else {"FORGE_GRPC_ENABLED": "false"}
     with patch.dict(os.environ, env):
         return create_app(
-            storage_config=StorageConfig(), adapter_registry_store=store, spec_source=approved
+            storage_config=StorageConfig(),
+            adapter_registry_store=store,
+            spec_source=approved,
+            release_source=releases_for_tests(),
         )
 
 

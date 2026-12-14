@@ -22,6 +22,7 @@ from forge_hub.conformance import (
     run_conformance,
 )
 from forge_wms.adapter import ForgeWmsAdapter
+from tests.contract_releases import releases_for_tests
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -64,12 +65,16 @@ class NoMeasurementDriver(PythonAdapterDriver):
             def _complete_exchange(self, t1: Any, response: Any) -> None:
                 return  # never keeps an exchange, so it has nothing to report
 
-        self.transport._client = Mute(channel=self.transport.channel, now=self.hub.clocks.module)
+        self.transport._client = Mute(
+            channel=self.transport.channel,
+            now=self.hub.clocks.module,
+            presenting=self.transport.presenting,
+        )
 
 
 class TestAModuleThatConforms:
     async def test_all_four_pass(self) -> None:
-        results = await run_conformance(_driver())
+        results = await run_conformance(releases=releases_for_tests(), make=_driver())
         assert {k: v.status for k, v in results.items()} == {
             "M-4": PASS,
             "M-5": PASS,
@@ -91,14 +96,14 @@ class TestAModuleThatConforms:
         assert {v.evidence["admission"] for v in results.values()} == {"under-conformance-test"}
 
     async def test_without_sample_events_m6_is_not_checked(self) -> None:
-        results = await run_conformance(_driver(events=[]))
+        results = await run_conformance(releases=releases_for_tests(), make=_driver(events=[]))
         assert results["M-6"].status == UNRUN and "NOT RUN" in results["M-6"].message
         assert results["M-4"].status == PASS and results["M-5"].status == PASS
 
 
 class TestModulesThatDoNot:
     async def test_a_module_that_hides_refusals_fails_m5_and_m7(self) -> None:
-        results = await run_conformance(_driver(SilentAdapter))
+        results = await run_conformance(releases=releases_for_tests(), make=_driver(SilentAdapter))
         assert results["M-5"].status == FAIL and results["M-7"].status == FAIL
         assert "a refusal is never silent" in _messages(results["M-5"])
         assert "has no 'refusals'" not in _messages(results["M-7"])  # the field exists, empty
@@ -107,7 +112,8 @@ class TestModulesThatDoNot:
 
     async def test_a_module_that_reports_no_measurement_fails_m4(self) -> None:
         results = await run_conformance(
-            lambda hub: NoMeasurementDriver(hub, ForgeWmsAdapter, params=dict(PARAMS))
+            releases=releases_for_tests(),
+            make=lambda hub: NoMeasurementDriver(hub, ForgeWmsAdapter, params=dict(PARAMS)),
         )
         assert results["M-4"].status == FAIL
         assert "did not report the measurement" in _messages(results["M-4"])
@@ -115,7 +121,8 @@ class TestModulesThatDoNot:
 
     async def test_a_module_that_breaks_under_the_kit_fails(self) -> None:
         results = await run_conformance(
-            lambda hub: PythonAdapterDriver(hub, ForgeWmsAdapter, params={"graphql_url": 5})
+            releases=releases_for_tests(),
+            make=lambda hub: PythonAdapterDriver(hub, ForgeWmsAdapter, params={"graphql_url": 5}),
         )
         assert {v.status for v in results.values()} == {FAIL}
         assert "ValidationError" in _messages(results["M-4"])
@@ -124,7 +131,7 @@ class TestModulesThatDoNot:
 
 class TestTheKitsOwnParts:
     def test_the_reference_hub_records_what_a_request_carried(self) -> None:
-        hub = ReferenceHub()
+        hub = ReferenceHub(releases=releases_for_tests())
         assert hub.wire == [] and hub.clocks.hub() < hub.clocks.hub()
         hub.clocks.skew = hub.clocks.skew.__class__(seconds=3)
         ahead = (hub.clocks.module() - hub.clocks.hub()).total_seconds()
@@ -199,7 +206,8 @@ class TestAModuleOffTheTemplate:
         from forge_ot.conformance import conformance_adapter, conformance_load
 
         results = await run_conformance(
-            lambda hub: PythonAdapterDriver(hub, conformance_adapter, load=conformance_load)
+            releases=releases_for_tests(),
+            make=lambda hub: PythonAdapterDriver(hub, conformance_adapter, load=conformance_load),
         )
         assert {k: v.status for k, v in results.items()} == {
             "M-4": PASS,

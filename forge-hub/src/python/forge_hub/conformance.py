@@ -14,7 +14,10 @@ network takes no time here. It admits the module by the hub's one decision (D-18
 with one difference, the admission record's case 10: a module under test is a draft, so the
 kit judges its specs' approval ``under-conformance-test`` (:class:`SpecsUnderTest`). Every
 other step of the decision holds as on a hub, and each verdict says how the module was
-admitted. Only the kit makes that source; a hub app refuses to be built with it. The module is
+admitted. Only the kit makes that source; a hub app refuses to be built with it. The kit's hub
+holds contract releases by the one reader a hub uses (``forge_core.releases``), from the
+contract by default: a module is admitted there only on a release the owner approved (FB-164),
+and the module presents the agreement as its SDK does. The module is
 reached through a :class:`ModuleDriver`,
 which is the only part written per kind of module. :class:`PythonAdapterDriver` drives
 any ``AdapterBase`` through the transport it ships with (``GrpcTransportAdapter`` over a
@@ -35,10 +38,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
+from forge_core.agreement import Presentation, read_module_specs
 from forge_core.clock import ClockRefusedError
 from forge_core.fxts.shared.runner import FxTSVerdict, SpecViolation, VerdictStatus
 from forge_core.link.spoke_client import InMemoryChannel
 from forge_core.link.transport_adapter import GrpcTransportAdapter
+from forge_core.releases import ReleaseSource
 from forge_hub.admission import UNDER_CONFORMANCE_TEST, Admission, Admissions, SpecSource
 from forge_hub.ingest.pipeline import IngestPipeline, InMemoryRecordSink
 from forge_hub.link.hub_ingest import HubIngestServicer
@@ -119,16 +124,27 @@ class SpecsUnderTest(SpecSource):
         return UNDER_CONFORMANCE_TEST
 
 
-class ReferenceHub:
-    """The real hub servicer on the kit's clocks, with a record of what reached it."""
+#: The instance the kit presents a module as: one process, the module under test.
+KIT_INSTANCE = "conformance-kit"
 
-    def __init__(self, clocks: KitClocks | None = None) -> None:
+
+class ReferenceHub:
+    """The real hub servicer on the kit's clocks, with a record of what reached it.
+
+    ``releases`` is where it holds contract releases: the contract by default, a test's folder
+    in tests, as for a hub.
+    """
+
+    def __init__(
+        self, clocks: KitClocks | None = None, *, releases: ReleaseSource | None = None
+    ) -> None:
         self.clocks = clocks or KitClocks()
         self.sink = InMemoryRecordSink()
+        self.releases = releases if releases is not None else ReleaseSource()
         self.servicer = HubIngestServicer(
             IngestPipeline(fallback_sink=self.sink, clock=self.clocks.hub),
             batch_size=1,  # the in-memory channel has no end-of-stream flush
-            admissions=Admissions(SpecsUnderTest(), clock=self.clocks.hub),
+            admissions=Admissions(SpecsUnderTest(), releases=self.releases, clock=self.clocks.hub),
             on_registered=self._admitted,
         )
         #: How each module was admitted, by its id: what each verdict reports.
@@ -157,6 +173,22 @@ class ReferenceHub:
 
     def channel(self) -> InMemoryChannel:
         return InMemoryChannel(self.servicer)
+
+    def presentation(self, adapter_id: str) -> Presentation:
+        """What the module under test presents at Register, as its SDK would: its two specs as
+        the kit's hub finds them, read strictly and verified, under the kit's instance, with the
+        releases the kit's hub reads. Raises when its specs cannot be read: the module has no
+        agreement to present."""
+        specs = self.servicer.admissions.specs
+        facts, module = specs.find("facts", adapter_id), specs.find("fmts", adapter_id)
+        if facts is None or module is None:
+            msg = f"the kit finds no FACTS spec and module spec of {adapter_id} to present"
+            raise ValueError(msg)
+        return Presentation(
+            instance_id=KIT_INSTANCE,
+            specs=read_module_specs(facts, module),
+            releases=self.releases,
+        )
 
     def clock_state(self, adapter_id: str) -> str:
         return self.servicer.gates.state(adapter_id)
@@ -215,7 +247,10 @@ class PythonAdapterDriver:
     def __post_init__(self) -> None:
         self.adapter = self.factory()
         self.transport = GrpcTransportAdapter(
-            adapter=self.adapter, channel=self.hub.channel(), now=self.hub.clocks.module
+            adapter=self.adapter,
+            channel=self.hub.channel(),
+            now=self.hub.clocks.module,
+            presenting=self.hub.presentation(self.adapter.adapter_id),
         )
 
     @property
@@ -390,9 +425,11 @@ async def _refused(send: Callable[[], Awaitable[Any]]) -> str | None:
     return None
 
 
-async def check_m4(make: Callable[[ReferenceHub], ModuleDriver]) -> FxTSVerdict:
+async def check_m4(
+    make: Callable[[ReferenceHub], ModuleDriver], releases: ReleaseSource | None = None
+) -> FxTSVerdict:
     """Every Register, Health and Ingest carries T1, and the last measurement once there is one."""
-    hub = ReferenceHub()
+    hub = ReferenceHub(releases=releases)
     driver = make(hub)
     violations: list[SpecViolation] = []
     try:
@@ -442,10 +479,10 @@ async def check_m4(make: Callable[[ReferenceHub], ModuleDriver]) -> FxTSVerdict:
 
 
 async def check_m5_and_m7(
-    make: Callable[[ReferenceHub], ModuleDriver],
+    make: Callable[[ReferenceHub], ModuleDriver], releases: ReleaseSource | None = None
 ) -> tuple[FxTSVerdict, FxTSVerdict]:
     """A module with a bad clock is refused, sends nothing, says why, and comes back."""
-    hub = ReferenceHub()
+    hub = ReferenceHub(releases=releases)
     driver = make(hub)
     closed: list[SpecViolation] = []
     health: list[SpecViolation] = []
@@ -538,9 +575,11 @@ async def check_m5_and_m7(
     )
 
 
-async def check_m6(make: Callable[[ReferenceHub], ModuleDriver]) -> FxTSVerdict:
+async def check_m6(
+    make: Callable[[ReferenceHub], ModuleDriver], releases: ReleaseSource | None = None
+) -> FxTSVerdict:
     """Every record the module sends is stamped in UTC, by the module's clock as well."""
-    hub = ReferenceHub()
+    hub = ReferenceHub(releases=releases)
     driver = make(hub)
     try:
         await driver.connect()
@@ -594,9 +633,10 @@ async def check_m6(make: Callable[[ReferenceHub], ModuleDriver]) -> FxTSVerdict:
 
 
 async def run_conformance(
-    make: Callable[[ReferenceHub], ModuleDriver],
+    make: Callable[[ReferenceHub], ModuleDriver], *, releases: ReleaseSource | None = None
 ) -> dict[str, FxTSVerdict]:
-    """Run M-4 to M-7 on one module; a fresh hub and a fresh module per check."""
+    """Run M-4 to M-7 on one module; a fresh hub and a fresh module per check. ``releases`` is
+    where each hub holds contract releases: the contract by default, a test's folder in tests."""
     results: dict[str, FxTSVerdict] = {}
 
     async def guarded(requirement: str, check: Callable[[], Awaitable[Any]]) -> Any:
@@ -609,8 +649,8 @@ async def run_conformance(
                 "",
             )
 
-    results["M-4"] = await guarded("M-4", lambda: check_m4(make))
-    both = await guarded("M-5", lambda: check_m5_and_m7(make))
+    results["M-4"] = await guarded("M-4", lambda: check_m4(make, releases))
+    both = await guarded("M-5", lambda: check_m5_and_m7(make, releases))
     if isinstance(both, tuple):
         results["M-5"], results["M-7"] = both
     else:
@@ -618,5 +658,5 @@ async def run_conformance(
         results["M-7"] = both.model_copy(
             update={"check_id": "fmts:m7", "spec_ref": "FMTS/baseline/M-7"}
         )
-    results["M-6"] = await guarded("M-6", lambda: check_m6(make))
+    results["M-6"] = await guarded("M-6", lambda: check_m6(make, releases))
     return results

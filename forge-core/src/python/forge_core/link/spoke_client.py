@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from forge_core.agreement import Presentation
 from forge_core.clock import (
     CLOCK_REFUSED_STATES,
     ClockRefusedError,
@@ -45,14 +46,54 @@ logger = logging.getLogger(__name__)
 class RegistrationRefusedError(RuntimeError):
     """The hub refused a registration for a cause other than the clock.
 
-    ``cause`` is the cause the hub named (its ``x-forge-refusal-cause`` trailer, or the field of
-    an in-process answer), None when it named none. A module stops on a cause of the governed
-    list ``admission-refusals`` whose reaction is ``stop`` (``forge_core.admission``, D-18 AD-8).
+    ``cause`` is the cause the hub named (the answer's ``cause``, its ``x-forge-refusal-cause``
+    trailer, or the field of an in-process answer), None when it named none. ``reaction`` is what
+    the answer says the module must do (FB-164), None from a hub that says nothing: the module
+    obeys the answer's reaction, and only without one the governed list's as its code holds it
+    (``forge_core.admission``; a ``stop`` stops the module, D-18 AD-8).
     """
 
-    def __init__(self, message: str, *, cause: str | None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        cause: str | None,
+        reaction: str | None = None,
+        reaction_told: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.cause = cause
+        #: The reaction to act on, coerced once where the answer was read (:func:`reaction_of`):
+        #: one of the governed list's, or None when the hub told none.
+        self.reaction = reaction
+        #: The reaction as the hub told it, cut short; None when it told none.
+        self.reaction_told = reaction_told
+
+
+#: How long a told value may be shown: a longer one is cut, and its length is said.
+SHOWN = 120
+
+
+def shown(value: object) -> str:
+    """A value from the hub as a module shows it: ASCII, cut to :data:`SHOWN` characters."""
+    text = str(value).encode("ascii", "backslashreplace").decode("ascii")
+    return text if len(text) <= SHOWN else f"{text[:SHOWN]}... ({len(text)} characters)"
+
+
+def reaction_of(told: object) -> tuple[str | None, str | None]:
+    """The reaction a refused Register's answer carries, coerced once (FB-164): the reaction to
+    act on and the reaction as told (cut short). Empty or absent: none told, and the link uses
+    its own table for the cause. One of the governed list's reactions (``forge_core.admission``):
+    that one. Anything else: ``stop``, failing closed, since a module cannot do what it does not
+    know; the told value stays on its status."""
+    from forge_core import admission
+
+    if told is None or told == "":
+        return None, None
+    known = set(admission.REACTIONS.values())
+    if isinstance(told, str) and told in known:
+        return told, told
+    return admission.STOP, shown(told)
 
 
 @dataclass(frozen=True)
@@ -158,8 +199,12 @@ class TransportChannel(ABC):
 class SpokeClient:
     """Client that spoke sidecars use to communicate with the Forge hub.
 
+    ``presenting`` is the module's side of the agreement at Register (D-15 T-3, FB-164): its
+    instance id, its specs' hashes and kind, and the releases its SDK holds. Every Register
+    presents it; a hub refuses a Register that presents none.
+
     Usage:
-        client = SpokeClient(channel=GrpcChannel("hub:50051"))
+        client = SpokeClient(channel=GrpcChannel("hub:50051"), presenting=presentation)
         session = await client.register(manifest)
         await client.configure(session, params)
         await client.start(session)
@@ -168,8 +213,14 @@ class SpokeClient:
     """
 
     channel: TransportChannel
+    #: What this module presents at every Register beside its manifest (FB-164).
+    presenting: Presentation = field(kw_only=True)
     #: The spoke's own clock: T1 and T4 of the time exchange are read from it (FB-092).
     now: Callable[[], datetime] = utc_now
+    #: The release the hub agreed at the last accepted Register, and the releases it said it
+    #: holds on its last answer (Q-3: the agreement is on the module's status).
+    agreed: dict[str, str] | None = field(default=None, init=False)
+    held: list[dict[str, str]] = field(default_factory=list, init=False)
     _session_id: str | None = field(default=None, init=False)
     _adapter_id: str | None = field(default=None, init=False)
     _records_sent: int = field(default=0, init=False)
@@ -243,22 +294,31 @@ class SpokeClient:
         measurement: a spoke whose clock is back inside its class is readmitted by
         retrying, after three good probes at least a second apart.
         """
+        # an agreement is made at each Register: the last one is gone from here on, and a new one
+        # is set only when this Register is accepted (FB-164)
+        self.agreed = None
         manifest_dict = pydantic_to_proto(manifest)
         t1, spoke_time = self._spoke_time()
         response = await self.channel.send_unary(
             "Register",
-            {"manifest": manifest_dict, "spoke_time": spoke_time},
+            {"manifest": manifest_dict, "spoke_time": spoke_time, **self.presenting.wire()},
         )
         self._complete_exchange(t1, response)
+        self.held = list(response.get("held") or [])
         if not response.get("accepted"):
             message = str(response.get("message") or "")
-            named = response.get("refusal_cause")
+            named = response.get("cause") or response.get("refusal_cause")
             cause = clock_refusal_cause(named, message)
             if cause is not None:
                 raise ClockRefusedError(f"Registration refused: {message}", cause=cause)
+            reaction, told = reaction_of(response.get("reaction"))
             raise RegistrationRefusedError(
-                f"Registration rejected: {message}", cause=str(named) if named else None
+                f"Registration rejected: {message}",
+                cause=str(named) if named else None,
+                reaction=reaction,
+                reaction_told=told,
             )
+        self.agreed = response.get("agreed") or None
         self._session_id = response["session_id"]
         self._adapter_id = manifest.adapter_id
         logger.info(
@@ -433,10 +493,11 @@ class InMemoryChannel(TransportChannel):
         if method == "Register":
             received_at = self._received_at()
             spoke_time = proto_to_spoke_time(request.get("spoke_time"))
-            if spoke_time is not None:
-                result = await self._servicer.register(request["manifest"], spoke_time=spoke_time)
-            else:
-                result = await self._servicer.register(request["manifest"])
+            # the request is the agreement the module presents, as the wire's RegisterRequest
+            # is (FB-164): the servicer reads its fields, and nothing else of it
+            result = await self._servicer.register(
+                request.get("manifest"), agreement=request, spoke_time=spoke_time
+            )
             return self._with_hub_time(result, received_at)
         if method == "Configure":
             return await self._servicer.configure(

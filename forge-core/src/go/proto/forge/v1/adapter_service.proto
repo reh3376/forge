@@ -30,9 +30,24 @@ option go_package = "github.com/reh3376/forge/gen/forge/v1;forgev1";
 
 // --- Control plane ---
 
+// A contract release: one governed document in forge-core/contract/releases naming the hash
+// of every proto file and of every governed list whose values cross the wire (D-17 §12).
+message ContractRelease {
+  string name = 1;               // strict semver; its major is the package's
+  string hash = 2;               // the release document's spec_hash, 64 lowercase hex
+}
+
+// The module presents its manifest and the agreement (D-15 Q-3, T-3, T-4): the releases it
+// holds, its kind, its instance and the hashes of its two specs. The hub reads the agreement
+// before it decodes the manifest.
 message RegisterRequest {
   AdapterManifest manifest = 1;
   SpokeTime spoke_time = 2;      // T1 of the time exchange (one clock, FB-092)
+  repeated ContractRelease releases = 3;  // every release of this major the module holds
+  string kind = 4;               // a value of the governed list participant-kinds
+  string instance_id = 5;        // the running process: a name of forge_core.trust.ids.NAME
+  string facts_spec_hash = 6;    // the module's FACTS spec's recorded hash, 64 lowercase hex
+  string module_spec_hash = 7;   // the module's module spec's recorded hash, 64 lowercase hex
 }
 
 message RegisterResponse {
@@ -40,6 +55,10 @@ message RegisterResponse {
   string message = 2;            // human-readable status or rejection reason
   string session_id = 3;         // hub-assigned session ID for this adapter
   HubTime hub_time = 4;          // T2 and T3 of the time exchange (FB-092)
+  ContractRelease agreed = 5;    // on acceptance: the highest release both hold
+  string cause = 6;              // a value of admission-refusals, set exactly on an admission refusal
+  string reaction = 7;           // that cause's reaction
+  repeated ContractRelease held = 8;  // on every answer: the releases the hub holds
 }
 
 message ConfigureRequest {

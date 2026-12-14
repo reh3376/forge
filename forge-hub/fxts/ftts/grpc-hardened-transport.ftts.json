@@ -32,8 +32,8 @@
       },
       {
         "file": "adapter_service.proto",
-        "purpose": "AdapterService gRPC service definition with all RPC methods and request/response messages",
-        "message_count": 20,
+        "purpose": "AdapterService gRPC service definition with all RPC methods and request/response messages, and the contract release a module and its hub agree at Register (ContractRelease)",
+        "message_count": 21,
         "enum_count": 0
       }
     ],
@@ -55,6 +55,7 @@
       "AdapterCapabilities",
       "ConnectionParam",
       "DataContract",
+      "ContractRelease",
       "RegisterRequest",
       "RegisterResponse",
       "ConfigureRequest",
@@ -227,7 +228,7 @@
         "request_type": "RegisterRequest",
         "response_type": "RegisterResponse",
         "plane": "control",
-        "description": "Register an adapter with the hub, providing its manifest. Carries the time exchange: RegisterRequest.spoke_time (T1), RegisterResponse.hub_time (T2, T3). A manifest without time_governance is refused (time_governance_missing). A Register that reports a measurement is a probe of the spoke's clock; a spoke the hub refuses for its clock gets accepted=false with the cause in the message and in the x-forge-refusal-cause trailer, and hub_time all the same (FB-093)"
+        "description": "Register a module with the hub: its manifest and the agreement (D-15 Q-3, T-3, T-4; FB-164): the contract releases it holds (RegisterRequest.releases, each a ContractRelease of name and hash), its kind (a value of participant-kinds), its instance id and the recorded hashes of its FACTS spec and its module spec. The hub reads the agreement before it decodes the manifest, and admits the module by its one decision (D-18) or refuses it under one cause of admission-refusals: agreement-incomplete, release-not-held, manifest-unreadable, then the spec and manifest causes (a manifest without time_governance is time-governance-missing). The answer names on acceptance the release agreed (RegisterResponse.agreed: the highest both hold), on an admission refusal the cause (RegisterResponse.cause, also in the x-forge-refusal-cause trailer) and its reaction (RegisterResponse.reaction), and on every answer the releases the hub holds (RegisterResponse.held). No Register is answered with an internal error for what it presents. Carries the time exchange: RegisterRequest.spoke_time (T1), RegisterResponse.hub_time (T2, T3). A Register that reports a measurement is a probe of the spoke's clock; a spoke the hub refuses for its clock gets accepted=false with the cause in the message and in the x-forge-refusal-cause trailer (cause empty in release 1.0.0), and hub_time all the same (FB-093)"
       },
       {
         "method": "Configure",
@@ -352,7 +353,7 @@
         },
         {
           "key": "x-forge-refusal-cause",
-          "purpose": "Trailing metadata from the hub on a refused Register or Ingest: the cause by name (clock_unreadable, clock_out_of_tolerance, time_governance_missing)",
+          "purpose": "Trailing metadata from the hub on a refused Register or Ingest: the cause by name (an admission refusal's cause of admission-refusals, as in RegisterResponse.cause; clock_unreadable, clock_out_of_tolerance; a session's cause such as SESSION_ACTIVE)",
           "required": false
         }
       ]
@@ -404,10 +405,19 @@
 
   "integrity": {
     "hash_method": "sha256-c14n-v1",
-    "spec_hash": "9d68fe9a18437bab5326d18bb2337fcbdb725b03833c6b34ca986c48a9013bed",
+    "spec_hash": "1bd6cc943d3a63451574530ae92f8c323dfe9892dc4aba7957c42de217747d66",
     "hash_state": "approved",
-    "previous_hash": "62df74ee59fc37f3e6d66580837e2cde80366384b7d0cc4e3d7f88692bb6ec0e",
+    "previous_hash": "9d68fe9a18437bab5326d18bb2337fcbdb725b03833c6b34ca986c48a9013bed",
     "change_history": [
+      {
+        "previous_hash": "9d68fe9a18437bab5326d18bb2337fcbdb725b03833c6b34ca986c48a9013bed",
+        "new_hash": "1bd6cc943d3a63451574530ae92f8c323dfe9892dc4aba7957c42de217747d66",
+        "changed_at": "2026-12-13T20:52:33Z",
+        "source": "agent",
+        "changed_by": "claude-opus-5-5",
+        "change_type": "content",
+        "reason": "FB-164: Register carries the agreement (ContractRelease, releases, kind, instance id, the two spec hashes) and answers agreed, cause, reaction and held; the stale time_governance_missing text corrected"
+      },
       {
         "previous_hash": "62df74ee59fc37f3e6d66580837e2cde80366384b7d0cc4e3d7f88692bb6ec0e",
         "new_hash": "9d68fe9a18437bab5326d18bb2337fcbdb725b03833c6b34ca986c48a9013bed",
@@ -425,21 +435,12 @@
         "changed_by": "claude-mythos-5-2",
         "change_type": "content",
         "reason": "paths follow the move of forge-core to its own folder (D-17 step 3, FB-199); nothing else changed"
-      },
-      {
-        "previous_hash": "9e4b1e20257c5c52145e9ae11f1aca303a227e6884710531de55c75fc6bd6cfd",
-        "new_hash": "bf89cb3699f5748413c10cc766bf5a628b68261c15f9a358501ea33715fd6c8a",
-        "changed_at": "2026-11-19T17:54:49Z",
-        "source": "agent",
-        "changed_by": "claude-mythos-5-2",
-        "change_type": "config",
-        "reason": "FB-151: the schema id takes the one form forge://fxts/<framework>/v<version>"
       }
     ],
     "schema_version": "0.1.0",
     "schema_hash": "121616f19462d1dbc5bf8d671dd2c26289ac3787adbb90ddfd24e47c461a906a",
     "approved_by": "reh3376",
-    "approved_at": "2026-11-23T17:43:48Z"
+    "approved_at": "2026-12-13T23:46:24Z"
   },
 
   "metadata": {

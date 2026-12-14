@@ -26,6 +26,8 @@ from forge_core.fxts.shared.runner import (
 )
 from forge_hub.admission import Admissions, Door
 from forge_ot.adapter import OTModuleAdapter
+from tests.admission_specs import admit_presenting
+from tests.contract_releases import releases_for_tests
 from tests.samples import module_package_dir
 
 SPEC_PATH = (
@@ -135,7 +137,9 @@ class TestHubRegistrationCheck:
     """`forge_hub.admission` is what the hub runs at every door (D-18, FB-256)."""
 
     def test_spec_hash_verifies_for_the_hub(self) -> None:
-        admission = Admissions().admit(OTModuleAdapter.manifest, Door.HOSTED_MOUNT)
+        admission = admit_presenting(
+            Admissions(releases=releases_for_tests()), OTModuleAdapter.manifest, Door.HOSTED_MOUNT
+        )
         assert admission.facts_spec == SPEC_PATH
         assert admission.facts_hash == compute_spec_hash(json.loads(SPEC_PATH.read_text()))
 
@@ -143,7 +147,9 @@ class TestHubRegistrationCheck:
         """FB-079: the adapter's manifest, the module's manifest file and the spec agreed on
         nothing but the name. The hub's decision now holds the one to the other and admits
         it: every field it restates is the spec's, and its clock is held to the spec's class."""
-        admission = Admissions().admit(OTModuleAdapter.manifest, Door.HOSTED_MOUNT)
+        admission = admit_presenting(
+            Admissions(releases=releases_for_tests()), OTModuleAdapter.manifest, Door.HOSTED_MOUNT
+        )
         spec = json.loads(SPEC_PATH.read_text())
         assert admission.manifest is OTModuleAdapter.manifest
         assert admission.clock_class == spec["time_governance"]["tolerance_class"]

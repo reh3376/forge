@@ -1,9 +1,11 @@
 /**
  * Guards the vendored copies against drift from the hub:
- *   - src/forge/proto/forge/v1/*.proto  == <repo>/forge-core/contract/proto/*.proto
+ *   - src/forge/proto/forge/v1/*.proto  == <repo>/forge-core/contract/proto/forge/v1/*.proto
  *   - src/forge/forge-mes.manifest.json == <repo>/forge-modules/forge-mes/src/python/forge_mes/manifest.json
  *
- * Skipped when the backend is built outside the forge monorepo (no hub tree).
+ * Skipped only when the backend is built outside the forge monorepo (no forge-core contract
+ * folder). Inside it, a contract file that is missing fails the test: a moved or renamed file
+ * is never read as "no hub tree".
  */
 import * as fs from "fs";
 import * as path from "path";
@@ -20,9 +22,11 @@ const MODULE_PACKAGE = path.join(
   "python",
   "forge_mes"
 );
-// The proto files are part of forge-core's contract (D-17, FB-227).
-const CONTRACT_PROTO = path.join(REPO_ROOT, "forge-core", "contract", "proto");
-const hubPresent = fs.existsSync(path.join(CONTRACT_PROTO, "adapter_service.proto"));
+// The proto files are part of forge-core's contract (D-17, FB-227), at the path their imports
+// name (forge/v1/<file>.proto).
+const CONTRACT = path.join(REPO_ROOT, "forge-core", "contract");
+const CONTRACT_PROTO = path.join(CONTRACT, "proto", "forge", "v1");
+const hubPresent = fs.existsSync(CONTRACT);
 const describeIfHub = hubPresent ? describe : describe.skip;
 
 describeIfHub("vendored hub contract parity", () => {

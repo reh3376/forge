@@ -18,7 +18,7 @@ from typing import Any
 
 import grpc
 import pytest
-from tests.admission_specs import hub_admissions
+from tests.admission_specs import hub_admissions, mes_agreement
 
 from forge_core.link.proto_bridge import contextual_record_to_proto
 from forge_core.link.serialization import pydantic_to_proto
@@ -107,7 +107,7 @@ class Hub:
         )
 
     async def open(self, url: str, peer: str | None = None) -> str:
-        reg = await self.servicer.register(self.manifest, peer=peer)
+        reg = await self.servicer.register(self.manifest, agreement=mes_agreement(), peer=peer)
         assert reg["accepted"], reg["message"]
         sid = reg["session_id"]
         await self.servicer.configure("forge-mes", sid, {CALLBACK_PARAM: url})
@@ -144,7 +144,7 @@ async def test_a_second_register_cannot_take_over_a_running_module() -> None:
     hub = Hub()
     await hub.open("mes-backend:50052")
     hub.t += 30  # the module is alive: its last call was 30 s ago
-    second = await hub.servicer.register(hub.manifest)
+    second = await hub.servicer.register(hub.manifest, agreement=mes_agreement())
     assert second["accepted"] is False and second["refusal_cause"] == SESSION_ACTIVE
     assert await hub.write_goes_to() == "written by legit"
     assert hub.evil.writes == []
@@ -217,7 +217,11 @@ async def test_a_session_is_bound_to_the_identity_that_opened_it() -> None:
     with pytest.raises(SessionRefusedError) as refused:
         hub.servicer.check_session("forge-mes", sid, "x509:someone-else")
     assert refused.value.cause == SESSION_PEER_MISMATCH
-    other = await hub.servicer.register(hub.manifest, peer="x509:someone-else")
+    other = await hub.servicer.register(
+        hub.manifest, agreement=mes_agreement(), peer="x509:someone-else"
+    )
     assert other["refusal_cause"] == SESSION_ACTIVE  # another identity waits for staleness
-    again = await hub.servicer.register(hub.manifest, peer="x509:forge-mes")
+    again = await hub.servicer.register(
+        hub.manifest, agreement=mes_agreement(), peer="x509:forge-mes"
+    )
     assert again["accepted"] is True and sid not in hub.servicer._sessions  # a quick restart

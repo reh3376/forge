@@ -1,0 +1,18 @@
+{
+  "framework": "releases",
+  "hash_method": "sha256-c14n-v1",
+  "versions": [
+    {
+      "version": "0.1.0",
+      "file": "versions/releases.v0.1.0.schema.json",
+      "schema_hash": "3aafeaef37b7d05c9573c42852707e9f399ced21bd289d86dae2adcddce03a03",
+      "hash_state": "approved",
+      "step": "baseline",
+      "summary": "The releases schema: a contract release names every proto file and wire list it holds, with their hashes, and each coded field it carries with the list and member that give its values; every name is matched on the whole string (FB-164).",
+      "changes": [],
+      "released_at": "2026-12-13T22:11:00Z",
+      "approved_by": "reh3376",
+      "approved_at": "2026-12-13T23:46:24Z"
+    }
+  ]
+}

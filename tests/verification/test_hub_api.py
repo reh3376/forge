@@ -36,6 +36,7 @@ from forge_core.models.contextual_record import (
 from forge_hub.api.main import create_app
 from forge_wms.adapter import ForgeWmsAdapter
 from tests.admission_specs import LINK_SERVER, approved_specs, register_over_grpc, specs_stating
+from tests.contract_releases import releases_for_tests
 from tests.samples import module_manifest
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ def hub_app(tmp_path):
     approved_specs(tmp_path, "forge-wms", "forge-mes")
     specs = specs_stating(tmp_path, _test_adapter("adapter-a"), _test_adapter("adapter-b"))
     with patch.dict(os.environ, LINK_SERVER):
-        return create_app(spec_source=specs)
+        return create_app(spec_source=specs, release_source=releases_for_tests())
 
 
 @pytest.fixture()

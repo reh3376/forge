@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 import pytest
+from tests.admission_specs import mes_presenting
 
 from forge_core.link.spoke_client import InMemoryChannel, SpokeClient
 from forge_core.models.adapter import (
@@ -25,7 +26,7 @@ def servicer() -> InMemoryServicer:
 @pytest.fixture()
 def client(servicer: InMemoryServicer) -> SpokeClient:
     channel = InMemoryChannel(servicer)
-    return SpokeClient(channel=channel)
+    return SpokeClient(presenting=mes_presenting(), channel=channel)
 
 
 @pytest.fixture()

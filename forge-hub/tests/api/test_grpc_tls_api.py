@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from tests.admission_specs import specs_of
+from tests.admission_specs import mes_presenting, specs_of
+from tests.contract_releases import releases_for_tests
 from tests.samples import module_manifest_path
 from tests.tls import self_signed
 
@@ -32,7 +33,7 @@ def _register_over_tls(port: int, ca_path: Path) -> str:
         channel = GrpcChannel(f"localhost:{port}", tls=ChannelTls(ca_path=str(ca_path)))
         await channel.connect()
         try:
-            spoke = SpokeClient(channel=channel)
+            spoke = SpokeClient(presenting=mes_presenting(), channel=channel)
             manifest = AdapterManifest.model_validate(json.loads(MANIFEST_PATH.read_text()))
             return await spoke.register(manifest)
         finally:
@@ -53,7 +54,11 @@ def test_hub_grpc_port_serves_tls_from_env(tmp_path: Path) -> None:
     }
     with patch.dict(os.environ, env):
         # forge-mes's module spec awaits the owner's approval: the hub is given approved copies
-        app = create_app(storage_config=StorageConfig(), spec_source=specs_of("forge-mes"))
+        app = create_app(
+            storage_config=StorageConfig(),
+            spec_source=specs_of("forge-mes"),
+            release_source=releases_for_tests(),
+        )
         assert app.state.grpc_server is None
         with TestClient(app) as client:
             server = app.state.grpc_server

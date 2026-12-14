@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 from tests.admission_specs import LINK_SERVER, register_over_grpc, running, specs_stating
+from tests.contract_releases import releases_for_tests
 
 from forge_core.models.adapter import (
     AdapterCapabilities,
@@ -89,6 +90,7 @@ async def hub(sink: InMemoryRecordSink, tmp_path):
             storage_config=StorageConfig(),
             ingest_pipeline=IngestPipeline(fallback_sink=sink),
             spec_source=specs_stating(tmp_path, _manifest()),
+            release_source=releases_for_tests(),
         )
     transport = ASGITransport(app=app)
     async with running(app), AsyncClient(transport=transport, base_url="http://test") as client:

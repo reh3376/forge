@@ -62,7 +62,10 @@ def test_a_hub_with_no_store_is_caught(hosted, site_at, monkeypatch: pytest.Monk
     """The fault step 3 was written for: every record in memory, and nothing said."""
     from forge_hub.api import main
 
-    monkeypatch.setattr("tests.sample_site.conftest.create_app", lambda **_: main.create_app())
+    monkeypatch.setattr(
+        "tests.sample_site.conftest.create_app",
+        lambda **given: main.create_app(release_source=given["release_source"]),
+    )
     site = site_at(EXECUTE)
     with Running(site=site) as machine, hosted(machine.endpoint, site=site, link=True) as hub:
         line_check.stage_2(over(hub), site=site, wait=30, window=1)

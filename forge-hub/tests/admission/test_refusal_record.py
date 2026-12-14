@@ -26,7 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import register_over_grpc, running, specs_for_id
+from tests.admission_specs import presenting_for, register_over_grpc, running, specs_for_id
+from tests.contract_releases import releases_for_tests
 
 from forge_core.link.grpc_channel import GrpcChannel
 from forge_core.link.module_link import ModuleLink
@@ -71,6 +72,7 @@ def _hub(folder: Path, sink: InMemoryRecordSink, store: Any = None) -> FastAPI:
         ingest_pipeline=IngestPipeline(fallback_sink=sink),
         adapter_registry_store=store or InMemoryAdapterRegistryStore(),
         spec_source=SpecSource(folder),
+        release_source=releases_for_tests(),
     )
 
 
@@ -215,7 +217,9 @@ async def test_invented_ids_at_grpc_register_grow_nothing_but_the_bounded_record
             for n in range(20):
                 invented = manifest.model_copy(update={"adapter_id": f"invented-{n}"})
                 with pytest.raises(RegistrationRefusedError):
-                    await SpokeClient(channel=channel).register(invented)
+                    # each presents an agreement in form; its specs are not the hub's
+                    presenting = presenting_for(invented.adapter_id, SpecSource(tmp_path))
+                    await SpokeClient(channel=channel, presenting=presenting).register(invented)
         finally:
             await channel.close()
         servicer = app.state.grpc_server._servicer
@@ -244,7 +248,12 @@ async def test_a_stranger_refused_at_grpc_under_a_linked_module_changes_nothing_
         port = app.state.grpc_server.port
         channel = GrpcChannel(f"localhost:{port}")
         await channel.connect()
-        link = ModuleLink(manifest, channel, retry_seconds=(0.02, 0.05))
+        link = ModuleLink(
+            manifest,
+            channel,
+            retry_seconds=(0.02, 0.05),
+            presenting=presenting_for("mod-a", SpecSource(tmp_path)),
+        )
         task = asyncio.create_task(link.run())
         try:
             assert await _until(lambda: link.status()["state"] == "linked")
@@ -254,7 +263,8 @@ async def test_a_stranger_refused_at_grpc_under_a_linked_module_changes_nothing_
             other = GrpcChannel(f"localhost:{port}")
             await other.connect()
             with pytest.raises(RegistrationRefusedError, match="manifest-does-not-match"):
-                await SpokeClient(channel=other).register(stranger)
+                presenting = presenting_for("mod-a", SpecSource(tmp_path), instance_id="stranger")
+                await SpokeClient(channel=other, presenting=presenting).register(stranger)
             await other.close()
             assert registry.get_health("mod-a") == before and before.last_refusal is None
             assert [r.state for r in await store.list_adapters()] == stored
@@ -324,7 +334,12 @@ async def test_grpc_ingest_refuses_a_record_whose_lineage_names_another_module(
     async with running(app):
         channel = GrpcChannel(f"localhost:{app.state.grpc_server.port}")
         await channel.connect()
-        link = ModuleLink(manifest, channel, retry_seconds=(0.02, 0.05))
+        link = ModuleLink(
+            manifest,
+            channel,
+            retry_seconds=(0.02, 0.05),
+            presenting=presenting_for("mod-a", SpecSource(tmp_path)),
+        )
         task = asyncio.create_task(link.run())
         try:
             assert await _until(lambda: link.status()["state"] == "linked")
@@ -385,3 +400,94 @@ async def test_a_pull_refuses_a_record_whose_lineage_names_another_module(
         assert [(r.source.adapter_id, r.lineage.adapter_id) for r in sink.records] == [
             ("mod-a", "mod-a")
         ]
+
+
+# ---------------------------------------------------------------------------
+# E. refusals by instance (finding 13 of the review of 468c8ba1)
+# ---------------------------------------------------------------------------
+
+
+class _Raw:
+    """What a caller presents as it is, out of form or not (a module's SDK never sends it)."""
+
+    def __init__(self, fields: dict[str, Any]) -> None:
+        self.fields = fields
+
+    def wire(self) -> dict[str, Any]:
+        return dict(self.fields)
+
+
+async def test_a_running_modules_health_counts_only_its_own_instances_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Strangers refused under a linked module's id, one under another instance and one with no
+    instance in form: the module's own health counts none of them; the hub's record keeps each,
+    by instance."""
+    _env(monkeypatch, grpc=True)
+    manifest = specs_for_id(tmp_path, "mod-a")
+    app = _hub(tmp_path, InMemoryRecordSink())
+    async with running(app), _client(app) as client:
+        port = app.state.grpc_server.port
+        channel = GrpcChannel(f"localhost:{port}")
+        await channel.connect()
+        link = ModuleLink(
+            manifest,
+            channel,
+            retry_seconds=(0.02, 0.05),
+            presenting=presenting_for("mod-a", SpecSource(tmp_path), instance_id="pod-a"),
+        )
+        task = asyncio.create_task(link.run())
+        try:
+            assert await _until(lambda: link.status()["state"] == "linked")
+            stranger = manifest.model_copy(update={"version": "9.9.9"})
+            for instance in ("intruder", "Not An Instance"):
+                other = GrpcChannel(f"localhost:{port}")
+                await other.connect()
+                wire = presenting_for("mod-a", SpecSource(tmp_path)).wire()
+                presenting = _Raw({**wire, "instance_id": instance})
+                with pytest.raises(RegistrationRefusedError):
+                    await SpokeClient(channel=other, presenting=presenting).register(stranger)  # type: ignore[arg-type]
+                await other.close()
+            health = (await client.get("/v1/adapters/mod-a/health")).json()
+            assert health["state"] != "DEGRADED"
+            assert health["refusals"] == {} and health["last_refusal"] is None
+            kept = (await client.get("/v1/info")).json()["admission"]["by_instance"]["mod-a"]
+            assert set(kept) == {"intruder", ""}
+            assert kept["intruder"]["refusals"] == {"manifest-does-not-match": 1}
+            assert kept[""]["refusals"] == {"agreement-incomplete": 1}
+        finally:
+            await link.close(drain_seconds=0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await channel.close()
+
+
+def test_the_record_by_instance_is_bounded_however_many_ids_a_caller_invents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """3,000 refusals: invented instance ids under one module, then invented module ids with
+    invented instances. At most KEPT_MODULES pairs are kept, the oldest go first and are
+    counted, and the counts by cause stay whole."""
+    from forge_hub.admission import AdmissionRefused, Admissions
+
+    monkeypatch.setattr(hub_admission, "KEPT_MODULES", 50)
+    record = Admissions(SpecSource(tmp_path), releases=releases_for_tests())
+    for n in range(3000):
+        module = "mod-a" if n < 1500 else f"invented-{n}"
+        record.note(
+            AdmissionRefused(
+                "release-not-held",
+                "a test's refusal",
+                adapter_id=module,
+                door="grpc-register",
+                instance_id=f"inst-{n}",
+            )
+        )
+    shown = record.describe()
+    pairs = sum(len(instances) for instances in shown["by_instance"].values())
+    assert pairs == 50 and record.modules_not_kept == 2950
+    assert shown["refusals"] == {"release-not-held": 3000}
+    assert len(shown["last_refusal"]) == 50 and "mod-a" not in shown["by_instance"]
+    assert record.refusals("mod-a") == {} and record.last_refusal("mod-a") is None
+    assert record.refusals("invented-2999", "inst-2999") == {"release-not-held": 1}
+    assert len(record._instances) == 50 and len(record._last) == 50

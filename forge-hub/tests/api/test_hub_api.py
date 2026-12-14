@@ -31,6 +31,7 @@ from tests.admission_specs import (
     running,
     specs_stating,
 )
+from tests.contract_releases import releases_for_tests
 
 from forge_core.models.adapter import (
     AdapterCapabilities,
@@ -66,7 +67,9 @@ def app(tmp_path):
     """Create a test Hub API app with gRPC disabled."""
     specs = specs_stating(tmp_path, *(_manifest(aid) for aid in REGISTERED))
     with patch.dict(os.environ, {"FORGE_GRPC_ENABLED": "false"}):
-        return create_app(storage_config=StorageConfig(), spec_source=specs)
+        return create_app(
+            storage_config=StorageConfig(), spec_source=specs, release_source=releases_for_tests()
+        )
 
 
 @pytest.fixture()
@@ -83,7 +86,9 @@ async def hub(tmp_path):
     register a module, which a module does only at gRPC Register (A-1, FB-123)."""
     specs = specs_stating(tmp_path, *(_manifest(aid) for aid in REGISTERED))
     with patch.dict(os.environ, LINK_SERVER):
-        application = create_app(storage_config=StorageConfig(), spec_source=specs)
+        application = create_app(
+            storage_config=StorageConfig(), spec_source=specs, release_source=releases_for_tests()
+        )
     transport = ASGITransport(app=application)
     async with running(application), AsyncClient(transport=transport, base_url="http://t") as ac:
         yield application, ac

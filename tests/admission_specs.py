@@ -13,6 +13,13 @@ FB-123). A test that needs a module admitted in a hub app registers it there, by
 :func:`register_over_grpc`, on the app's own link server, so the hub's one decision admits it as
 it admits every module: never by writing to the registry around the decision.
 
+Every Register presents the agreement (FB-164): the contract releases the module holds, its
+kind, its instance id and its specs' hashes. A test's hub holds an approved copy of the tree's
+release (``tests/contract_releases.py``: the tree's awaits the owner), passed to it as
+``release_source``. The module side presents by the SDK (:func:`presenting_for` reads its specs
+where the hub's source finds them, strictly, as a module reads its own); a test that calls the
+hub's register path without the SDK presents by :func:`agreement_for`.
+
 Shared between the hub's tests and the root's, so it lives beside ``tests/samples.py``.
 """
 
@@ -21,16 +28,19 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from forge_core import c14n
+from forge_core.agreement import KIND_FORM, ModuleSpecs, Presentation
 from forge_core.fxts import locations
 from forge_core.fxts.shared.runner import add_spec_hash, approve_spec_hash, verify_spec_hash
 from forge_core.link.grpc_channel import GrpcChannel
 from forge_core.link.spoke_client import SpokeClient
 from forge_hub.admission import Admission, Admissions, Door, SpecSource
+from tests.contract_releases import releases_for_tests
 from tests.samples import module_manifest
 
 if TYPE_CHECKING:
@@ -40,9 +50,12 @@ if TYPE_CHECKING:
 
     from forge_core.models.adapter import AdapterManifest
     from forge_core.models.contextual_record import ContextualRecord
+    from forge_core.releases import ReleaseSource
 
 TEST_OWNER = "test-owner"
 FRAMEWORKS = ("facts", "fmts")
+#: The instance a test's module runs as, unless the test names another.
+TEST_INSTANCE = "test-instance"
 
 
 def real_spec(framework: str, module: str) -> dict[str, Any]:
@@ -125,13 +138,82 @@ def manifest_of(facts: dict[str, Any], *, like: str = "forge-wms") -> AdapterMan
     return manifest
 
 
+def presenting_for(
+    adapter_id: str,
+    specs: SpecSource,
+    *,
+    instance_id: str = TEST_INSTANCE,
+    releases: ReleaseSource | None = None,
+) -> Presentation:
+    """What the module ``adapter_id`` presents at Register, as its SDK does: the recorded hashes
+    of its two specs and its module spec's kind, as ``specs`` finds them, its instance, and every
+    release of its major ``releases`` holds (the test run's approved copy of the tree's release
+    by default).
+
+    A test of a hub whose copy of a spec is missing or broken stands for a module that holds its
+    own good copy: where the hub's copy gives no recorded hash, the module presents one that is
+    in form and is no approved spec's (64 zeros), and the decision refuses at the hub's copy
+    first, as it would."""
+    hashes = []
+    kind = "management"
+    for framework in ("facts", "fmts"):
+        path = specs.find(framework, adapter_id)
+        recorded = None
+        try:
+            value = c14n.read_path(path).value if path is not None else None
+        except (OSError, c14n.Refused):
+            value = None
+        if isinstance(value, dict) and isinstance(value.get("integrity"), dict):
+            recorded = value["integrity"].get("spec_hash")
+        if framework == "fmts" and isinstance(value, dict):
+            stated = (value.get("module_identity") or {}).get("kind")
+            kind = stated if isinstance(stated, str) and KIND_FORM.fullmatch(stated) else kind
+        ok = isinstance(recorded, str) and re.fullmatch("[0-9a-f]{64}", recorded) is not None
+        hashes.append(recorded if ok else "0" * 64)
+    return Presentation(
+        instance_id=instance_id,
+        specs=ModuleSpecs(facts_spec_hash=hashes[0], module_spec_hash=hashes[1], kind=kind),
+        releases=releases if releases is not None else releases_for_tests(),
+    )
+
+
+def admit_presenting(
+    admissions: Admissions,
+    manifest: AdapterManifest,
+    door: str = Door.GRPC_REGISTER,
+    *,
+    instance_id: str = TEST_INSTANCE,
+) -> Admission:
+    """``admissions.admit`` on ``manifest``, the module presenting its agreement as its SDK
+    does, from the specs and releases that decision reads."""
+    agreement = agreement_for(
+        manifest.adapter_id,
+        admissions.specs,
+        instance_id=instance_id,
+        releases=admissions.releases,
+    )
+    return admissions.admit(manifest, door, agreement=agreement)
+
+
+def agreement_for(
+    adapter_id: str,
+    specs: SpecSource,
+    *,
+    instance_id: str = TEST_INSTANCE,
+    releases: ReleaseSource | None = None,
+) -> dict[str, Any]:
+    """The agreement the module presents, as a Register carries it: for a test that calls the
+    hub's register path without the SDK (``servicer.register``, ``Admissions.admit``)."""
+    return presenting_for(adapter_id, specs, instance_id=instance_id, releases=releases).wire()
+
+
 def admitted(
     manifest: AdapterManifest, specs: SpecSource, door: str = Door.GRPC_REGISTER
 ) -> Admission:
-    """The admission the hub's decision gives ``manifest`` on ``specs``; raises when refused.
-    For a test of the registry itself, which is handed admissions; a test of a hub app registers
-    its modules by :func:`register_over_grpc`."""
-    return Admissions(specs).admit(manifest, door)
+    """The admission the hub's decision gives ``manifest`` on ``specs``, the module presenting
+    its agreement; raises when refused. For a test of the registry itself, which is handed
+    admissions; a test of a hub app registers its modules by :func:`register_over_grpc`."""
+    return admit_presenting(Admissions(specs, releases=releases_for_tests()), manifest, door)
 
 
 #: The environment a test builds a hub app in to run its link server: gRPC on a free port.
@@ -141,6 +223,9 @@ LINK_SERVER = {"FORGE_GRPC_ENABLED": "true", "FORGE_GRPC_PORT": "0"}
 @contextlib.asynccontextmanager
 async def running(app: FastAPI) -> AsyncIterator[FastAPI]:
     """The hub app's lifespan, ended the same way whether or not the body fails.
+
+    The app holds the releases its ``release_source`` gives: a test builds it with
+    :func:`~tests.contract_releases.releases_for_tests` (the tree's release awaits the owner).
 
     An error thrown into the app's lifespan at its ``yield`` skips the shutdown written after
     it, and the app's link server goes on running: pytest then waits on it ("coroutine
@@ -174,10 +259,12 @@ async def register_over_grpc(
 
     The app was built in :data:`LINK_SERVER`'s environment and runs (:func:`running`).
     """
+    admissions = app.state.adapter_registry.admissions
+    presenting = presenting_for(manifest.adapter_id, admissions.specs, releases=admissions.releases)
     channel = GrpcChannel(f"localhost:{app.state.grpc_server.port}")
     await channel.connect()
     try:
-        client = SpokeClient(channel=channel)
+        client = SpokeClient(channel=channel, presenting=presenting)
         session_id = await client.register(manifest)
         sent = list(records)
         if sent:
@@ -203,9 +290,23 @@ def specs_of(*modules: str) -> SpecSource:
     return approved_specs(Path(folder.name), *modules)
 
 
+def mes_presenting(adapter_id: str = "forge-mes") -> Presentation:
+    """What a module presents to a hub built on :func:`hub_admissions` (forge-mes's approved
+    copies): forge-mes's own specs, read where that hub finds them; for another id, the
+    presentation of a module the hub has no specs of."""
+    return presenting_for(adapter_id, specs_of("forge-mes"))
+
+
+def mes_agreement(adapter_id: str = "forge-mes") -> dict[str, Any]:
+    """:func:`mes_presenting` as a Register carries it, for a test that calls the hub's register
+    path without the SDK."""
+    return mes_presenting(adapter_id).wire()
+
+
 def hub_admissions(*modules: str) -> Admissions:
-    """A hub's decision on approved copies of these modules' specs (``forge-mes`` by default)."""
-    return Admissions(specs_of(*(modules or ("forge-mes",))))
+    """A hub's decision on approved copies of these modules' specs (``forge-mes`` by default),
+    holding the test run's approved copy of the tree's release."""
+    return Admissions(specs_of(*(modules or ("forge-mes",))), releases=releases_for_tests())
 
 
 def specs_stating(folder: Path, *manifests: AdapterManifest, like: str = "forge-wms") -> SpecSource:

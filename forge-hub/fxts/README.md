@@ -41,7 +41,7 @@ forge-core's: [`../../forge-core/fxts/README.md`](../../forge-core/fxts/README.m
 
 | Spec | Id | Format | State | Hash | Approved by |
 |---|---|---|---|---|---|
-| [`grpc-hardened-transport.ftts.json`](ftts/grpc-hardened-transport.ftts.json) | `grpc-hardened-transport` | 0.1.0 | approved | `9d68fe9a1843` | reh3376 |
+| [`grpc-hardened-transport.ftts.json`](ftts/grpc-hardened-transport.ftts.json) | `grpc-hardened-transport` | 0.1.0 | approved | `1bd6cc943d3a` | reh3376 |
 
 ## FUTS
 

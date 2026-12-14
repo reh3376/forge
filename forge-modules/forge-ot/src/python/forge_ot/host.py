@@ -7,11 +7,18 @@ the hub hosts it. ``create_app`` builds an :class:`OTModuleHost` when
 
     FORGE_OT_CONTROL_CONFIG   OTControlConfig JSON (see control/config.py)
     FORGE_OT_TAGS_DIR         optional directory of ``*.tags.json`` definitions
+    FORGE_OT_INSTANCE_ID      this running process's instance id, required (FB-164): a name
+                              of a-z, 0-9 and inner hyphens; in Kubernetes the pod's name
 
 The host owns the tag registry, the acquisition engine the PLC providers
 register on (FB-069) and the adapter, starts them in the app lifespan,
 registers the adapter's manifest with the hub registry and mounts the
 control and i3X routers under ``/api/v1/ot``.
+
+It presents the agreement at Register (D-15 T-3, T-4; FB-164) from what it holds in process: its
+instance id, its own two specs read strictly from its own ``fxts`` folder and verified (their
+recorded hashes and its module spec's kind), and the releases its hub holds, by the one reader.
+The hub admits it at mount on that agreement, and its link presents the same at every Register.
 """
 
 from __future__ import annotations
@@ -22,8 +29,16 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from forge_core.agreement import (
+    ModuleSpecs,
+    Presentation,
+    module_spec_paths,
+    raw_presentation,
+    read_module_specs,
+)
 from forge_core.link.grpc_channel import GrpcChannel
 from forge_core.link.module_link import ModuleLink, channel_options
+from forge_core.releases import ReleaseSource
 from forge_ot.adapter import OTModuleAdapter
 from forge_ot.control.api import ScopeCheck, create_control_router
 from forge_ot.control.runtime import ControlDependencies
@@ -43,6 +58,9 @@ _REFUSALS_SHOWN = 50
 
 CONFIG_ENV = "FORGE_OT_CONTROL_CONFIG"
 TAGS_DIR_ENV = "FORGE_OT_TAGS_DIR"
+INSTANCE_ENV = "FORGE_OT_INSTANCE_ID"
+#: The module's own ``fxts`` folder: forge-modules/forge-ot/fxts (D-17 A-3).
+OWN_FXTS = Path(__file__).resolve().parents[3] / "fxts"
 
 
 class OTModuleHost:
@@ -58,8 +76,15 @@ class OTModuleHost:
         broker: Any | None = None,
         publisher: Any | None = None,
         registry: TagRegistry | None = None,
+        instance_id: str = "",
+        releases: ReleaseSource | None = None,
     ) -> None:
         self.config_path = Path(config_path)
+        #: This process's instance id, as it was set: the hub's decision checks it at the mount
+        #: (``agreement-incomplete`` when it is missing or not a name), and the link presents it.
+        self.instance_id = instance_id
+        #: The releases this module holds: in process, its hub's.
+        self.releases = releases if releases is not None else ReleaseSource()
         self.tags_dir = Path(tags_dir) if tags_dir else None
         self.registry = registry or TagRegistry()
         # Shared by the PLC providers (FB-069) and the i3X namespace listing.
@@ -86,6 +111,24 @@ class OTModuleHost:
     @property
     def control_runtime(self) -> ControlRuntime | None:
         return self.adapter.control_runtime
+
+    def module_specs(self) -> ModuleSpecs:
+        """Its own two specs, read strictly from its own ``fxts`` folder and verified (FB-164).
+        Raises ``ModuleSpecsUnreadable`` with the cause."""
+        return read_module_specs(*module_spec_paths(OWN_FXTS, self.adapter.manifest.adapter_id))
+
+    def agreement_fields(self) -> dict[str, Any]:
+        """The agreement it presents at its mount, as a Register carries it: not checked here,
+        the hub's decision checks it."""
+        return raw_presentation(
+            instance_id=self.instance_id, specs=self.module_specs(), releases=self.releases
+        )
+
+    def presentation(self) -> Presentation:
+        """What its link presents at every Register: the same agreement, its instance id checked."""
+        return Presentation(
+            instance_id=self.instance_id, specs=self.module_specs(), releases=self.releases
+        )
 
     async def start(self, *, hub_target: str | None = None, hub_link_tls: bool = False) -> None:
         """Start the module. The hub gives its link address, and says whether that link is TLS.
@@ -143,7 +186,9 @@ class OTModuleHost:
     async def _link_to(self, hub_target: str) -> None:
         self._link_channel = GrpcChannel(hub_target, options=channel_options())
         await self._link_channel.connect()
-        self.link = ModuleLink(self.adapter.manifest, self._link_channel)
+        self.link = ModuleLink(
+            self.adapter.manifest, self._link_channel, presenting=self.presentation()
+        )
         self.adapter.send_records_to(self.link.offer)
         self._link_task = asyncio.create_task(self.link.run(), name="forge-ot-hub-link")
         self._link_task.add_done_callback(self._link_ended)
@@ -214,6 +259,7 @@ class OTModuleHost:
         runtime = self.adapter.control_runtime
         return {
             "started": self.started,
+            "instance_id": self.instance_id,
             "config_path": str(self.config_path),
             "tags_dir": str(self.tags_dir) if self.tags_dir else None,
             "tags_loaded": self.tags_loaded,

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from forge_hub.api.main import create_app
 from forge_ot.control import ConfigError
+from tests.contract_releases import releases_for_tests, tree_release
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -86,12 +87,19 @@ def no_grpc(monkeypatch):
     monkeypatch.setenv("FORGE_GRPC_ENABLED", "false")
     monkeypatch.delenv("FORGE_OT_CONTROL_CONFIG", raising=False)
     monkeypatch.delenv("FORGE_OT_TAGS_DIR", raising=False)
+    # the hosted module's instance (FB-164): a required setting, read with its others
+    monkeypatch.setenv("FORGE_OT_INSTANCE_ID", "forge-ot-test-1")
+
+
+def hub_app():
+    """The hub app on the test run's approved copy of the tree's contract release."""
+    return create_app(release_source=releases_for_tests())
 
 
 def test_ot_module_is_mounted_started_and_stopped(tmp_path, monkeypatch, no_grpc) -> None:
     monkeypatch.setenv("FORGE_OT_CONTROL_CONFIG", str(write_config(tmp_path)))
     monkeypatch.setenv("FORGE_OT_TAGS_DIR", str(write_tags(tmp_path)))
-    app = create_app()
+    app = hub_app()
     host = app.state.ot_module
     assert host is not None and not host.started
 
@@ -112,6 +120,17 @@ def test_ot_module_is_mounted_started_and_stopped(tmp_path, monkeypatch, no_grpc
 
         adapters = client.get("/v1/adapters").json()
         assert "forge-ot" in {a["adapter_id"] for a in adapters}
+        # admitted at its mount on the agreement it presents (FB-164)
+        release = tree_release()
+        listed = next(a for a in adapters if a["adapter_id"] == "forge-ot")
+        assert (listed["instance_id"], listed["release"]) == ("forge-ot-test-1", release.name)
+        health = client.get("/v1/adapters/forge-ot/health").json()
+        assert health["agreement"] == {
+            "release": release.name,
+            "release_hash": release.hash,
+            "kind": "ot",
+            "instance_id": "forge-ot-test-1",
+        }
         info = client.get("/v1/info").json()
         assert info["ot_module"]["started"] is True and info["ot_module"]["tags_loaded"] == 2
         assert info["ot_module"]["tags_refused"] == {
@@ -139,7 +158,7 @@ def test_ot_module_is_mounted_started_and_stopped(tmp_path, monkeypatch, no_grpc
 
 
 def test_hub_without_config_has_no_ot_routes(no_grpc) -> None:
-    app = create_app()
+    app = hub_app()
     assert app.state.ot_module is None
     with TestClient(app) as client:
         assert client.get("/api/v1/ot/control/status").status_code == 404
@@ -150,7 +169,7 @@ def test_invalid_config_fails_startup(tmp_path, monkeypatch, no_grpc) -> None:
     path = tmp_path / "broken.json"
     path.write_text('{"changeover_areas": [{"area": "cooker"}]}', encoding="utf-8")
     monkeypatch.setenv("FORGE_OT_CONTROL_CONFIG", str(path))
-    app = create_app()
+    app = hub_app()
     with pytest.raises(ConfigError), TestClient(app):
         pass
 
@@ -168,7 +187,7 @@ def test_hosted_module_with_unreachable_plc_is_fault_isolated(
     path.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("FORGE_OT_CONTROL_CONFIG", str(path))
     monkeypatch.setenv("FORGE_OT_TAGS_DIR", str(write_tags(tmp_path)))
-    app = create_app()
+    app = hub_app()
     host = app.state.ot_module
 
     with TestClient(app) as client:
@@ -190,3 +209,25 @@ def test_hosted_module_with_unreachable_plc_is_fault_isolated(
         assert client.get("/api/v1/ot/control/status").json()["connections"]["total"] == 1
 
     assert not host.started
+
+
+@pytest.mark.parametrize("instance", [None, "", "Forge_OT", "forge-ot\n", "x" * 64], ids=ascii)
+def test_the_mount_is_refused_without_a_valid_instance_id_and_the_hub_starts(
+    instance, tmp_path, monkeypatch, no_grpc
+) -> None:
+    """A missing or invalid FORGE_OT_INSTANCE_ID refuses the hosted module at its mount
+    (agreement-incomplete, FB-164); the hub starts without it and says why."""
+    if instance is None:
+        monkeypatch.delenv("FORGE_OT_INSTANCE_ID", raising=False)
+    else:
+        monkeypatch.setenv("FORGE_OT_INSTANCE_ID", instance)
+    monkeypatch.setenv("FORGE_OT_CONTROL_CONFIG", str(write_config(tmp_path)))
+    app = hub_app()
+    assert app.state.ot_module is None
+    with TestClient(app) as client:
+        shown = client.get("/v1/info").json()["ot_module"]
+        assert shown["admitted"] is False and shown["cause"] == "agreement-incomplete"
+        assert "instance_id" in shown["refusal"]
+        assert client.get("/api/v1/ot/control/status").status_code == 404
+        health = client.get("/v1/adapters/forge-ot/health").json()
+        assert health["last_refusal"].startswith("agreement-incomplete:")

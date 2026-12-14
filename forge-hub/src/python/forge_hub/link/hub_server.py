@@ -44,6 +44,8 @@ from forge_core.models.contextual_record import ContextualRecord
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from forge_core.agreement import Agreement
+
 logger = logging.getLogger(__name__)
 
 #: Why the hub refused or replaced a session (FB-292); each is named on the wire and on status.
@@ -89,6 +91,11 @@ class AdapterSession:
     peer: str | None = None
     #: The hub's monotonic time of the session's last call.
     last_seen: float = 0.0
+    #: The instance that opened the session (D-15 T-4 as amended: a session belongs to an
+    #: instance) and what the hub agreed with it at Register (T-3). In this process's memory
+    #: only, as every session is: the agreement is made again at the module's next Register.
+    instance_id: str | None = None
+    agreement: Agreement | None = None
 
 
 class AdapterServiceServicer(ABC):
@@ -159,13 +166,17 @@ class AdapterServiceServicer(ABC):
             raise SessionRefusedError(SESSION_PEER_MISMATCH, msg)
         return session
 
-    def _note_session_event(self, adapter_id: str, cause: str, message: str) -> None:
-        """Count and keep a refused or replaced session, for status and the API."""
+    def _note_session_event(
+        self, adapter_id: str, cause: str, message: str, *, instance_id: str | None = None
+    ) -> None:
+        """Count and keep a refused or replaced session, for status and the API, with the
+        instance it concerns when one is known (T-4 as amended)."""
         self.session_refusals[cause] = self.session_refusals.get(cause, 0) + 1
         self.session_events.append(
             {
                 "at": self.clock().isoformat(),
                 "adapter_id": adapter_id,
+                "instance_id": instance_id,
                 "cause": cause,
                 "message": message,
             }
@@ -181,6 +192,8 @@ class AdapterServiceServicer(ABC):
             "open": [
                 {
                     "adapter_id": s.adapter_id,
+                    "instance_id": s.instance_id,
+                    "agreement": s.agreement.describe() if s.agreement is not None else None,
                     "bound_to_peer": s.peer is not None,
                     "active": now - s.last_seen < self.stale_seconds,
                 }
@@ -198,22 +211,39 @@ class AdapterServiceServicer(ABC):
 
     async def register(
         self,
-        manifest_dict: dict[str, Any],
+        manifest: Any,
         *,
+        agreement: Any = None,
         spoke_time: SpokeTime | None = None,
         peer: str | None = None,
     ) -> dict[str, Any]:
         """Register a new adapter with the hub.
 
-        ``spoke_time`` is the spoke's half of the time exchange (FB-092): T1 of this
-        call and, from a spoke that has completed an exchange, the offset it measured.
-        This base class does not judge it; :class:`HubIngestServicer` does (FB-093).
+        ``manifest`` is the manifest as the Register carried it (a ``forge.v1.AdapterManifest``
+        or its in-process mapping) and ``agreement`` what it presented beside it (D-15 T-3).
+        This base class is no hub: it admits nothing and reads no agreement;
+        :class:`~forge_hub.link.hub_ingest.HubIngestServicer` decides on both (FB-164).
+        ``spoke_time`` is the spoke's half of the time exchange (FB-092); this base class does
+        not judge it either (FB-093).
 
         Returns: {accepted: bool, message: str, session_id: str}, with
         ``refusal_cause`` when the hub refused the registration under a named cause.
         """
-        manifest = proto_to_pydantic(manifest_dict, "AdapterManifest")
+        del agreement, spoke_time
+        from forge_hub.admission import read_manifest
+
+        return await self._open_session(read_manifest(manifest), peer=peer)
+
+    async def _open_session(
+        self,
+        manifest: AdapterManifest,
+        *,
+        peer: str | None,
+        agreement: Agreement | None = None,
+    ) -> dict[str, Any]:
+        """Open the module's one session (T-4), unless it has an active one (FB-292)."""
         adapter_id = manifest.adapter_id
+        instance_id = agreement.instance_id if agreement is not None else None
         now = self.monotonic()
         existing = [s for s in self._sessions.values() if s.adapter_id == adapter_id]
         # Under mutual TLS the same certificate identity is the same module: it may replace
@@ -232,7 +262,7 @@ class AdapterServiceServicer(ABC):
                 "refused while it is active, so no caller can take over a running module "
                 "(FB-292)"
             )
-            self._note_session_event(adapter_id, SESSION_ACTIVE, message)
+            self._note_session_event(adapter_id, SESSION_ACTIVE, message, instance_id=instance_id)
             return {
                 "accepted": False,
                 "message": message,
@@ -245,8 +275,10 @@ class AdapterServiceServicer(ABC):
             self._note_session_event(
                 adapter_id,
                 SESSION_REPLACED,
-                f"{SESSION_REPLACED}: the stale session of '{adapter_id}' (no call for "
+                f"{SESSION_REPLACED}: the stale session of '{adapter_id}' (instance "
+                f"{stale.instance_id or 'not presented'}, no call for "
                 f"{now - stale.last_seen:.0f} s) was replaced by a new Register (FB-292)",
+                instance_id=instance_id,
             )
             await self.on_session_replaced(stale)
         # Unguessable: a session id is the only proof of a session on an unauthenticated link.
@@ -258,14 +290,17 @@ class AdapterServiceServicer(ABC):
             manifest=manifest,
             peer=peer,
             last_seen=now,
+            instance_id=instance_id,
+            agreement=agreement,
         )
         self._sessions[session_id] = session
         self._record_queues[session_id] = asyncio.Queue()
         await self.on_adapter_registered(session)
 
         logger.info(
-            "Adapter registered: %s (session: %s)",
+            "Adapter registered: %s (instance %s, session: %s)",
             manifest.adapter_id,
+            instance_id or "not presented",
             session_id,
         )
         return {"accepted": True, "message": "OK", "session_id": session_id}

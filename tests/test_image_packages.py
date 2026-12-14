@@ -98,7 +98,8 @@ def test_the_contract_is_in_the_image_and_in_a_built_package() -> None:
     """The contract lives outside the Python package (FB-227), so it is copied and included
     by name: without it the image has the code and none of the schemas, lists or protos."""
     contract = "forge-core/contract"
-    assert (REPO / contract / "proto" / "adapter_service.proto").is_file()
+    assert (REPO / contract / "proto" / "forge" / "v1" / "adapter_service.proto").is_file()
+    assert (REPO / contract / "releases").is_dir()  # the contract releases travel with it
     assert covered(contract, copied_into_builder()), "the builder stage does not copy the contract"
     assert covered(contract, copied_into_runtime()), "the runtime stage does not copy the contract"
     allowed = [line[1:].rstrip("/") for line in DOCKERIGNORE if line.startswith("!")]

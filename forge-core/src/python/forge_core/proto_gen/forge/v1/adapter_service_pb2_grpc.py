@@ -7,7 +7,7 @@ from forge_core.proto_gen.forge.v1 import adapter_pb2 as forge_dot_v1_dot_adapte
 from forge_core.proto_gen.forge.v1 import adapter_service_pb2 as forge_dot_v1_dot_adapter__service__pb2
 from forge_core.proto_gen.forge.v1 import contextual_record_pb2 as forge_dot_v1_dot_contextual__record__pb2
 
-GRPC_GENERATED_VERSION = '1.85.1'
+GRPC_GENERATED_VERSION = '1.85.3'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -155,6 +155,14 @@ class AdapterServiceServicer:
         x-forge-adapter-id, x-forge-session-id
         T1 of the time exchange (FB-092) travels the same way, since the request is a
         stream of records: x-forge-spoke-transmit-time, an RFC 3339 UTC timestamp.
+        So does the spoke's last measurement of its clock against the hub's (FB-093):
+        x-forge-spoke-offset-seconds, x-forge-spoke-round-trip-seconds,
+        x-forge-spoke-measured-at (RFC 3339 UTC)
+        Every Register, Health and Ingest request is a probe of the spoke's clock. The hub
+        refuses the Register and the Ingest of a spoke whose clock it cannot read or finds
+        outside the declared tolerance class: RegisterResponse.accepted = false, and Ingest
+        fails with FAILED_PRECONDITION. Both name the cause in the x-forge-refusal-cause
+        trailer (clock_unreadable, clock_out_of_tolerance) and in the message.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

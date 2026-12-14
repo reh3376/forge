@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tests.admission_specs import hub_admissions
+from tests.admission_specs import hub_admissions, mes_agreement
 from tests.samples import module_manifest_path
 
 from forge_core.link.serialization import pydantic_to_proto
@@ -84,7 +84,11 @@ async def session(hub: HubIngestServicer) -> str:
         json.loads(module_manifest_path("forge-mes").read_text())
     )
     # the same module, from the same place: its new Register replaces its own session
-    registered = await hub.register(pydantic_to_proto(manifest), peer="x509:forge-mes")
+    registered = await hub.register(
+        pydantic_to_proto(manifest),
+        agreement=mes_agreement(manifest.adapter_id),
+        peer="x509:forge-mes",
+    )
     assert registered["accepted"], registered
     sid = registered["session_id"]
     await hub.configure("forge-mes", sid, {"graphql_url": "http://mes/graphql"})

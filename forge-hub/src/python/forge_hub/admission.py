@@ -11,12 +11,24 @@ The doors that register a module decide; the others ask the registry whether the
 admitted in this process, and refuse it as ``not-admitted`` when it was not.
 
 The decision, in this order; the first step that fails names the cause (``forge_core.admission``,
-the governed list ``admission-refusals``):
+the governed list ``admission-refusals``). The agreement at Register is read first, before the
+manifest is decoded (D-15 Q-3, T-3, T-4; D-17 §12; FB-164):
 
+A.   What the module presents beside its manifest is all there and in form
+     (``agreement-incomplete``, ``forge_core.agreement.presented``): the contract releases it
+     holds, its kind, its instance id and the hashes of its two specs.
+B.   Some release it offers is one this hub holds, by name and hash (``release-not-held``); the
+     agreed release is the highest both hold.
+C.   The manifest decodes under the agreed release (``manifest-unreadable``): the hub no longer
+     decodes it before any decision, and never answers a Register INTERNAL for what it presents.
 1-4. The module's FACTS spec is found by its id, read by the hash form's strict reader, its
-     recorded hash verifies, and it is approved.
-5-8. The same for its module spec (FMTS). Only its approval is read in step 1; holding the
-     manifest to its content is step 2 (FB-140).
+     recorded hash verifies, and it is approved; then the hash the module presents is among the
+     approved hashes the source gives for it (``facts-spec-hash-differs``; one today, and
+     promotion, D-18 step 4, changes the source and not the decision).
+5-8. The same for its module spec (FMTS), with ``module-spec-hash-differs``; then the kind the
+     module presents is one the agreed release carries for ``forge.v1.RegisterRequest.kind`` and
+     its module spec's (``kind-differs``). Holding the manifest to the module
+     spec's content is FB-140.
 9.   The FACTS spec names this module.
 10.  The manifest declares its time governance (``time-governance-missing``; the hub named it
      ``time_governance_missing`` before, and the module retried it for ever).
@@ -25,6 +37,10 @@ the governed list ``admission-refusals``):
      either matches or refuses, and the detail names the first that differs.
 12.  Every capability the manifest claims is one the spec grants. The spec's values are read
      once by the one boolean rule (``forge_core.coerce``): the text "false" is false.
+
+Which contract releases the hub holds is a :class:`~forge_core.releases.ReleaseSource`, passed in
+as data as the specs are: the contract the hub carries by default, a test's folder in tests. It
+is read at each decision, by the one reader the module SDK uses too.
 
 Where the specs are, and how their approval is judged, is a :class:`SpecSource`, passed in as
 data; there is no switch that turns admission off (AD-10). A hub app reads the files it carries
@@ -52,16 +68,19 @@ from pydantic import ValidationError
 
 from forge_core import admission as causes
 from forge_core import c14n, telemetry
+from forge_core.agreement import KIND_FIELD, Agreement, AgreementIncomplete, agreed, presented
 from forge_core.clock import utc_now
 from forge_core.coerce import AmbiguousValueError, boolean
 from forge_core.fxts import locations
 from forge_core.models.adapter import (
     AdapterCapabilities,
     AdapterHealth,
+    AdapterManifest,
     AdapterState,
     DataContract,
     TimeGovernance,
 )
+from forge_core.releases import ReleaseSource
 from forge_core.trust.ids import NAME
 
 if TYPE_CHECKING:
@@ -69,7 +88,7 @@ if TYPE_CHECKING:
     from datetime import datetime
     from pathlib import Path
 
-    from forge_core.models.adapter import AdapterManifest
+    from forge_core.releases import Holding, Release
 
 logger = logging.getLogger(__name__)
 
@@ -83,14 +102,21 @@ APPROVALS_NOTE = (
     "approval is read from each spec's integrity block (hash_state and approved_by); it is "
     "not signed yet (signed approval records are D-18 step 3, FB-486)"
 )
-#: How many modules' refusals the hub keeps: the last of each, and its counts by cause. A caller
-#: names whatever id it likes, so the record is bounded: past this, the module refused longest
-#: ago goes, and how many went is counted and shown. The counts by cause are kept whole.
+#: How many refusals the hub keeps by module and instance: the last of each, and its counts by
+#: cause. A caller names whatever module id and instance id it likes, so the record is bounded
+#: on the pair: past this, the pair refused longest ago goes, and how many went is counted and
+#: shown. The counts by cause are kept whole.
 KEPT_MODULES = 1000
+#: How a refusal whose instance id was not in form is kept: under no instance.
+NO_INSTANCE = ""
 #: How long a value a refusal shows may be: a longer one is cut, and its length is said. An id
 #: that is not a module name is shown shorter still. So no refusal holds more than a fixed size.
 SHOWN_VALUE = 120
 SHOWN_ID = 80
+#: How much of why the hub holds no release, and of the releases it holds, a refusal shows.
+SHOWN_WHY = 600
+#: How many of the releases a module offered a refusal names (the rest are counted).
+SHOWN_OFFERS = 8
 #: What ``/v1/info`` says of where the record of admissions and refusals is kept.
 KEPT_NOTE = (
     "in this hub's memory: it starts again with the hub (A-25 HS-6); a refused module was "
@@ -150,16 +176,33 @@ def _cut(text: str, limit: int, length: int) -> str:
 class AdmissionRefused(Exception):  # noqa: N818  (it names the hub's answer, as the causes do)
     """A module refused at a door, under one cause; ``str`` is ``"<cause>: <detail>"``."""
 
-    def __init__(self, cause: str, detail: str, *, adapter_id: str, door: str) -> None:
+    def __init__(
+        self,
+        cause: str,
+        detail: str,
+        *,
+        adapter_id: str,
+        door: str,
+        instance_id: str | None = None,
+    ) -> None:
         if cause not in causes.CAUSES:
             msg = f"{cause!r} is not a cause of admission-refusals"
             raise ValueError(msg)
         self.cause = cause
         self.detail = detail
         #: The module as the hub keys and shows it (:func:`shown_id`): what was sent, when it is
-        #: a module name; a short ASCII spelling of it otherwise.
+        #: a module name; a short ASCII spelling of it otherwise. A refusal of the agreement's
+        #: steps, before the manifest is decoded, keys it by the id the manifest names
+        #: (:func:`named_id`).
         self.adapter_id = shown_id(adapter_id)
         self.door = str(door)
+        #: The instance that presented the agreement, once its presentation was read; None when
+        #: it presented none in form (T-4 as amended: a session belongs to an instance).
+        self.instance_id = instance_id
+        #: What the hub's answer says the module must do (the list's reaction for the cause).
+        self.reaction = causes.REACTIONS[cause]
+        #: The releases the hub held when it decided: every answer names them (Q-3).
+        self.held: tuple[Release, ...] = ()
         super().__init__(f"{cause}: {detail}")
 
 
@@ -171,6 +214,8 @@ class Admission:
     it claims is what the spec grants. ``clock_class`` is the tolerance class the FACTS spec's
     time governance states: the hub holds the module's clock to the spec's class, never to the
     one a manifest sends (FB-427). ``approval`` is how the specs' approval was judged.
+    ``agreement`` is the release agreed with the instance that registered, its kind and its
+    instance id (D-15 T-3, T-4); ``held`` the releases the hub held when it decided.
     """
 
     adapter_id: str
@@ -183,6 +228,8 @@ class Admission:
     module_hash: str
     clock_class: str
     at: datetime
+    agreement: Agreement
+    held: tuple[Release, ...] = ()
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -192,6 +239,7 @@ class Admission:
             "facts_spec": {"path": _shown(self.facts_spec), "hash": self.facts_hash},
             "module_spec": {"path": _shown(self.module_spec), "hash": self.module_hash},
             "clock_class": self.clock_class,
+            "agreement": self.agreement.describe(),
             "at": self.at.isoformat(),
         }
 
@@ -205,12 +253,14 @@ class Refusal:
     detail: str
     door: str
     at: datetime
+    instance_id: str | None = None
 
     def describe(self) -> dict[str, Any]:
         return {
             "cause": self.cause,
             "detail": self.detail,
             "door": self.door,
+            "instance_id": self.instance_id,
             "at": self.at.isoformat(),
         }
 
@@ -265,6 +315,13 @@ class SpecSource:
             return APPROVED
         return None
 
+    def approved_hashes(self, framework: str, adapter_id: str, spec_hash: str) -> frozenset[str]:
+        """The hashes of the module's spec of ``framework`` this hub admits it on, the approved
+        spec it found being ``spec_hash``. One today: a hub holds one version of each spec;
+        promotion (D-18 step 4) gives more, and changes this and not the decision."""
+        del framework, adapter_id
+        return frozenset({spec_hash})
+
     def where(self) -> str:
         return str(self.folder) if self.folder is not None else "the specs this hub carries"
 
@@ -282,7 +339,7 @@ def _shown(path: Path) -> str:
 
 @dataclass(frozen=True)
 class _Kind:
-    """One of the two specs a module is admitted on, and the four causes of its steps."""
+    """One of the two specs a module is admitted on, and the five causes of its steps."""
 
     framework: str
     title: str
@@ -290,6 +347,7 @@ class _Kind:
     unreadable: str
     hash_mismatch: str
     not_approved: str
+    hash_differs: str
 
 
 _FACTS = _Kind(
@@ -299,6 +357,7 @@ _FACTS = _Kind(
     causes.FACTS_SPEC_UNREADABLE,
     causes.FACTS_SPEC_HASH_MISMATCH,
     causes.FACTS_SPEC_NOT_APPROVED,
+    causes.FACTS_SPEC_HASH_DIFFERS,
 )
 _MODULE = _Kind(
     "fmts",
@@ -307,6 +366,7 @@ _MODULE = _Kind(
     causes.MODULE_SPEC_UNREADABLE,
     causes.MODULE_SPEC_HASH_MISMATCH,
     causes.MODULE_SPEC_NOT_APPROVED,
+    causes.MODULE_SPEC_HASH_DIFFERS,
 )
 
 #: The manifest's capabilities, in the order they are held to the spec.
@@ -323,12 +383,115 @@ class _Spec:
     approval: str
 
 
-def decide(manifest: AdapterManifest, *, specs: SpecSource, door: str, at: datetime) -> Admission:
-    """Admit the module at ``door``, or raise :class:`AdmissionRefused` with its one cause."""
-    adapter_id = manifest.adapter_id
+def read_manifest(raw: object) -> AdapterManifest:
+    """A manifest as a Register carries it, decoded: a ``forge.v1.AdapterManifest`` from the
+    wire, or its in-process mapping; a manifest model a door built in this process (the hosted
+    module's) was validated when it was built and is taken as it is. Raises ``ValueError`` (a
+    validation error among them), ``TypeError``, ``LookupError`` or ``AttributeError`` when it
+    does not decode; the decision names that ``manifest-unreadable``."""
+    from google.protobuf.message import Message
+
+    from forge_core.link.proto_bridge import proto_to_manifest
+    from forge_core.link.serialization import proto_to_pydantic
+
+    if isinstance(raw, Message):
+        return proto_to_manifest(raw)  # type: ignore[arg-type]
+    if isinstance(raw, AdapterManifest):
+        return raw
+    if not isinstance(raw, dict):
+        msg = f"a manifest is a forge.v1.AdapterManifest, not {type(raw).__name__}"
+        raise TypeError(msg)
+    manifest: AdapterManifest = proto_to_pydantic(raw, "AdapterManifest")
+    return manifest
+
+
+#: What a manifest that does not decode raises (:func:`read_manifest`).
+_UNDECODED = (ValueError, TypeError, LookupError, AttributeError)
+
+
+def named_id(raw: object) -> str:
+    """The module id a Register's manifest names, as it was sent, without decoding the manifest:
+    only to key and show a refusal of the agreement's steps, which come before the decoding.
+    Nothing is decided on it; the empty string when the manifest names none."""
+    from google.protobuf.message import Message
+
+    if isinstance(raw, AdapterManifest):
+        named: object = raw.adapter_id
+    elif isinstance(raw, Message):
+        named = getattr(raw, "adapter_id", "")
+    elif isinstance(raw, dict):
+        named = raw.get("adapter_id", "")
+    else:
+        named = ""
+    return named if isinstance(named, str) else ""
+
+
+def decide(
+    manifest: object,
+    *,
+    agreement: object,
+    specs: SpecSource,
+    releases: Holding,
+    door: str,
+    at: datetime,
+) -> Admission:
+    """Admit the module at ``door``, or raise :class:`AdmissionRefused` with its one cause.
+
+    ``agreement`` is what the Register presented beside its manifest, raw (a
+    ``forge.v1.RegisterRequest``, or its in-process mapping); ``manifest`` is the manifest as it
+    came (:func:`read_manifest`); ``releases`` is what the hub holds now.
+    """
+    # When the hub itself holds no release, every refusal of the agreement's steps says so, and
+    # why: a module cannot be told its offer is wrong when it is the hub that holds nothing.
+    holds_none = (
+        f"; this hub holds no contract release: {_cut(releases.why_none(), SHOWN_WHY, 0)}"
+        if not releases.held
+        else ""
+    )
+    try:
+        presentation = presented(agreement)
+    except AgreementIncomplete as missing:
+        raise AdmissionRefused(
+            causes.AGREEMENT_INCOMPLETE,
+            f"the Register does not present the whole agreement: {shown_text(str(missing))}"
+            f"{holds_none}",
+            adapter_id=named_id(manifest),
+            door=door,
+            instance_id=missing.instance_id,
+        ) from None
+    instance = presentation.instance_id
+    release = releases.highest_of(presentation.offered())
+    if release is None:
+        held = ", ".join(f"{r.name} ({r.hash[:12]})" for r in releases.held) or "none"
+        offers = presentation.offered()
+        offered = ", ".join(f"{name} ({h[:12]})" for name, h in offers[:SHOWN_OFFERS])
+        if len(offers) > SHOWN_OFFERS:
+            offered += f" and {len(offers) - SHOWN_OFFERS} more"
+        raise AdmissionRefused(
+            causes.RELEASE_NOT_HELD,
+            f"no contract release the module offers is one this hub holds: it offers {offered}; "
+            f"the hub holds {_cut(held, SHOWN_WHY, 0)}{holds_none}",
+            adapter_id=named_id(manifest),
+            door=door,
+            instance_id=instance,
+        )
+    try:
+        decoded = read_manifest(manifest)
+    except _UNDECODED as error:
+        raise AdmissionRefused(
+            causes.MANIFEST_UNREADABLE,
+            f"the manifest does not decode under release {release.name}: "
+            f"{type(error).__name__}: {shown_text(str(error))}",
+            adapter_id=named_id(manifest),
+            door=door,
+            instance_id=instance,
+        ) from None
+    adapter_id = decoded.adapter_id
 
     def refuse(cause: str, detail: str) -> NoReturn:
-        raise AdmissionRefused(cause, detail, adapter_id=adapter_id, door=door)
+        raise AdmissionRefused(
+            cause, detail, adapter_id=adapter_id, door=door, instance_id=instance
+        )
 
     if not is_module_name(adapter_id):
         # Before anything is looked up or kept: an id that is not a module name names no spec.
@@ -338,7 +501,28 @@ def decide(manifest: AdapterManifest, *, specs: SpecSource, door: str, at: datet
             "1 to 63 characters), so it names no spec",
         )
     facts = _approved_spec(_FACTS, specs, adapter_id, refuse)
+    _presented_hash(_FACTS, specs, adapter_id, facts, presentation.facts_spec_hash, refuse)
     module = _approved_spec(_MODULE, specs, adapter_id, refuse)
+    _presented_hash(_MODULE, specs, adapter_id, module, presentation.module_spec_hash, refuse)
+    identity_of_module = module.value.get("module_identity")
+    stated_kind = identity_of_module.get("kind") if isinstance(identity_of_module, dict) else None
+    # Which kinds there are is data of the agreed release, never a constant of this code: a new
+    # kind of participant is a new entry of participant-kinds and a release that carries it.
+    kinds = release.carried(KIND_FIELD) or ()
+    if presentation.kind not in kinds:
+        refuse(
+            causes.KIND_DIFFERS,
+            f"the module presents the kind {presentation.kind}, which the agreed release "
+            f"{release.name} does not carry for {KIND_FIELD} (it carries "
+            f"{shown(list(kinds))})",
+        )
+    if presentation.kind != stated_kind:
+        refuse(
+            causes.KIND_DIFFERS,
+            f"the module presents the kind {presentation.kind}; its module spec "
+            f"{module.path.name} states {shown(stated_kind)}",
+        )
+    manifest = decoded
 
     identity = facts.value.get("adapter_identity")
     identity = identity if isinstance(identity, dict) else {}
@@ -352,13 +536,11 @@ def decide(manifest: AdapterManifest, *, specs: SpecSource, door: str, at: datet
     governance = manifest.time_governance
     if governance is None:
         # The message the hub gave before this decision existed; the cause is the list's now.
-        raise AdmissionRefused(
+        refuse(
             causes.TIME_GOVERNANCE_MISSING,
             f"the manifest of '{adapter_id}' declares no time_governance, so the hub has no "
             "tolerance class to hold its clock to; the registration is refused (one clock, "
             "FB-093)",
-            adapter_id=adapter_id,
-            door=door,
         )
     spec_time = _held_to_the_spec(manifest, governance, facts, identity, refuse)
     _capabilities_granted(manifest, facts, refuse)
@@ -373,7 +555,27 @@ def decide(manifest: AdapterManifest, *, specs: SpecSource, door: str, at: datet
         module_hash=module.spec_hash,
         clock_class=spec_time.tolerance_class,
         at=at,
+        agreement=agreed(presentation, release),
+        held=releases.held,
     )
+
+
+def _presented_hash(
+    kind: _Kind,
+    specs: SpecSource,
+    adapter_id: str,
+    spec: _Spec,
+    presented_hash: str,
+    refuse: Callable[[str, str], NoReturn],
+) -> None:
+    """The hash the module presents is one of the approved hashes the source gives for it."""
+    approved = specs.approved_hashes(kind.framework, adapter_id, spec.spec_hash)
+    if presented_hash not in approved:
+        refuse(
+            kind.hash_differs,
+            f"the module presents its {kind.title} as {presented_hash[:16]}…; the hub admits "
+            f"{', '.join(sorted(h[:16] + '…' for h in approved))} ({spec.path.name})",
+        )
 
 
 def _approved_spec(
@@ -547,33 +749,59 @@ class Admissions:
     """
 
     def __init__(
-        self, specs: SpecSource | None = None, *, clock: Callable[[], datetime] = utc_now
+        self,
+        specs: SpecSource | None = None,
+        *,
+        releases: ReleaseSource | None = None,
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self.specs = specs if specs is not None else SpecSource()
+        #: Where the hub holds its contract releases: the contract it carries by default.
+        self.releases = releases if releases is not None else ReleaseSource()
         self._clock = clock
         self._counts: Counter[str] = Counter()
-        #: The modules refused most recently last, at most :data:`KEPT_MODULES` of them.
-        self._by_module: OrderedDict[str, Counter[str]] = OrderedDict()
-        self._last: dict[str, Refusal] = {}
+        #: Refusals by (module, instance), the most recent last, at most :data:`KEPT_MODULES`
+        #: pairs; the instance is :data:`NO_INSTANCE` when none was presented in form.
+        self._by_pair: OrderedDict[tuple[str, str], Counter[str]] = OrderedDict()
+        self._last: dict[tuple[str, str], Refusal] = {}
+        #: Each module's kept instances, for the lookups by module.
+        self._instances: dict[str, dict[str, None]] = {}
         self.modules_not_kept = 0
         self.admitted = 0
 
-    def admit(self, manifest: AdapterManifest, door: str) -> Admission:
-        """The decision at ``door``. A refusal is recorded before it is raised."""
+    def admit(self, manifest: object, door: str, *, agreement: object) -> Admission:
+        """The decision at ``door`` on what one Register presented: its manifest and the
+        agreement, each as it came. A refusal is recorded before it is raised; either way the
+        answer names the releases the hub held when it decided."""
+        holding = self.releases.hold()
         try:
-            admission = decide(manifest, specs=self.specs, door=door, at=self._clock())
+            admission = decide(
+                manifest,
+                agreement=agreement,
+                specs=self.specs,
+                releases=holding,
+                door=door,
+                at=self._clock(),
+            )
         except AdmissionRefused as refused:
+            refused.held = holding.held
             self.note(refused)
             raise
         self.admitted += 1
         logger.info(
-            "Module %s admitted at %s on %s (%s)",
+            "Module %s (instance %s) admitted at %s on %s (%s), release %s",
             admission.adapter_id,
+            admission.agreement.instance_id,
             admission.door,
             admission.facts_spec.name,
             admission.approval,
+            admission.agreement.release,
         )
         return admission
+
+    def held(self) -> tuple[Release, ...]:
+        """The releases this hub holds now (for an answer that is not a decision)."""
+        return self.releases.hold().held
 
     def note(self, refused: AdmissionRefused) -> Refusal:
         """Count one refusal under its cause, keep it as the module's last, and say so."""
@@ -583,30 +811,61 @@ class Admissions:
             detail=refused.detail,
             door=refused.door,
             at=self._clock(),
+            instance_id=refused.instance_id,
         )
         self._counts[refused.cause] += 1
-        self._by_module.setdefault(refused.adapter_id, Counter())[refused.cause] += 1
-        self._by_module.move_to_end(refused.adapter_id)
-        self._last[refused.adapter_id] = refusal
-        while len(self._by_module) > KEPT_MODULES:
-            gone, _ = self._by_module.popitem(last=False)
+        pair = (refused.adapter_id, refused.instance_id or NO_INSTANCE)
+        self._by_pair.setdefault(pair, Counter())[refused.cause] += 1
+        self._by_pair.move_to_end(pair)
+        self._last[pair] = refusal
+        instances = self._instances.setdefault(pair[0], {})
+        instances.pop(pair[1], None)
+        instances[pair[1]] = None  # the most recent last
+        while len(self._by_pair) > KEPT_MODULES:
+            gone, _ = self._by_pair.popitem(last=False)
             self._last.pop(gone, None)
+            left = self._instances.get(gone[0], {})
+            left.pop(gone[1], None)
+            if not left:
+                self._instances.pop(gone[0], None)
             self.modules_not_kept += 1
         telemetry.record_refusal(refused.adapter_id, refused.cause)
-        logger.error("Module %s refused at %s: %s", refused.adapter_id, refused.door, refused)
+        logger.error(
+            "Module %s (instance %s) refused at %s: %s",
+            refused.adapter_id,
+            refused.instance_id or "not presented",
+            refused.door,
+            refused,
+        )
         return refusal
 
-    def refusals(self, adapter_id: str) -> dict[str, int]:
-        """The module's admission refusals by cause."""
-        return dict(self._by_module.get(shown_id(adapter_id), {}))
+    def refusals(self, adapter_id: str, instance_id: str | None = None) -> dict[str, int]:
+        """The admission refusals under a module id by cause: of every instance, or with
+        ``instance_id`` of that one instance only (an admitted module's own health)."""
+        module = shown_id(adapter_id)
+        if instance_id is not None:
+            return dict(self._by_pair.get((module, instance_id), {}))
+        total: Counter[str] = Counter()
+        for instance in self._instances.get(module, {}):
+            total.update(self._by_pair.get((module, instance), {}))
+        return dict(total)
 
-    def last_refusal(self, adapter_id: str) -> Refusal | None:
-        return self._last.get(shown_id(adapter_id))
+    def last_refusal(self, adapter_id: str, instance_id: str | None = None) -> Refusal | None:
+        """The last refusal under a module id: of any instance, or of ``instance_id``."""
+        module = shown_id(adapter_id)
+        if instance_id is not None:
+            return self._last.get((module, instance_id))
+        return self._latest(module)
+
+    def _latest(self, module: str) -> Refusal | None:
+        """The last refusal kept under a module as the record keys it (already shown)."""
+        instances = list(self._instances.get(module, {}))
+        return self._last.get((module, instances[-1])) if instances else None
 
     def health_of(self, adapter_id: str) -> AdapterHealth | None:
         """The module's health as this record shows its last refusal, while the record holds
         it: for an id the registry does not know, this is the only place a refusal lives."""
-        last = self._last.get(shown_id(adapter_id))
+        last = self.last_refusal(adapter_id)
         if last is None:
             return None
         said = f"{last.cause}: {last.detail}"
@@ -622,11 +881,29 @@ class Admissions:
     def describe(self) -> dict[str, Any]:
         return {
             "specs": self.specs.describe(),
+            # the contract releases the hub holds, and each release folder it does not hold with
+            # its fault (FB-164); read now, as every decision reads them
+            "releases": self.releases.describe(),
             "approvals": APPROVALS_NOTE,
             "admissions_given": self.admitted,
             "refusals": dict(sorted(self._counts.items())),
             "last_refusal": {
-                adapter_id: refusal.describe() for adapter_id, refusal in sorted(self._last.items())
+                module: refusal.describe()
+                for module in sorted(self._instances)
+                if (refusal := self._latest(module)) is not None
+            },
+            # every refusal kept, by module and by instance ("" when none was in form): the
+            # refusals of another caller under a running module's id are here, never on its
+            # own health
+            "by_instance": {
+                module: {
+                    instance: {
+                        "refusals": dict(self._by_pair[(module, instance)]),
+                        "last": self._last[(module, instance)].describe(),
+                    }
+                    for instance in instances
+                }
+                for module, instances in sorted(self._instances.items())
             },
             "modules_kept_at_most": KEPT_MODULES,
             "modules_not_kept": self.modules_not_kept,
