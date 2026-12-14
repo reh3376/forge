@@ -369,12 +369,27 @@ def test_the_wire_goes_silent_and_recovers(stand) -> None:
     _in_the_database(account, site)  # and if it did, the store kept it once
 
 
+def _the_hub_forgets(hub: TestClient) -> None:
+    """What a hub that restarted knows of the sessions it had: nothing. Each ends the way a
+    session ends (FB-459), on the hub's own loop: the session, its ingest state and its
+    write-back callback are gone, and the module is not told. forge-ot runs in the hub's
+    process, so the hub itself cannot be restarted under it."""
+    servicer = hub.app.state.grpc_server._servicer
+
+    async def forget() -> None:
+        for session in list(servicer._sessions.values()):
+            await servicer._end_session(session)
+
+    hub.portal.call(forget)
+
+
 def test_the_hub_forgets_the_session(stand) -> None:
     """A hub that restarted knows no session. The module registers again and loses nothing."""
     machine, breaker, hub, built, site = stand()
     with machine, breaker, hub:
-        sessions = hub.app.state.grpc_server._servicer._sessions
-        account = _outage(hub, built, "hub restart", sessions.clear, lambda: None, seconds=1.5)
+        account = _outage(
+            hub, built, "hub restart", lambda: _the_hub_forgets(hub), lambda: None, seconds=1.5
+        )
         # The line's check holds the two ends together on the session the link holds now. It
         # once compared the link's whole life with the new session and raised a false alarm.
         said = line_check.stage_2(over(hub), site=site, wait=20, window=3)

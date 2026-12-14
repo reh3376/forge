@@ -6,7 +6,13 @@ import pytest
 
 from forge_core.link.serialization import pydantic_to_proto
 from forge_core.models.adapter import AdapterManifest, AdapterState, AdapterTier, DataContract
-from forge_hub.link.hub_server import InMemoryServicer, is_unguessable_session_id
+from forge_hub.link.hub_server import (
+    SESSION_ENDED,
+    SESSION_UNKNOWN,
+    InMemoryServicer,
+    SessionRefusedError,
+    is_unguessable_session_id,
+)
 
 
 @pytest.fixture()
@@ -104,7 +110,12 @@ class TestLifecycle:
         await servicer.start("test-adapter", sid)
         result = await servicer.stop("test-adapter", sid)
         assert result["success"] is True
-        assert servicer._sessions[sid].state == AdapterState.STOPPED
+        # the goodbye ended the session (FB-459): it is gone, and a second Stop names none
+        assert sid not in servicer._sessions
+        assert servicer.session_events[-1]["cause"] == SESSION_ENDED
+        with pytest.raises(SessionRefusedError) as again:
+            await servicer.stop("test-adapter", sid)
+        assert again.value.cause == SESSION_UNKNOWN
 
     async def test_health_when_healthy(
         self,

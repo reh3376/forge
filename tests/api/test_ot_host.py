@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING
 
@@ -231,3 +232,68 @@ def test_the_mount_is_refused_without_a_valid_instance_id_and_the_hub_starts(
         assert client.get("/api/v1/ot/control/status").status_code == 404
         health = client.get("/v1/adapters/forge-ot/health").json()
         assert health["last_refusal"].startswith("agreement-incomplete:")
+
+
+async def test_the_hosted_module_stopped_and_started_in_a_running_hub_is_linked_at_once(
+    tmp_path, monkeypatch
+) -> None:
+    """FB-459: the hosted forge-ot is stopped and started inside a running hub, with the hub's
+    link server on. Its goodbye ends its session: the registry shows it stopped and not
+    admitted, and no session is open. Started again, it is linked at once, admitted at its
+    first Register, with no refusal. Before FB-459 its second start was refused SESSION_ACTIVE
+    for the window: 90 s."""
+    from httpx import ASGITransport, AsyncClient
+
+    from forge_hub.storage.adapter_registry import InMemoryAdapterRegistryStore
+    from forge_hub.storage.config import StorageConfig
+    from tests.admission_specs import LINK_SERVER, running
+
+    for name, value in LINK_SERVER.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("FORGE_OT_CONTROL_CONFIG", str(write_config(tmp_path)))
+    monkeypatch.setenv("FORGE_OT_TAGS_DIR", str(write_tags(tmp_path)))
+    monkeypatch.setenv("FORGE_OT_INSTANCE_ID", "forge-ot-test-1")
+    app = create_app(
+        storage_config=StorageConfig(),
+        adapter_registry_store=InMemoryAdapterRegistryStore(),
+        release_source=releases_for_tests(),
+    )
+    host = app.state.ot_module
+
+    async def linked() -> bool:
+        for _ in range(500):
+            if host.link is not None and host.link.status()["state"] == "linked":
+                return True
+            await asyncio.sleep(0.01)
+        return False
+
+    async with (
+        running(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        assert await linked()
+        target = f"localhost:{app.state.grpc_server.port}"
+        for _ in range(2):
+            await asyncio.wait_for(host.stop(), 15)
+            sessions = (await client.get("/v1/info")).json()["link_sessions"]
+            assert sessions["open"] == []
+            assert sessions["recent"][-1]["cause"] == "SESSION_ENDED"
+            ot = next(
+                a
+                for a in (await client.get("/v1/adapters")).json()
+                if a["adapter_id"] == "forge-ot"
+            )
+            assert (ot["state"], ot["admitted"]) == ("STOPPED", False)
+
+            await asyncio.wait_for(host.start(hub_target=target), 15)
+            assert await linked()
+            status = host.link.status()
+            assert (status["registrations"], status["failures"]) == (1, 0)
+            sessions = (await client.get("/v1/info")).json()["link_sessions"]
+            assert len(sessions["open"]) == 1 and sessions["refusals"] == {}
+            ot = next(
+                a
+                for a in (await client.get("/v1/adapters")).json()
+                if a["adapter_id"] == "forge-ot"
+            )
+            assert (ot["admitted"], ot["instance_id"]) == (True, "forge-ot-test-1")

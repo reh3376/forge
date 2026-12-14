@@ -31,6 +31,7 @@ from forge_core.models.contextual_record import (
 )
 from forge_hub.ingest.pipeline import IngestPipeline
 from forge_hub.link.hub_ingest import HubIngestServicer
+from forge_hub.link.hub_server import SessionRefusedError
 from forge_hub.storage.record_store import MemoryRecordStore, Stored, StoreUnavailableError
 
 
@@ -223,9 +224,10 @@ async def test_a_stream_stored_in_part_and_sent_again_keeps_the_answers_it_was_g
 
 
 async def test_a_sessions_batches_are_taken_one_at_a_time_in_the_order_they_arrived() -> None:
-    """A module that stops flushes what the hub has buffered while a batch may still be being
-    written. What a tag said first in a session rests on the order of its records, so the
-    second batch waits for the first."""
+    """A stream that ends has what the hub buffered of it taken while a batch of it may still
+    be being written. What a tag said first in a session rests on the order of its records, so
+    the second batch waits for the first. (Before FB-459 the second batch here was the goodbye's
+    own; a goodbye now stores nothing, and the stream's end takes the same turn.)"""
 
     class Slow(MemoryRecordStore):
         def __init__(self) -> None:
@@ -250,7 +252,7 @@ async def test_a_sessions_batches_are_taken_one_at_a_time_in_the_order_they_arri
     await asyncio.sleep(0)  # the first batch is being written
     state = hub.session_state(sid)
     state.buffer.append(record("line/state", "Stopped", 5))
-    second = asyncio.create_task(hub.stop("forge-mes", sid))  # the module stops meanwhile
+    second = asyncio.create_task(hub.end_of_stream(sid))  # the stream ends meanwhile
     await asyncio.sleep(0.01)
     assert store.seen == ["begins ['Running']"], "the second batch did not wait for the first"
     store.go.set()
@@ -273,3 +275,41 @@ async def test_records_with_no_session_are_not_compared() -> None:
         assert (outcome.persisted, outcome.already_held) == (1, 0)
     assert await pipeline.persist([record("line/state", "Running")]) == 1
     assert (len(store.records), store.describe()["read_again"]) == (3, 0)
+
+
+async def test_a_value_read_again_is_stored_once_across_a_goodbye_and_a_return() -> None:
+    """Found by the review of FB-459. A tag's value is stored, and the module says goodbye. It
+    starts again and reports the tag as it stands (read again), then the machine changes it;
+    its goodbye reaches the hub while that stream is still open. The goodbye stores nothing
+    and the stream is refused, so the module sends it again under its next session, where it
+    is judged once: the value read again is held already, the change is stored. A later stop
+    and start reads the changed value again, and it is held already too. The store holds
+    [1.0, 2.0]. When the goodbye stored the buffer itself it judged the value read again in the
+    session that ended, and the store came to hold [1.0, 1.0, 2.0, 2.0]."""
+    store = MemoryRecordStore()
+    hub = a_hub(store)
+    sid = await session(hub)
+    assert await stream(hub, sid, [said("line/x", 1.0)]) == (
+        "accepted=1 rejected=0 persisted=1 failed=0"
+    )
+    await hub.stop("forge-mes", sid)
+
+    sid = await session(hub)
+    as_it_stands, changed = said("line/x", 1.0), said("line/x", 2.0, 60)
+    await hub.begin_ingest(sid)
+    for one in (as_it_stands, changed):
+        await hub.receive_record(sid, one)
+    await hub.stop("forge-mes", sid)  # the goodbye, while the stream is open
+    with pytest.raises(SessionRefusedError):
+        await hub.end_of_stream(sid)  # not answered: the module keeps what it sent
+
+    sid = await session(hub)  # it comes back and sends again what was not answered
+    assert await stream(hub, sid, [as_it_stands, changed]) == (
+        "accepted=2 rejected=0 persisted=1 failed=0 already_held=1"
+    )
+    await hub.stop("forge-mes", sid)
+    sid = await session(hub)  # a later planned stop and start: the tag as it stands
+    assert await stream(hub, sid, [said("line/x", 2.0, 60)]) == (
+        "accepted=1 rejected=0 persisted=0 failed=0 already_held=1"
+    )
+    assert [raw for raw, _ in held(store, "line/x")] == [1.0, 2.0]

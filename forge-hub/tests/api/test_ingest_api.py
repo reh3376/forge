@@ -123,7 +123,8 @@ async def test_ingest_stats_show_what_came_over_grpc_and_the_measured_clock_offs
 
     log = (await client.get("/v1/adapters/forge-wms/ingest-log")).json()
     assert [(row["batch_size"], row["persisted"]) for row in log] == [(1, 1)]
-    assert log[0]["session_id"] == sessions[0]["session_id"]
+    # the log and the statistics name the batch's session by its label (FB-459)
+    assert log[0]["session_id"] == sessions[0]["session"]
 
 
 async def test_ingest_stats_of_a_hub_without_its_link_server_say_so() -> None:

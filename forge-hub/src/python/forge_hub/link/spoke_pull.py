@@ -42,6 +42,14 @@ logger = logging.getLogger(__name__)
 
 BACKFILL_SESSION = "backfill"
 COLLECT_SESSION = "collect"
+#: A subscription's batches are logged under this, followed by the subscription's id.
+SUBSCRIPTION_PREFIX = "subscription:"
+
+
+def is_pull(name: str) -> bool:
+    """Whether an ingest-log row's session names a pull, where a session's batches carry the
+    session's label (FB-459)."""
+    return name in (BACKFILL_SESSION, COLLECT_SESSION) or name.startswith(SUBSCRIPTION_PREFIX)
 
 
 async def _maybe_await(result: Any) -> Any:
@@ -387,7 +395,9 @@ class SubscriptionManager:
                 try:
                     await _maybe_await(
                         self._on_batch(
-                            handle.adapter_id, f"subscription:{handle.subscription_id}", result
+                            handle.adapter_id,
+                            f"{SUBSCRIPTION_PREFIX}{handle.subscription_id}",
+                            result,
                         )
                     )
                 except Exception:  # pragma: no cover - logging never blocks ingestion

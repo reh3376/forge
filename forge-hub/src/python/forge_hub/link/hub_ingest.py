@@ -15,7 +15,8 @@ Replaces ``InMemoryServicer`` in the hub API. Differences:
   in batches (``batch_size`` or end of stream, whichever comes first).
 * A malformed or contradictory record is counted and reported, never
   allowed to abort the stream and force the spoke to resend good records.
-* ``Health`` reports rejected and failed counts; ``Stop`` flushes first.
+* ``Health`` reports rejected and failed counts. ``Stop`` ends the session and stores nothing:
+  what a stream left unanswered is sent again by its module (FB-459).
 * Registration and health callbacks may be coroutines (the durable
   registry persists them, FB-060) and every flushed batch is reported to
   ``ingest_log`` for ``forge_core.records_log``.
@@ -41,6 +42,7 @@ from forge_core.clock import (
     tolerance_for_class,
 )
 from forge_core.link.serialization import proto_to_pydantic, pydantic_to_proto
+from forge_core.link.session_label import label
 from forge_core.link.spoke_callback import CALLBACK_PARAM
 from forge_core.models.adapter import (
     AdapterHealth,
@@ -50,7 +52,13 @@ from forge_core.models.adapter import (
 )
 from forge_hub.admission import Admission, AdmissionRefused, Admissions, Door, refusal_health
 from forge_hub.ingest.pipeline import IngestOutcome, IngestPipeline, IngestStats
-from forge_hub.link.hub_server import SESSION_REPLACED, AdapterServiceServicer, AdapterSession
+from forge_hub.link.hub_server import (
+    SESSION_REPLACED,
+    SESSION_UNKNOWN,
+    AdapterServiceServicer,
+    AdapterSession,
+    SessionRefusedError,
+)
 from forge_hub.storage.record_store import FirstRecords, StoreUnavailableError
 
 if TYPE_CHECKING:
@@ -112,6 +120,7 @@ class HubIngestServicer(AdapterServiceServicer):
         on_refused: Callable[[AdmissionRefused, AdapterHealth], Any] | None = None,
         write_dispatcher: WriteDispatcher | None = None,
         ingest_log: Callable[[str, str, IngestOutcome], Any] | None = None,
+        on_goodbye: Callable[[Admission], Any] | None = None,
     ) -> None:
         super().__init__()
         self.pipeline = pipeline if pipeline is not None else IngestPipeline()
@@ -133,6 +142,9 @@ class HubIngestServicer(AdapterServiceServicer):
         #: ``admissions``, which is bounded; the servicer keeps none of its own.
         self._on_refused = on_refused
         self._ingest_log = ingest_log
+        #: Where a goodbye ends the module's admission: the hub's registry (FB-459). It is handed
+        #: the admission the session was opened on, so a newer one is never taken back.
+        self._on_goodbye = on_goodbye
         self._state: dict[str, SessionIngestState] = {}
 
     # -- control plane --------------------------------------------------------
@@ -213,30 +225,51 @@ class HubIngestServicer(AdapterServiceServicer):
             self.write_dispatcher.register_callback(adapter_id, session_id, params)
         return result
 
-    async def on_session_replaced(self, session: AdapterSession) -> None:
-        """A stale session replaced by a new Register: its write-back callback and ingest
-        state go with it, so write-backs reach only the new session (FB-292)."""
+    async def on_session_ended(self, session: AdapterSession) -> None:
+        """A session ended, by its goodbye or replaced: its ingest state and its write-back
+        callback go with it, so nothing is taken under it and write-backs reach only a session
+        that stands (FB-292, FB-459)."""
         self._state.pop(session.session_id, None)
         if self.write_dispatcher is not None:
             self.write_dispatcher.forget(session.session_id)
+
+    async def on_session_replaced(self, session: AdapterSession) -> None:
+        """A replacement is counted on the hub's metric, beside the refusals (FB-292)."""
         telemetry.record_refusal(session.adapter_id, SESSION_REPLACED)
 
     async def stop(self, adapter_id: str, session_id: str, graceful: bool = True) -> dict[str, Any]:
-        flushed = 0
-        if graceful and session_id in self._state:
+        """The module's goodbye (FB-459). The session ends before anything is awaited, so a
+        caller that stops waiting for the answer cannot leave it standing, and the goodbye
+        stores nothing: what is still buffered belongs to a stream the hub has not answered,
+        which is refused ``SESSION_UNKNOWN`` when it ends, and which its module sends whole
+        under its next session, where it is judged once. A batch whose turn began before the
+        goodbye is completed and answered as it was decided.
+
+        Then the registry is told: the module's admission ends with its session (the asking
+        doors refuse it ``not-admitted`` until it registers again), and it shows ``STOPPED``.
+        Telling it may wait on the registry's store; the session has already ended."""
+        session = self._get_session(adapter_id, session_id)
+        state = self._state.get(session_id)
+        # the module's health as it said goodbye, with what its session counted, before the
+        # session's state goes with it
+        stopped = self._health_of(adapter_id, session, self.clock()).model_copy(
+            update={"state": AdapterState.STOPPED, "last_healthy": None}
+        )
+        result = await super().stop(adapter_id, session_id, graceful)  # ended: nothing awaited
+        if state is not None and state.buffer:
+            logger.info(
+                "Session %s of %s ended with %d records of a stream not yet answered: they are "
+                "not taken, and its module sends them again",
+                label(session_id),
+                adapter_id,
+                len(state.buffer),
+            )
+        if self._on_goodbye is not None and state is not None and state.admission is not None:
             try:
-                outcome = await self._flush(session_id)
-            except StoreUnavailableError as exc:
-                # What is buffered here belongs to a stream that was never answered: its
-                # module still holds it. A store that is down does not keep a session
-                # from stopping (found by review, FB-374).
-                logger.error("Session %s: buffered records not stored at stop: %s", session_id, exc)
-                outcome = None
-            flushed = outcome.persisted if outcome else 0
-        result = await super().stop(adapter_id, session_id, graceful)
-        result["records_flushed"] = flushed
-        if self.write_dispatcher is not None:
-            self.write_dispatcher.forget(session_id)
+                await _maybe_await(self._on_goodbye(state.admission))
+            except Exception:  # pragma: no cover - callback is best effort
+                logger.exception("on_goodbye callback failed for %s", adapter_id)
+        await self._tell(adapter_id, stopped)
         return result
 
     async def health(
@@ -254,11 +287,7 @@ class HubIngestServicer(AdapterServiceServicer):
         # two-way series, held to the class the spoke declared (P-8).
         self._probe(adapter_id, session.manifest.time_governance, spoke_time, now)
         health = self._health_of(adapter_id, session, now)
-        if self._on_health is not None:
-            try:
-                await _maybe_await(self._on_health(adapter_id, health))
-            except Exception:  # pragma: no cover - callback is best effort
-                logger.exception("on_health callback failed for %s", adapter_id)
+        await self._tell(adapter_id, health)
         return pydantic_to_proto(health)
 
     # -- the gate on a spoke's clock (one clock, FB-093 hub half) ---------------
@@ -416,7 +445,14 @@ class HubIngestServicer(AdapterServiceServicer):
         """Push the spoke's health to the registry now, so the API and the CLI show it."""
         if self._on_health is None:
             return
-        health = self._health_of(adapter_id, self._latest_session(adapter_id), at)
+        await self._tell(
+            adapter_id, self._health_of(adapter_id, self._latest_session(adapter_id), at)
+        )
+
+    async def _tell(self, adapter_id: str, health: AdapterHealth) -> None:
+        """Hand the registry a module's health."""
+        if self._on_health is None:
+            return
         try:
             await _maybe_await(self._on_health(adapter_id, health))
         except Exception:  # pragma: no cover - callback is best effort
@@ -456,10 +492,11 @@ class HubIngestServicer(AdapterServiceServicer):
         session = self._sessions.get(session_id)
         state = self._state.get(session_id)
         if session is None or state is None:
-            msg = f"No session '{session_id}'"
-            raise ValueError(msg)
+            # never one, or ended while its stream was open: nothing is taken under it (FB-459)
+            msg = f"No session {label(session_id)}"
+            raise SessionRefusedError(SESSION_UNKNOWN, msg)
         if not session.started:
-            msg = f"Session '{session_id}' is not started"
+            msg = f"Session {label(session_id)} is not started"
             raise ValueError(msg)
         refusal = self.gates.refusal(session.adapter_id)
         if refusal is not None:
@@ -475,7 +512,7 @@ class HubIngestServicer(AdapterServiceServicer):
             state.stream.rejected += 1
             state.last_error = f"unparseable record: {exc}"
             state.stream.errors.append(state.last_error)
-            logger.warning("Session %s: %s", session_id, state.last_error)
+            logger.warning("Session %s: %s", label(session_id), state.last_error)
             return
 
         state.stream_received += 1
@@ -485,14 +522,26 @@ class HubIngestServicer(AdapterServiceServicer):
             await self._flush(session_id)
 
     async def end_of_stream(self, session_id: str) -> str:
-        """Flush the session buffer and summarise the stream just closed."""
-        state = self._state.get(session_id)
-        if state is None:
-            return "unknown session"
-        await self._flush(session_id)
+        """Store what the stream left in the buffer, then answer it: a stream is answered as
+        taken only after it is stored (T-5, FB-374).
+
+        The answer waits for the session's turn, so a flush that holds the stream's records
+        ends before it is decided. A session that ended before that turn began (its goodbye
+        came first) takes nothing: the stream is refused ``SESSION_UNKNOWN``, never answered as
+        taken, and its module sends it again (FB-459). A turn that began while the session
+        stood is completed, and the stream is answered as it was decided.
+        """
         session = self._sessions.get(session_id)
-        if session is not None:
-            session.records_received += state.stream_received  # taken: now it counts
+        state = self._state.get(session_id)
+        if session is None or state is None:
+            msg = f"No session {label(session_id)}: it ended before its stream was answered"
+            raise SessionRefusedError(SESSION_UNKNOWN, msg)
+        async with state.one_at_a_time:
+            if self._sessions.get(session_id) is not session:
+                msg = f"No session {label(session_id)}: it ended before its stream was answered"
+                raise SessionRefusedError(SESSION_UNKNOWN, msg)
+            await self._flush_one(session, session_id, state)
+        session.records_received += state.stream_received  # taken: now it counts
         state.stream_received = 0
         summary = state.stream.summary()
         state.reset_stream()
@@ -504,21 +553,36 @@ class HubIngestServicer(AdapterServiceServicer):
         for session_id in list(self._state):
             try:
                 outcome = await self._flush(session_id)
+            except SessionRefusedError:
+                continue  # it ended meanwhile: nothing of it is taken (FB-459)
             except StoreUnavailableError as exc:
                 # a stream that had not been answered: its module still holds the records
                 logger.error(
-                    "Session %s: buffered records not stored at shutdown: %s", session_id, exc
+                    "Session %s: buffered records not stored at shutdown: %s",
+                    label(session_id),
+                    exc,
                 )
                 continue
             total += outcome.persisted if outcome else 0
         return total
 
     async def _flush(self, session_id: str) -> IngestOutcome | None:
+        """Take what is buffered for the session, in the session's turn.
+
+        A batch is taken under a session only if its turn began while the session stood
+        (FB-459): a session that ended while the batch waited for its turn is
+        ``SESSION_UNKNOWN``, and nothing of the batch is judged (its first records are not
+        looked at) or stored. A turn that began before the session ended is completed."""
         session = self._sessions.get(session_id)
         state = self._state.get(session_id)
-        if session is None or state is None or not state.buffer:
+        if session is None or state is None:
+            raise SessionRefusedError(SESSION_UNKNOWN, f"No session {label(session_id)}")
+        if not state.buffer:
             return None
         async with state.one_at_a_time:
+            if self._sessions.get(session_id) is not session:
+                msg = f"No session {label(session_id)}: it ended before this batch was taken"
+                raise SessionRefusedError(SESSION_UNKNOWN, msg)
             return await self._flush_one(session, session_id, state)
 
     async def _flush_one(
@@ -549,7 +613,8 @@ class HubIngestServicer(AdapterServiceServicer):
             state.last_error = outcome.errors[-1]
         if self._ingest_log is not None and outcome.received:
             try:
-                await _maybe_await(self._ingest_log(session.adapter_id, session_id, outcome))
+                # the batch under its session's label: the id never leaves the link (FB-459)
+                await _maybe_await(self._ingest_log(session.adapter_id, label(session_id), outcome))
             except Exception:  # pragma: no cover - the log never blocks ingestion
                 logger.exception("ingest_log callback failed for %s", session.adapter_id)
         return outcome
@@ -586,7 +651,8 @@ class HubIngestServicer(AdapterServiceServicer):
             state = self._state.get(session_id)
             sessions.append(
                 {
-                    "session_id": session_id,
+                    # the session by its label: its id never leaves the link (FB-459)
+                    "session": label(session_id),
                     "adapter_id": session.adapter_id,
                     "state": session.state.value,
                     "clock_state": self.gates.state(session.adapter_id),

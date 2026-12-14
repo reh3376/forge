@@ -14,6 +14,7 @@ from tests.samples import module_manifest_path
 from forge_core.clock import ClockRefusedError
 from forge_core.link.grpc_channel import GrpcChannel
 from forge_core.link.serialization import pydantic_to_proto
+from forge_core.link.session_label import label
 from forge_core.link.spoke_client import InMemoryChannel, RegistrationRefusedError, SpokeClient
 from forge_core.models.adapter import AdapterHealth, AdapterManifest, AdapterState
 from forge_core.models.contextual_record import (
@@ -241,7 +242,10 @@ class TestDataPlane:
         with pytest.raises(ValueError, match="No session"):
             await servicer.receive_record("nope", pydantic_to_proto(mes_record()))
 
-    async def test_stop_flushes_and_health_callback_fires(self) -> None:
+    async def test_a_goodbye_stores_nothing_and_the_health_callback_fires(self) -> None:
+        """FB-459: the goodbye ends the session and stores nothing. The three records buffered
+        belong to a stream the hub has not answered: they are not taken, and their module sends
+        them again under its next session. It used to store them (records_flushed 3)."""
         sink = InMemoryRecordSink()
         healths: list[tuple[str, AdapterHealth]] = []
         servicer = servicer_on_approved_specs(
@@ -255,14 +259,17 @@ class TestDataPlane:
         await servicer.health("forge-mes", sid)
         assert healths and healths[0][0] == "forge-mes"
         result = await servicer.stop("forge-mes", sid, graceful=True)
-        assert result["success"] and result["records_flushed"] == 3
-        assert len(sink) == 3
+        assert result["success"] and result["records_flushed"] == 0
+        assert len(sink) == 0
+        # the goodbye is told: the module stopped
+        told = healths[-1][1]
+        assert (told.state, told.records_collected) == (AdapterState.STOPPED, 0)
 
+        # the goodbye ended the session: it is gone, and nothing of the stream was taken
         snap = servicer.snapshot()
         assert snap["batch_size"] == 50
-        assert snap["sessions"][0]["adapter_id"] == "forge-mes"
-        assert snap["sessions"][0]["stats"]["persisted"] == 3
-        assert snap["pipeline"]["stats"]["persisted"] == 3
+        assert snap["sessions"] == []
+        assert snap["pipeline"]["stats"]["persisted"] == 0
 
     async def test_flush_all_on_shutdown(self) -> None:
         sink = InMemoryRecordSink()
@@ -372,10 +379,12 @@ class TestRegistryHooks:
             await servicer.receive_record(sid, pydantic_to_proto(mes_record(i)))
         await servicer.health("forge-mes", sid)
         assert seen[-1] == "health:forge-mes:HEALTHY"
-        assert len(logged) == 1 and logged[0][:2] == ("forge-mes", sid)
+        # the batch is logged under its session's label, never its id (FB-459)
+        assert len(logged) == 1 and logged[0][:2] == ("forge-mes", label(sid))
         assert logged[0][2].received == 2 and logged[0][2].persisted == 2
-        await servicer.stop("forge-mes", sid, graceful=True)
+        assert await servicer.end_of_stream(sid)  # the stream ends: its third record is taken
         assert len(logged) == 2 and logged[1][2].received == 1
+        await servicer.stop("forge-mes", sid, graceful=True)
         assert await servicer.flush_all() == 0 and len(logged) == 2  # empty flushes are not logged
 
     async def test_failing_log_hook_never_blocks_ingestion(self) -> None:

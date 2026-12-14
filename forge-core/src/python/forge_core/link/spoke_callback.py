@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from forge_core.link.serialization import proto_to_pydantic
+from forge_core.link.session_label import label
 from forge_core.link.spoke_client import ChannelTls  # noqa: TC001 — runtime default factory
 
 if TYPE_CHECKING:
@@ -109,7 +110,8 @@ class CallbackTarget:
     def to_dict(self) -> dict[str, Any]:
         return {
             "adapter_id": self.adapter_id,
-            "session_id": self.session_id,
+            # the session by its label: its id never leaves the link (FB-459)
+            "session": label(self.session_id),
             "url": self.url,
             "token_set": self.token is not None,
             "registered_at": self.registered_at.isoformat(),
@@ -269,7 +271,11 @@ class WriteDispatcher:
     def register_callback(
         self, adapter_id: str, session_id: str, params: dict[str, str]
     ) -> CallbackTarget | None:
-        """Record the callback URL a spoke sent on ``Configure``."""
+        """Record the callback URL a spoke sent on ``Configure``.
+
+        A new target gets a channel of its own: any channel kept for another target is
+        dropped, whether or not the address is the same (FB-459). A process at the same
+        address may be another process, and a command is meant for one session."""
         url = (params.get(CALLBACK_PARAM) or "").strip()
         if not url:
             if adapter_id in self._targets:
@@ -277,13 +283,9 @@ class WriteDispatcher:
                 self.forget(self._targets[adapter_id].session_id)
             return None
         previous = self._targets.get(adapter_id)
-        if previous is not None and previous.url != url:
-            self._drop_channel(adapter_id)
+        self._drop_channel(adapter_id)
         token = (params.get(CALLBACK_TOKEN_PARAM) or "").strip() or None
         target = CallbackTarget(adapter_id=adapter_id, session_id=session_id, url=url, token=token)
-        channel = self._channels.get(adapter_id)
-        if channel is not None:
-            channel.set_metadata(_callback_metadata(token))
         if previous is not None:
             target.writes, target.succeeded, target.failed = (
                 previous.writes,
@@ -291,7 +293,9 @@ class WriteDispatcher:
                 previous.failed,
             )
         self._targets[adapter_id] = target
-        logger.info("Write-back callback for %s: %s (session %s)", adapter_id, url, session_id)
+        logger.info(
+            "Write-back callback for %s: %s (session %s)", adapter_id, url, label(session_id)
+        )
         return target
 
     def forget(self, session_id: str) -> None:
@@ -318,6 +322,8 @@ class WriteDispatcher:
         try:
             client = await self._client(target)
             response = await client.write(tag_path, value, confirm=confirm)
+        except WriteDispatchError:
+            raise  # refused by name before anything was sent: the session it named has ended
         except Exception as exc:
             target.failed += 1
             target.last_error = f"{type(exc).__name__}: {exc}"
@@ -358,6 +364,8 @@ class WriteDispatcher:
         try:
             client = await self._client(target)
             return await client.discover()
+        except WriteDispatchError:
+            raise
         except Exception as exc:
             target.last_error = f"{type(exc).__name__}: {exc}"
             self._drop_channel(adapter_id)
@@ -411,6 +419,8 @@ class WriteDispatcher:
         try:
             client = await self._client(target)
             return await client.subscribe(tags)
+        except WriteDispatchError:
+            raise
         except Exception as exc:
             target.last_error = f"{type(exc).__name__}: {exc}"
             self._drop_channel(adapter_id)
@@ -421,6 +431,8 @@ class WriteDispatcher:
         try:
             client = await self._client(target)
             return await client.unsubscribe(subscription_id)
+        except WriteDispatchError:
+            raise
         except Exception as exc:
             target.last_error = f"{type(exc).__name__}: {exc}"
             self._drop_channel(adapter_id)
@@ -460,9 +472,23 @@ class WriteDispatcher:
         return target
 
     async def _client(self, target: CallbackTarget) -> SpokeCallbackClient:
+        """A client to ``target``'s callback, over the channel kept for it.
+
+        A channel is kept only for the module's current callback (FB-459). Opening one takes
+        a moment, and the session may end meanwhile, by its goodbye or replaced: a channel that
+        is not the current callback's once it has been opened is closed, and the call is
+        refused ``no_callback``, never sent. A command is sent at most once and is never queued
+        for a later session (D-15)."""
         channel = self._channels.get(target.adapter_id)
         if channel is None:
             channel = await self._channel_factory(target.url)
+            if self._targets.get(target.adapter_id) is not target:
+                await _close_quietly(channel)
+                raise WriteDispatchError(
+                    "no_callback",
+                    f"adapter '{target.adapter_id}' has not advertised '{CALLBACK_PARAM}' "
+                    "(or its session stopped)",
+                )
             channel.set_metadata(_callback_metadata(target.token))
             self._channels[target.adapter_id] = channel
         return SpokeCallbackClient(channel, target.adapter_id, target.session_id)

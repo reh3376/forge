@@ -48,7 +48,9 @@ def test_records_reach_the_hub_while_the_machine_makes_parts(hosted, site_at) ->
             "HEALTHY",
             "OK",
         )
-        assert session["session_id"] == link["session_id"]
+        # the two ends name the session by its label, the same at both: its id is shown at
+        # neither (FB-459)
+        assert session["session"] == link["session"] and "session_id" not in link
         assert session["stats"]["rejected"] == 0 and session["stats"]["accepted"] >= 6
 
 
@@ -162,11 +164,11 @@ def test_records_built_while_the_module_stops_are_all_offered(hosted, site_at, m
 # ---- what the check makes of the two ends of the link, without a hub -----------------------------
 
 
-def _ends(link: dict[str, Any] | None = None, session: Any = None, **later: Any):
+def _ends(link: dict[str, Any] | None = None, hub_end: Any = None, **later: Any):
     """A hub that answers with these two ends; ``later`` changes the link's second answer."""
     base = {
         "state": "linked",
-        "session_id": "s",
+        "session": "s",
         "sent": 40,
         "session_sent": 40,
         "sending": 0,
@@ -177,34 +179,34 @@ def _ends(link: dict[str, Any] | None = None, session: Any = None, **later: Any)
     }
     first = base | (link or {})
     second = first | later
-    hub_end = {
+    hub_session = {
         "adapter_id": "forge-ot",
-        "session_id": "s",
+        "session": "s",
         "records_received": 40,
         "clock_state": "OK",
         "last_error": None,
         "parse_rejected": 0,
         "stats": {"rejected": 0, "failed": 0},
-    } | (session or {})
+    } | (hub_end or {})
     looks = iter([first, second])
 
     def get(path: str, query: dict[str, str]) -> Any:
         if path == "/v1/info":
             return {"ot_module": {"hub_link": next(looks)}}
-        return {"grpc": {"sessions": [hub_end] if session is not False else []}}
+        return {"grpc": {"sessions": [hub_session] if hub_end is not False else []}}
 
     return get
 
 
 def test_two_ends_that_agree_differ_in_nothing() -> None:
     look = line_check.link_differences(_ends())
-    assert (look.found, look.received, look.session_id) == ((), 40, "s")
+    assert (look.found, look.received, look.session) == ((), 40, "s")
     # a batch of five on its way: the hub may already hold it
     assert (
-        line_check.link_differences(_ends(session={"records_received": 45}, sending=5)).found == ()
+        line_check.link_differences(_ends(hub_end={"records_received": 45}, sending=5)).found == ()
     )
     assert (
-        line_check.link_differences(_ends(session={"records_received": 45}, session_sent=45)).found
+        line_check.link_differences(_ends(hub_end={"records_received": 45}, session_sent=45)).found
         == ()
     )
 
@@ -212,7 +214,7 @@ def test_two_ends_that_agree_differ_in_nothing() -> None:
 def test_a_link_that_registered_again_is_compared_on_its_new_session() -> None:
     """Seventeen sent over the link's life, three of them on the session it holds now."""
     look = line_check.link_differences(
-        _ends(link={"sent": 17, "session_sent": 3}, session={"records_received": 3})
+        _ends(link={"sent": 17, "session_sent": 3}, hub_end={"records_received": 3})
     )
     assert look.found == () and look.received == 3
 
@@ -222,25 +224,25 @@ DISAGREE = [
         _ends(link={"state": "refused", "last_failure": "CLOCK_UNMEASURED: refused"}),
         "is refused: CLOCK_UNMEASURED",
     ),
-    (_ends(session=False), "the hub has no session for forge-ot's link"),
-    (_ends(session_id="another"), "registered again while it was looked at"),
-    (_ends(session={"records_received": 12}), "the hub received 12; forge-ot had sent 40"),
-    (_ends(session={"records_received": 41}), "the hub received 41; forge-ot had sent 40"),
+    (_ends(hub_end=False), "the hub has no session for forge-ot's link"),
+    (_ends(session="another"), "registered again while it was looked at"),
+    (_ends(hub_end={"records_received": 12}), "the hub received 12; forge-ot had sent 40"),
+    (_ends(hub_end={"records_received": 41}), "the hub received 41; forge-ot had sent 40"),
     (
-        _ends(session={"records_received": 450}, link={"session_sent": 400, "failures": 1}),
+        _ends(hub_end={"records_received": 450}, link={"session_sent": 400, "failures": 1}),
         "the hub received 450",
     ),
     (
-        _ends(link={"sent": 3, "session_sent": 3}, session={"records_received": 3}),
+        _ends(link={"sent": 3, "session_sent": 3}, hub_end={"records_received": 3}),
         "each of the six signals sends one",
     ),
     (
-        _ends(session={"stats": {"rejected": 2, "failed": 0}}),
+        _ends(hub_end={"stats": {"rejected": 2, "failed": 0}}),
         "did not take every record: {'rejected': 2}",
     ),
-    (_ends(session={"parse_rejected": 1}), "'parse_rejected': 1"),
-    (_ends(session={"clock_state": "REFUSED"}), "holds forge-ot's clock as REFUSED"),
-    (_ends(session={"last_error": "boom"}), "last error for the session: boom"),
+    (_ends(hub_end={"parse_rejected": 1}), "'parse_rejected': 1"),
+    (_ends(hub_end={"clock_state": "REFUSED"}), "holds forge-ot's clock as REFUSED"),
+    (_ends(hub_end={"last_error": "boom"}), "last error for the session: boom"),
     (_ends(dropped_full=7), "dropped 7 records for want of room"),
     (_ends(link={"waiting": 4000}), "4000 records wait on forge-ot's link"),
 ]
@@ -257,7 +259,7 @@ def _a_window(first: dict[str, Any], second: dict[str, Any], received: tuple[int
     looks = {"n": 0}
     base = {
         "state": "linked",
-        "session_id": "s",
+        "session": "s",
         "sent": 1000,
         "session_sent": 1000,
         "sending": 0,
@@ -274,7 +276,7 @@ def _a_window(first: dict[str, Any], second: dict[str, Any], received: tuple[int
             return {"ot_module": {"hub_link": base | (second if late else first)}}
         session = {
             "adapter_id": "forge-ot",
-            "session_id": (second if late else first).get("session_id", "s"),
+            "session": (second if late else first).get("session", "s"),
             "records_received": received[1] if late else received[0],
             "clock_state": "OK",
             "stats": {},
