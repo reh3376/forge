@@ -9,6 +9,7 @@ being held.
 
 from __future__ import annotations
 
+import re
 import shutil
 from typing import TYPE_CHECKING
 
@@ -225,6 +226,10 @@ def test_a_release_that_passes_its_checks_is_approved(tmp_path: Path) -> None:
     assert [r.name for r in releases.hold(where).held] == ["1.0.0", "1.1.0"]
 
 
+#: A colour or style code of a terminal, as the command line's library writes them.
+_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+
+
 @pytest.mark.parametrize("by", ["", "   ", "\u200b", "\u200b\u200d", "\t\n", "--"])
 @pytest.mark.parametrize("command", ["approve", "schema-approve"])
 def test_an_approver_the_readers_would_not_count_is_refused_for_every_document(
@@ -247,7 +252,9 @@ def test_an_approver_the_readers_would_not_count_is_refused_for_every_document(
     )
     result = CliRunner().invoke(app, args)
     assert result.exit_code != 0
-    said = " ".join(result.output.replace("\u2502", " ").split())
+    # The command line's library colours its usage errors wherever GITHUB_ACTIONS is set, and
+    # draws a box around them: the words are read without the colour codes and the box.
+    said = " ".join(_COLOUR.sub("", result.output).replace("\u2502", " ").split())
     assert "at least one letter or digit" in said, said
     assert target.read_bytes() == before
 
