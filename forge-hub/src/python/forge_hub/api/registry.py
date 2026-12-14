@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from forge_core.admission import NOT_ADMITTED
+from forge_core.link.session_label import is_label, label
 from forge_core.models.adapter import AdapterHealth, AdapterManifest, AdapterState
 from forge_hub.admission import Admission, AdmissionRefused, Admissions, shown_id
 from forge_hub.storage.adapter_registry import (
@@ -80,6 +81,9 @@ class AdapterRegistry:
         #: starts empty with the hub, and a module is admitted again, and its agreement made
         #: again, when it registers again (A-25 HS-6); nothing here must outlive the process.
         self._admitted: dict[str, Admission] = {}
+        #: The modules whose admission in this process ended at their goodbye (FB-459): known,
+        #: stopped, and not admitted until they register again. In memory, as the admissions are.
+        self._admitted_before: set[str] = set()
         self._interval = health_persist_interval
         self._now = now or (lambda: datetime.now(UTC))
         self._adapters: dict[str, AdapterManifest] = {}
@@ -102,6 +106,7 @@ class AdapterRegistry:
             raise TypeError(msg)
         manifest = admission.manifest
         self._admitted[manifest.adapter_id] = admission
+        self._admitted_before.discard(manifest.adapter_id)
         self._adapters[manifest.adapter_id] = manifest
         self._state[manifest.adapter_id] = AdapterState.REGISTERED
         self._health[manifest.adapter_id] = AdapterHealth(
@@ -170,15 +175,20 @@ class AdapterRegistry:
         admission = self._admitted.get(adapter_id)
         if admission is not None:
             return admission
-        known = (
-            "it is known from before this start and grants nothing until it registers again"
-            if adapter_id in self._adapters
-            else "it has not registered"
-        )
+        if adapter_id in self._admitted_before:
+            # its goodbye ended its admission with its session (FB-459)
+            known = ": it said goodbye, and grants nothing until it registers again"
+        elif adapter_id in self._adapters:
+            known = (
+                " since it started: it is known from before this start and grants nothing until "
+                "it registers again"
+            )
+        else:
+            known = " since it started: it has not registered"
         # the id as the hub shows it: short and ASCII, whatever was sent (FB-256)
         refused = AdmissionRefused(
             NOT_ADMITTED,
-            f"{shown_id(adapter_id)} is not admitted by this hub since it started: {known}",
+            f"{shown_id(adapter_id)} is not admitted by this hub{known}",
             adapter_id=adapter_id,
             door=door,
         )
@@ -195,6 +205,18 @@ class AdapterRegistry:
         """Register and persist at once (the Register RPC)."""
         self.register(admission)
         await self._persist(admission.adapter_id)
+
+    def said_goodbye(self, admission: Admission) -> None:
+        """The module's goodbye ended the session ``admission`` opened (D-15 T-8, FB-459): the
+        admission ends with it, and the asking doors refuse the module ``not-admitted`` until it
+        registers again, as after the hub's restart. The module stays in the registry, stopped;
+        the hub tells its health next. An admission made since by a newer Register is kept."""
+        adapter_id = admission.adapter_id
+        if self._admitted.get(adapter_id) is admission:
+            del self._admitted[adapter_id]
+            self._admitted_before.add(adapter_id)
+            self._state[adapter_id] = AdapterState.STOPPED
+            self._dirty.add(adapter_id)
 
     async def refused(self, refused: AdmissionRefused, health: AdapterHealth) -> None:
         """Show an admission refusal on a module's health, where it may be shown (FB-256).
@@ -245,8 +267,12 @@ class AdapterRegistry:
             logger.exception("Could not log ingest batch for %s", adapter_id)
 
     async def ingest_log(self, adapter_id: str | None = None, *, limit: int = 100) -> list[dict]:
+        """The ingest log, newest first. Each row names what its batch came under: a session's
+        label, or a pull's name (``backfill``, ``collect``, ``subscription:<id>``). A row
+        stored before FB-459 holds the id of a session that has ended: it is shown as its
+        label, computed here, never as it was stored."""
         rows = await self._store.list_batches(adapter_id, limit=limit)
-        return [row.to_dict() for row in rows]
+        return [{**row.to_dict(), "session_id": _shown(row.session_id)} for row in rows]
 
     async def load(self) -> int:
         """Fill the cache from the store; cached entries win over stored ones.
@@ -347,3 +373,13 @@ class AdapterRegistry:
             "batches_logged": self.batches_logged,
             "pending": len(self._dirty),
         }
+
+
+def _shown(stored: str) -> str:
+    """What the ingest log shows of what a batch came under: a label or a pull's name as it is,
+    anything else (a session id stored before FB-459) as its label."""
+    from forge_hub.link.spoke_pull import is_pull
+
+    if not stored or is_label(stored) or is_pull(stored):
+        return stored
+    return label(stored)

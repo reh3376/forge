@@ -244,15 +244,17 @@ def _link(get: Get) -> dict[str, Any]:
 
 def _session_began(get: Get) -> datetime | None:
     """When forge-ot's link registered the session it holds now, by the hub's clock."""
-    session = _session(get, _link(get).get("session_id"))
+    session = _session(get, _link(get).get("session"))
     created = (session or {}).get("created_at")
     return _moment(created) if created else None
 
 
-def _session(get: Get, session_id: str | None) -> dict[str, Any] | None:
+def _session(get: Get, shown: str | None) -> dict[str, Any] | None:
+    """The hub's session for forge-ot's link: both ends show it by its label, never its id
+    (FB-459)."""
     served = get("/v1/ingest/stats", {}).get("grpc") or {}
     for session in served.get("sessions", []):
-        if session.get("adapter_id") == "forge-ot" and session.get("session_id") == session_id:
+        if session.get("adapter_id") == "forge-ot" and session.get("session") == shown:
             return session
     return None
 
@@ -262,7 +264,7 @@ class Look:
     """Both ends of forge-ot's link at one moment, and what differs between them."""
 
     found: tuple[str, ...]  # empty when the two ends agree
-    session_id: str | None = None
+    session: str | None = None  # the session's label
     received: int = 0  # the hub's count on that session
     failures: int = 0  # the link's count of calls that failed, over its life
     last_failure: str | None = None
@@ -279,9 +281,9 @@ def link_differences(get: Get) -> Look:
     if before.get("state") != "linked":
         why = before.get("cause") or before.get("last_failure") or "no cause given"
         return Look((f"forge-ot's link is {before.get('state')}: {why}",))
-    session = _session(get, before.get("session_id"))
+    session = _session(get, before.get("session"))
     after = _link(get)
-    if after.get("session_id") != before.get("session_id"):
+    if after.get("session") != before.get("session"):
         return Look(("forge-ot's link registered again while it was looked at",))
     if session is None:
         return Look(("the hub has no session for forge-ot's link",))
@@ -316,7 +318,7 @@ def link_differences(get: Get) -> Look:
         )
     return Look(
         tuple(found),
-        session_id=after["session_id"],
+        session=after["session"],
         received=received,
         failures=int(after.get("failures") or 0),
         last_failure=after.get("last_failure"),
@@ -358,7 +360,7 @@ def stage_2(
         sleep(window)
         second = link_differences(get)
         ended = clock()
-        if second.session_id == first.session_id or time.monotonic() >= deadline:
+        if second.session == first.session or time.monotonic() >= deadline:
             break
     found = list(second.found)
     arrived = second.received - first.received

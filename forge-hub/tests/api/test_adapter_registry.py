@@ -17,6 +17,7 @@ from tests.admission_specs import (
 )
 from tests.contract_releases import releases_for_tests
 
+from forge_core.link.session_label import label
 from forge_core.models.adapter import (
     AdapterCapabilities,
     AdapterHealth,
@@ -217,7 +218,8 @@ async def test_hub_restart_remembers_registered_spokes_and_logs_their_batches(
         assert info["store"] == "InMemoryAdapterRegistryStore" and info["persisted"] == 1
         assert [row.adapter_id for row in await store.list_adapters()] == ["forge-mes"]
         log = (await client.get("/v1/adapters/forge-mes/ingest-log")).json()
-        assert len(log) == 1 and log[0]["session_id"] == session_id
+        # the batch under its session's label, never its id (FB-459)
+        assert len(log) == 1 and log[0]["session_id"] == label(session_id)
         assert (log[0]["batch_size"], log[0]["persisted"]) == (2, 2)
         first = (await client.get("/v1/ingest/log", params={"limit": 5})).json()[0]
         assert first["adapter_id"] == "forge-mes"
@@ -236,3 +238,23 @@ async def test_hub_restart_remembers_registered_spokes_and_logs_their_batches(
         assert (await client.get("/v1/adapters/forge-mes/health")).status_code == 200
         assert len((await client.get("/v1/ingest/log")).json()) == 1
         assert (await client.get("/v1/info")).json()["admission"]["refusals"] == {"not-admitted": 1}
+
+
+async def test_the_ingest_log_shows_a_session_by_its_label_never_its_id() -> None:
+    """FB-459: the hub logs a batch under its session's label. A row stored before that holds
+    the id of a session that has ended: it is shown as its label, computed when read, never as
+    it was stored. A pull's name (backfill, collect, a subscription) is shown as it is."""
+    from forge_hub.storage.adapter_registry import IngestBatchRow
+
+    store = InMemoryAdapterRegistryStore()
+    old_id = "a" * 20 + "-" + "B" * 22  # the form of a session id the hub gave
+    kept = [old_id, "backfill", "collect", "subscription:sub-1", label("a session")]
+    for session in kept:
+        await store.log_batch(
+            IngestBatchRow(adapter_id="forge-mes", session_id=session, batch_size=1)
+        )
+    shown = [row["session_id"] for row in await AdapterRegistry(store).ingest_log("forge-mes")]
+    assert sorted(shown) == sorted(
+        [label(old_id), "backfill", "collect", "subscription:sub-1", label("a session")]
+    )
+    assert old_id not in str(shown)

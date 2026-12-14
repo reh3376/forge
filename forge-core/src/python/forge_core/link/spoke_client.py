@@ -37,6 +37,7 @@ from forge_core.link.serialization import (
     spoke_time_to_headers,
     spoke_time_to_proto,
 )
+from forge_core.link.session_label import label
 from forge_core.models.adapter import AdapterManifest, SpokeTime
 from forge_core.models.contextual_record import ContextualRecord
 
@@ -324,7 +325,7 @@ class SpokeClient:
         logger.info(
             "Registered with hub: adapter=%s session=%s",
             manifest.adapter_id,
-            self._session_id,
+            label(self._session_id),
         )
         return self._session_id
 
@@ -580,24 +581,30 @@ class InMemoryChannel(TransportChannel):
 
         if method == "Collect":
             received_at = self._received_at()
-            # Find the session to receive records
-            sessions = list(self._servicer._sessions.values())
-            if not sessions:
-                msg = "No sessions registered"
-                raise RuntimeError(msg)
-            session_id = sessions[-1].session_id
-
+            # As the gRPC door does: the stream names its module and its session, and the call
+            # may use that session; nothing is guessed (FB-292). A refusal is raised by name.
+            headers = dict(metadata or ())
+            session_id = headers.get("x-forge-session-id")
+            check = getattr(self._servicer, "check_session", None)
+            if callable(check):
+                check(headers.get("x-forge-adapter-id"), session_id, None)
             begin = getattr(self._servicer, "begin_ingest", None)
             if callable(begin):
                 # as the wire does: the measurement in the call's headers is the probe,
                 # and a refused spoke's stream is not read (FB-093)
-                await begin(session_id, spoke_time=headers_to_spoke_time(dict(metadata or ())))
+                await begin(session_id, spoke_time=headers_to_spoke_time(headers))
             count = 0
             async for record_dict in records:
                 await self._servicer.receive_record(session_id, record_dict)
                 count += 1
+            message = "OK"
+            end = getattr(self._servicer, "end_of_stream", None)
+            if callable(end):
+                # answered only once what the stream sent is stored, as the door answers it
+                # (T-5, FB-374, FB-459): never before
+                message = str(await end(session_id))
             return self._with_hub_time(
-                {"records_received": count, "success": True, "message": "OK"}, received_at
+                {"records_received": count, "success": True, "message": message}, received_at
             )
         msg = f"Streaming not implemented for method: {method}"
         raise ValueError(msg)

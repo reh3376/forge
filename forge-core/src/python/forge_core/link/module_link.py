@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 from collections import deque
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from forge_core import admission
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError, utc_now
+from forge_core.link.session_label import label
 from forge_core.link.spoke_client import RegistrationRefusedError, SpokeClient
 
 if TYPE_CHECKING:
@@ -108,6 +110,10 @@ class _Session(StrEnum):
 
 class LinkTimeoutError(TimeoutError):
     """The hub gave no answer to a call within the link's deadline."""
+
+
+class LinkClosingError(RuntimeError):
+    """A call the link did not make because it is closing: its goodbye was its last call."""
 
 
 class Client(Protocol):
@@ -232,7 +238,9 @@ class ModuleLink:
         """The link as it stands: for the module's status, its health and the line's check."""
         return {
             "state": self._state.value,
-            "session_id": self._session_id,
+            # the session by its label, as the hub shows it: its id is the only proof of the
+            # session and never leaves the link (FB-459)
+            "session": label(self._session_id) if self._session_id else None,
             "offered": self.counts.offered,
             "sent": self.counts.sent,
             "session_sent": self._session_sent,
@@ -269,7 +277,7 @@ class ModuleLink:
                     await self._call("Health", self._client.health())
                 batch = self._take()
                 if not batch:
-                    self._state = LinkState.LINKED
+                    self._become(LinkState.LINKED)
                     if not await self._work_within(self._keepalive):
                         await self._call("Health", self._client.health())
                     continue
@@ -281,6 +289,10 @@ class ModuleLink:
                 raise
             except Exception as error:
                 self._put_back()
+                if self._closing.is_set():
+                    # the link closed while this call was out, or before it was made: what it
+                    # carried waits again, and the state and the failures stay as close set them
+                    return
                 self._failed(error)
                 if self._waits_for_operator:
                     return  # refused for its admission: no retry until the module restarts
@@ -304,15 +316,25 @@ class ModuleLink:
         self._closing.set()
         self._work.set()
         if self._session is not _Session.NONE:
+            # the goodbye, the link's last call: the hub ends the session at it (FB-459), and
+            # the link's task makes no call after it (_call)
             with contextlib.suppress(Exception):
-                await self._call("Stop", self._client.stop())
+                await asyncio.wait_for(self._client.stop(), timeout=self._call_seconds)
         self._session = _Session.NONE
         self._state = LinkState.CLOSED
 
     # -- internals -----------------------------------------------------------------------
 
     async def _call(self, name: str, call: Awaitable[Any]) -> Any:
-        """One call to the hub, with its deadline: a hub that says nothing is a failure."""
+        """One call to the hub, with its deadline: a hub that says nothing is a failure.
+
+        Once the link is closing it makes no call: the call is not begun, and the link's task
+        ends (FB-459). A call already out when the link began closing is answered as it comes.
+        """
+        if self._closing.is_set():
+            if inspect.iscoroutine(call):
+                call.close()  # never begun: nothing of it reached the hub
+            raise LinkClosingError(f"the link is closing: {name} is not made")
         try:
             return await asyncio.wait_for(call, timeout=self._call_seconds)
         except TimeoutError as error:
@@ -335,10 +357,20 @@ class ModuleLink:
             await self._call("Configure", self._client.configure({}))
             await self._call("Start", self._client.start())
             self._session = _Session.READY
-            self._state = LinkState.LINKED
-            logger.info(
-                "%s is linked to its hub (session %s)", self.manifest.adapter_id, self._session_id
-            )
+            if self._become(LinkState.LINKED):
+                logger.info(
+                    "%s is linked to its hub (session %s)",
+                    self.manifest.adapter_id,
+                    label(self._session_id or ""),
+                )
+
+    def _become(self, state: LinkState) -> bool:
+        """The link's state as its task sees it. Once the link is closing only ``close`` sets
+        it: an answer that comes after does not open a closed link again. True when set."""
+        if self._closing.is_set():
+            return False
+        self._state = state
+        return True
 
     def _take(self) -> list[ContextualRecord]:
         """The next batch, out of the outbox while it is being sent."""
@@ -354,7 +386,8 @@ class ModuleLink:
         self._session_sent += len(batch)
         self.counts.batches += 1
         self._last_sent_at = self._clock()
-        self._state = LinkState.LINKED
+        # a batch the hub took after the goodbye is counted as sent; the link stays closed
+        self._become(LinkState.LINKED)
 
     def _put_back(self) -> None:
         """A batch that was not delivered waits again, ahead of what came after it."""
@@ -377,7 +410,7 @@ class ModuleLink:
         self._last_failure = f"{cause}: {error}" if cause else f"{type(error).__name__}: {error}"
         self._last_failure_at = self._clock()
         self._refusal_cause = cause if refused else None
-        self._state = LinkState.REFUSED if refused else LinkState.UNREACHABLE
+        self._become(LinkState.REFUSED if refused else LinkState.UNREACHABLE)
         # the reaction the hub's answer carries, coerced where the answer was read (a reaction
         # this module does not know is stop: it fails closed); the list's own only when it
         # carries none
@@ -412,7 +445,13 @@ class ModuleLink:
         logger.warning("%s: link to the hub: %s", self.manifest.adapter_id, self._last_failure)
 
     async def _work_within(self, seconds: float) -> bool:
-        """Wait for a record, at most ``seconds``. True when there is one."""
+        """Wait for a record, at most ``seconds``. True when there is one.
+
+        A closed link does not wait (FB-459): ``close`` wakes this wait, but an answer that
+        came after it (a Start, say) may have put the link back here with the wake-up taken,
+        and the task would then sit out a whole keepalive."""
+        if self._closing.is_set():
+            return False
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._work.wait(), timeout=seconds)
         return bool(self._waiting) and not self._closing.is_set()

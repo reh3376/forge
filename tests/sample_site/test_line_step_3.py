@@ -115,9 +115,9 @@ def _hub(
         if store is None
         else store
     )
-    link = {"sent": count if sent is None else sent, "session_id": "s"}
+    link = {"sent": count if sent is None else sent, "session": "s"}
     sessions = (
-        [{"adapter_id": "forge-ot", "session_id": "s", "created_at": session_began.isoformat()}]
+        [{"adapter_id": "forge-ot", "session": "s", "created_at": session_began.isoformat()}]
         if session_began is not None
         else []
     )

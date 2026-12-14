@@ -32,6 +32,7 @@ from forge_core.link.serialization import (
     proto_to_pydantic,
     pydantic_to_proto,
 )
+from forge_core.link.session_label import label
 from forge_core.models.adapter import (
     AdapterHealth,
     AdapterManifest,
@@ -54,6 +55,9 @@ SESSION_REPLACED = "SESSION_REPLACED"
 SESSION_UNKNOWN = "SESSION_UNKNOWN"
 SESSION_MISSING = "SESSION_MISSING"
 SESSION_PEER_MISMATCH = "SESSION_PEER_MISMATCH"
+#: A session ended by its module's goodbye (D-15 T-8, FB-459): kept among the session events on
+#: status. It is no refusal, so it is not counted with them.
+SESSION_ENDED = "SESSION_ENDED"
 
 
 def is_unguessable_session_id(session_id: str, module: str) -> bool:
@@ -91,6 +95,12 @@ class AdapterSession:
     peer: str | None = None
     #: The hub's monotonic time of the session's last call.
     last_seen: float = 0.0
+    #: Whether a call has found the session since its Register (FB-459). A session no call has
+    #: used is replaced at once by a Register of the same instance: a module whose Register was
+    #: answered after it stopped waiting, or that stopped before its first call, comes back
+    #: without waiting for the session to go stale. In this process's memory only, as every
+    #: session is (A-25 HS-6): a session is made again at the module's next Register.
+    used: bool = False
     #: The instance that opened the session (D-15 T-4 as amended: a session belongs to an
     #: instance) and what the hub agreed with it at Register (T-3). In this process's memory
     #: only, as every session is: the agreement is made again at the module's next Register.
@@ -134,12 +144,15 @@ class AdapterServiceServicer(ABC):
     # ── Session management ────────────────────────────────────────────────
 
     def _get_session(self, adapter_id: str, session_id: str) -> AdapterSession:
-        """Look up a session, raising ValueError if not found; a found session is touched."""
+        """Look up a session, raising ValueError if not found; a found session is touched and
+        is used from then on (FB-459). Every call but Register finds its session here."""
         session = self._sessions.get(session_id)
         if session is None or session.adapter_id != adapter_id:
-            msg = f"No session '{session_id}' for adapter '{adapter_id}'"
+            # the session by its label: an id is never told back or kept (FB-459)
+            msg = f"No session {label(session_id)} for adapter '{adapter_id}'"
             raise SessionRefusedError(SESSION_UNKNOWN, msg)
         session.last_seen = self.monotonic()
+        session.used = True
         return session
 
     def check_session(
@@ -167,22 +180,44 @@ class AdapterServiceServicer(ABC):
         return session
 
     def _note_session_event(
-        self, adapter_id: str, cause: str, message: str, *, instance_id: str | None = None
+        self,
+        adapter_id: str,
+        cause: str,
+        message: str,
+        *,
+        instance_id: str | None = None,
+        session: AdapterSession | None = None,
     ) -> None:
         """Count and keep a refused or replaced session, for status and the API, with the
         instance it concerns when one is known (T-4 as amended)."""
         self.session_refusals[cause] = self.session_refusals.get(cause, 0) + 1
+        self._keep_session_event(
+            adapter_id, cause, message, instance_id=instance_id, session=session
+        )
+        logger.warning("Session %s for %s: %s", cause, adapter_id or "?", message)
+
+    def _keep_session_event(
+        self,
+        adapter_id: str,
+        cause: str,
+        message: str,
+        *,
+        instance_id: str | None,
+        session: AdapterSession | None = None,
+    ) -> None:
+        """Keep one event of a module's sessions in the bounded list status shows: the session
+        it concerns by its label, never its id (FB-459)."""
         self.session_events.append(
             {
                 "at": self.clock().isoformat(),
                 "adapter_id": adapter_id,
                 "instance_id": instance_id,
+                "session": label(session.session_id) if session is not None else None,
                 "cause": cause,
                 "message": message,
             }
         )
         del self.session_events[:-50]
-        logger.warning("Session %s for %s: %s", cause, adapter_id or "?", message)
 
     def describe_sessions(self) -> dict[str, Any]:
         """Open sessions, refusals and replacements by cause, for ``/v1/info`` (FB-292)."""
@@ -192,10 +227,14 @@ class AdapterServiceServicer(ABC):
             "open": [
                 {
                     "adapter_id": s.adapter_id,
+                    # the session by its label: its id never leaves the link (FB-459)
+                    "session": label(s.session_id),
                     "instance_id": s.instance_id,
                     "agreement": s.agreement.describe() if s.agreement is not None else None,
                     "bound_to_peer": s.peer is not None,
                     "active": now - s.last_seen < self.stale_seconds,
+                    # a session no call has used is replaced by a Register of its own instance
+                    "used": s.used,
                 }
                 for s in self._sessions.values()
             ],
@@ -203,9 +242,57 @@ class AdapterServiceServicer(ABC):
             "recent": list(self.session_events[-10:]),
         }
 
+    async def _end_session(self, session: AdapterSession) -> None:
+        """The one way a session ends, by its module's goodbye or replaced by a new Register
+        (D-15 T-8, FB-459): it is gone, with all that is kept for it, so a later call that names
+        it is ``SESSION_UNKNOWN`` and nothing is taken under it. A module's link answers that by
+        registering again; a closing link ignores it."""
+        self._sessions.pop(session.session_id, None)
+        self._record_queues.pop(session.session_id, None)
+        await self.on_session_ended(session)
+
+    async def on_session_ended(self, session: AdapterSession) -> None:
+        """Hook: a session ended; what a subclass keeps for it goes with it."""
+        logger.debug("Session %s of %s ended", label(session.session_id), session.adapter_id)
+
     async def on_session_replaced(self, session: AdapterSession) -> None:
-        """Hook: a stale session was replaced by a new Register for its module."""
-        logger.debug("Session %s of %s replaced", session.session_id[:8], session.adapter_id)
+        """Hook: a session that has ended (:meth:`on_session_ended`) was replaced by a new
+        Register for its module."""
+        logger.debug("Session %s of %s replaced", label(session.session_id), session.adapter_id)
+
+    def _replaceable(
+        self,
+        session: AdapterSession,
+        now: float,
+        *,
+        peer: str | None,
+        instance_id: str | None,
+    ) -> str | None:
+        """Why a Register may replace the module's ``session``, or None: the session keeps it
+        out (FB-292, FB-459).
+
+        A session with no call for ``stale_seconds`` is stale: its module has gone quiet. Under
+        mutual TLS the same certificate identity is the same module: it may replace its own
+        session at once (a quick restart). A session no call has used since its Register may be
+        replaced at once by a Register of the instance that opened it, and of the same
+        certificate identity when the session has one: its module never saw the answer, or
+        stopped before its first call. The instance id is a claim, not an identity: it never
+        lets a caller replace a used session (that waits for machine identity, D-21, FB-385),
+        it never beats a certificate, and a Register that presents none replaces no unused
+        session. Every other caller waits until the session is stale."""
+        quiet = now - session.last_seen
+        if quiet >= self.stale_seconds:
+            return f"stale, no call for {quiet:.0f} s"
+        if peer is not None and session.peer == peer:
+            return "the same certificate identity registered again"
+        if (
+            not session.used
+            and instance_id is not None
+            and session.instance_id == instance_id
+            and (session.peer is None or session.peer == peer)
+        ):
+            return "never used since its Register, and the same instance registered again"
+        return None
 
     # ── Control plane ─────────────────────────────────────────────────────
 
@@ -241,46 +328,43 @@ class AdapterServiceServicer(ABC):
         peer: str | None,
         agreement: Agreement | None = None,
     ) -> dict[str, Any]:
-        """Open the module's one session (T-4), unless it has an active one (FB-292)."""
+        """Open the module's one session (T-4), unless a session of it keeps the Register out
+        (FB-292, FB-459: :meth:`_replaceable`); what it replaces ends and is recorded."""
         adapter_id = manifest.adapter_id
         instance_id = agreement.instance_id if agreement is not None else None
         now = self.monotonic()
-        existing = [s for s in self._sessions.values() if s.adapter_id == adapter_id]
-        # Under mutual TLS the same certificate identity is the same module: it may replace
-        # its own active session at once (a quick restart). Any other caller waits until
-        # the session is stale.
-        active = [
-            s
-            for s in existing
-            if now - s.last_seen < self.stale_seconds and (peer is None or s.peer != peer)
+        existing = [
+            (s, self._replaceable(s, now, peer=peer, instance_id=instance_id))
+            for s in self._sessions.values()
+            if s.adapter_id == adapter_id
         ]
-        if active:
-            age = now - max(s.last_seen for s in active)
+        keeping_out = [s for s, why in existing if why is None]
+        if keeping_out:
+            session = max(keeping_out, key=lambda s: s.last_seen)
+            # One wording to the refused caller, the age only: it is not told whether the
+            # session is used, another instance's or another certificate's (FB-459). The
+            # hub's own event says which, for its status.
             message = (
-                f"{SESSION_ACTIVE}: '{adapter_id}' already has an active session (its last "
-                f"call {age:.0f} s ago, under {self.stale_seconds} s); a second Register is "
-                "refused while it is active, so no caller can take over a running module "
-                "(FB-292)"
+                f"{SESSION_ACTIVE}: '{adapter_id}' already has an active session (last heard "
+                f"{now - session.last_seen:.0f} s ago, under {self.stale_seconds} s); a second "
+                "Register is refused while it is active, so no caller can take over a running "
+                "module (FB-292)"
             )
-            self._note_session_event(adapter_id, SESSION_ACTIVE, message, instance_id=instance_id)
+            kept = (
+                f"{message}. Held by the session of instance "
+                f"{session.instance_id or 'not presented'}, "
+                f"{'used' if session.used else 'never used'}"
+                f"{', bound to a certificate' if session.peer is not None else ''}"
+            )
+            self._note_session_event(
+                adapter_id, SESSION_ACTIVE, kept, instance_id=instance_id, session=session
+            )
             return {
                 "accepted": False,
                 "message": message,
                 "session_id": "",
                 "refusal_cause": SESSION_ACTIVE,
             }
-        for stale in existing:
-            self._sessions.pop(stale.session_id, None)
-            self._record_queues.pop(stale.session_id, None)
-            self._note_session_event(
-                adapter_id,
-                SESSION_REPLACED,
-                f"{SESSION_REPLACED}: the stale session of '{adapter_id}' (instance "
-                f"{stale.instance_id or 'not presented'}, no call for "
-                f"{now - stale.last_seen:.0f} s) was replaced by a new Register (FB-292)",
-                instance_id=instance_id,
-            )
-            await self.on_session_replaced(stale)
         # Unguessable: a session id is the only proof of a session on an unauthenticated link.
         session_id = secrets.token_urlsafe(32)
 
@@ -293,15 +377,32 @@ class AdapterServiceServicer(ABC):
             instance_id=instance_id,
             agreement=agreement,
         )
+        # The new session stands before anything is awaited, and the one it replaces (at most
+        # one: T-4) is out of the maps before its hooks are awaited: no caller ever sees two
+        # sessions of one module.
         self._sessions[session_id] = session
         self._record_queues[session_id] = asyncio.Queue()
+        for old, why in existing:
+            self._note_session_event(
+                adapter_id,
+                SESSION_REPLACED,
+                f"{SESSION_REPLACED}: the session of '{adapter_id}' (instance "
+                f"{old.instance_id or 'not presented'}, "
+                f"{'used' if old.used else 'never used'}, no call for "
+                f"{now - old.last_seen:.0f} s) was replaced by a new Register: {why} "
+                "(FB-292, FB-459)",
+                instance_id=instance_id,
+                session=old,
+            )
+            await self._end_session(old)
+            await self.on_session_replaced(old)
         await self.on_adapter_registered(session)
 
         logger.info(
-            "Adapter registered: %s (instance %s, session: %s)",
+            "Adapter registered: %s (instance %s, session %s)",
             manifest.adapter_id,
             instance_id or "not presented",
-            session_id,
+            label(session_id),
         )
         return {"accepted": True, "message": "OK", "session_id": session_id}
 
@@ -338,17 +439,28 @@ class AdapterServiceServicer(ABC):
         session_id: str,
         graceful: bool = True,
     ) -> dict[str, Any]:
-        """Graceful shutdown."""
+        """The module's goodbye (D-15 T-8): its session ends and is gone (FB-459), recorded as
+        ``SESSION_ENDED``, before anything is awaited, so a caller that stops waiting for the
+        answer cannot leave the session standing. A later call that names it, a second Stop
+        too, is ``SESSION_UNKNOWN``, and the module may register again at once.
+
+        The goodbye stores nothing (FB-459): what the hub answered as taken was stored before
+        its answer, and what is still buffered belongs to a stream not yet answered, which is
+        refused and which its module sends again under its next session. ``records_flushed``
+        is what the goodbye stored: always 0. ``graceful`` changes nothing."""
+        del graceful
         session = self._get_session(adapter_id, session_id)
-        session.started = False
-        session.state = AdapterState.STOPPED
-        flushed = 0
-        if graceful:
-            q = self._record_queues.get(session_id)
-            if q:
-                flushed = q.qsize()
-        logger.info("Adapter stopped: %s (flushed %d)", adapter_id, flushed)
-        return {"success": True, "message": "Stopped", "records_flushed": flushed}
+        self._keep_session_event(
+            adapter_id,
+            SESSION_ENDED,
+            f"{SESSION_ENDED}: the session of '{adapter_id}' (instance "
+            f"{session.instance_id or 'not presented'}) ended by its goodbye (D-15 T-8, FB-459)",
+            instance_id=session.instance_id,
+            session=session,
+        )
+        await self._end_session(session)
+        logger.info("Adapter stopped: %s (session %s)", adapter_id, label(session_id))
+        return {"success": True, "message": "Stopped", "records_flushed": 0}
 
     async def health(
         self,
@@ -390,7 +502,7 @@ class AdapterServiceServicer(ABC):
         record = proto_to_pydantic(record_dict, "ContextualRecord")
         q = self._record_queues.get(session_id)
         if q is None:
-            msg = f"No record queue for session '{session_id}'"
+            msg = f"No record queue for session {label(session_id)}"
             raise ValueError(msg)
 
         await q.put(record)

@@ -704,6 +704,8 @@ class Seen:
     last: Any = None  # the module's last refusal as the hub keeps it
     health: Any = None
     shown: Any = None  # what /v1/info says of the hosted module
+    #: the registry still holds it as admitted after its link's goodbye (FB-459: never)
+    admitted_after_goodbye: bool = False
 
 
 def a_record(manifest: AdapterManifest, n: int = 0) -> ContextualRecord:
@@ -929,11 +931,14 @@ async def run_grpc(restored: bool, folder: Path, monkeypatch) -> dict[str, Seen]
             else:
                 await _settle(lambda: link.status()["failures"] >= 2)
             status = {**link.status(), "ended_by_itself": task.done()}
+            # what the door did, seen while the module runs: its goodbye ends its admission
+            # with its session (FB-459), and after it no module is admitted
+            result = _seen_on(registry, manifest.adapter_id, sink)
             await link.close(drain_seconds=0)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             await channel.close()
-            result = _seen_on(registry, manifest.adapter_id, sink)
+            result.admitted_after_goodbye = registry.admission(manifest.adapter_id) is not None
             result.cause = status["refusal_cause"]
             result.link = status
             seen[name] = result
@@ -1085,6 +1090,8 @@ def judge(
         # L1: in the registry, and records of it taken, only with an admission in this process
         if got.in_registry != admitted:
             wrong.append(f"{where}: in the registry {got.in_registry}, admitted {admitted}")
+        if got.admitted_after_goodbye:
+            wrong.append(f"{where}: still admitted after its goodbye")
         if not admitted and got.records:
             wrong.append(f"{where}: {got.records} record(s) taken without an admission")
         if admitted and door in MOVES_RECORDS and not got.records:

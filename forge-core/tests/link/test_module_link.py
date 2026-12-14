@@ -15,6 +15,7 @@ import pytest
 from forge_core import admission
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError
 from forge_core.link.module_link import LinkState, LinkTimeoutError, ModuleLink, refusal_cause
+from forge_core.link.session_label import label
 from forge_core.link.spoke_client import RegistrationRefusedError
 
 if TYPE_CHECKING:
@@ -53,6 +54,8 @@ class Hub:
         answer = answers.pop(0) if answers else None
         if answer == "silence":
             await asyncio.Event().wait()  # the hub never answers this call
+        if isinstance(answer, asyncio.Future):
+            answer = await answer  # the hub answers when the test says, with what it says
         if answer is not None:
             raise answer
 
@@ -77,6 +80,7 @@ class Client:
 
     async def health(self) -> dict[str, Any]:
         self.hub.calls.append("health")
+        await self.hub.next("health")
         return {}
 
     async def stop(self, graceful: bool = True) -> int:
@@ -147,7 +151,9 @@ async def test_it_registers_once_then_sends_in_batches_in_order(running) -> None
 
     assert hub.calls == ["register", "configure", "start", "stream [1, 2]", "stream [3]"]
     status = link.status()
-    assert (status["state"], status["session_id"]) == ("linked", "session-1")
+    # the session by its label, as the hub shows it: its id never leaves the link (FB-459)
+    assert (status["state"], status["session"]) == ("linked", label("session-1"))
+    assert "session_id" not in status
     assert (status["offered"], status["waiting"], status["dropped_full"]) == (3, 0, 0)
     assert (status["batches"], status["registrations"], status["failures"]) == (2, 1, 0)
     assert (status["session_sent"], status["sending"]) == (3, 0)
@@ -166,7 +172,7 @@ async def test_a_registration_the_hub_rejects_is_shown_and_tried_again(running) 
 
     assert [s["state"] for s in seen] == ["refused", "refused"]
     assert "no time governance" in seen[0]["last_failure"]
-    assert seen[0]["waiting"] == 1 and seen[0]["session_id"] is None
+    assert seen[0]["waiting"] == 1 and seen[0]["session"] is None
     assert hub.calls.count("register") == 3 and hub.delivered == [1]
     assert link.status()["state"] == "linked" and link.status()["failures"] == 2
 
@@ -273,7 +279,7 @@ async def test_a_session_the_hub_no_longer_knows_is_registered_again(running) ->
     assert hub.delivered == [1, 2, 3]  # the batch the hub refused went up again, in its place
     assert hub.calls.count("register") == 2 and hub.clients == 1
     status = link.status()
-    assert (status["session_id"], status["registrations"]) == ("session-2", 2)
+    assert (status["session"], status["registrations"]) == (label("session-2"), 2)
     assert (status["sent"], status["session_sent"]) == (3, 2)  # two of them on the new session
     assert status["last_failure"].startswith("SESSION_UNKNOWN")
 
@@ -371,6 +377,101 @@ async def test_a_stop_lets_what_waits_go_up_and_then_says_goodbye(running) -> No
     assert hub.delivered == [1, 2, 3] and hub.calls[-1] == "stop"
     status = link.status()
     assert (status["state"], status["waiting"], status["sent"]) == ("closed", 0, 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_health", ["answered", "SESSION_UNKNOWN"])
+async def test_a_link_that_closes_says_goodbye_last_and_ends_closed(running, late_health) -> None:
+    """The hub ends the session at the module's goodbye (FB-459), so the goodbye is the link's
+    last call: no keepalive follows it, and the link ends closed with no failure counted. It
+    used to send one more Health once close woke it; a hub that had ended the session answered
+    it SESSION_UNKNOWN, which counted a failure and turned the closed link to refused."""
+    hub = Hub()
+    if late_health == "SESSION_UNKNOWN":
+        hub.answers["health"] = [HubRefusedError("SESSION_UNKNOWN")]
+    link = running(_link(hub))
+    await _until(lambda: link.status()["state"] == "linked")
+
+    await link.close(drain_seconds=0)
+    await asyncio.sleep(0.05)  # the link's task runs on, as it does until its owner ends it
+
+    assert hub.calls == ["register", "configure", "start", "stop"]
+    status = link.status()
+    assert (status["state"], status["failures"], status["last_failure"]) == ("closed", 0, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["SESSION_UNKNOWN", "taken"])
+async def test_a_batch_at_the_hub_when_the_link_closes_is_answered_after_the_goodbye(
+    running, answer
+) -> None:
+    """The link gives up draining with a batch still at the hub, says goodbye, and the hub
+    answers the batch afterwards. Since FB-459 the hub ended the session at the goodbye and
+    refuses the batch SESSION_UNKNOWN: it waits again, shown on the status, and is not counted
+    as a failure of a closed link. Or the hub took it before it read the goodbye: it is sent.
+    Either way the link stays closed. It used to turn refused, with a failure, or linked."""
+    hub = Hub()
+    later = asyncio.get_running_loop().create_future()
+    hub.answers["stream"] = [later]
+    link = running(_link(hub))
+    await _until(lambda: link.status()["state"] == "linked")
+    link.offer(1)
+    await _until(lambda: link.status()["sending"] == 1)
+
+    await link.close(drain_seconds=0.05)  # gives up: the batch is still at the hub
+    later.set_result(HubRefusedError("SESSION_UNKNOWN") if answer == "SESSION_UNKNOWN" else None)
+    await asyncio.sleep(0.05)
+
+    assert hub.calls == ["register", "configure", "start", "stream [1]", "stop"]
+    status = link.status()
+    assert (status["state"], status["failures"], status["last_failure"]) == ("closed", 0, None)
+    taken = answer == "taken"
+    assert (status["sending"], status["waiting"], status["sent"]) == (0, int(not taken), int(taken))
+    assert hub.delivered == ([1] if taken else [])
+
+
+@pytest.mark.asyncio
+async def test_a_link_closed_while_its_register_is_out_makes_no_call_after_it(running) -> None:
+    """The module stops while its Register is out: there is no session to say goodbye to, and
+    when the hub's answer comes no Configure or Start follows it. The hub is left holding an
+    unused session of this instance: by FB-459's rule the module's next Register replaces it at
+    once, and no call of this link ever reached it. The status names it, and the link stays
+    closed. It used to configure and start that session, and show the closed link as linked."""
+    hub = Hub()
+    later = asyncio.get_running_loop().create_future()
+    hub.answers["register"] = [later]
+    link = running(_link(hub))
+    await _until(lambda: hub.calls == ["register"])
+
+    await link.close(drain_seconds=0)
+    later.set_result(None)  # the hub opens the session and answers after the module closed
+    await asyncio.sleep(0.05)
+
+    assert hub.calls == ["register"]
+    status = link.status()
+    assert (status["state"], status["failures"]) == ("closed", 0)
+    assert (status["registrations"], status["session"]) == (1, label("session-1"))
+
+
+@pytest.mark.asyncio
+async def test_a_closed_link_ends_at_once_whatever_was_out() -> None:
+    """FB-459 (found by review): the link closes while its Start is out, with an hour's
+    keepalive. When the hub answers the Start, the link's task ends at once: it begins no call
+    and does not wait out the keepalive. It used to come back to its idle wait with close's
+    wake-up taken, and sat out the whole keepalive before it ended."""
+    hub = Hub()
+    later = asyncio.get_running_loop().create_future()
+    hub.answers["start"] = [later]
+    link = _link(hub, keepalive_seconds=3600)
+    task = asyncio.create_task(link.run())
+    await _until(lambda: "start" in hub.calls)
+
+    await link.close(drain_seconds=0)
+    later.set_result(None)  # the hub answers the Start after the goodbye
+    await asyncio.wait_for(task, 1)  # ended at once
+
+    assert hub.calls == ["register", "configure", "start", "stop"]
+    assert (link.status()["state"], link.status()["failures"]) == ("closed", 0)
 
 
 @pytest.mark.asyncio

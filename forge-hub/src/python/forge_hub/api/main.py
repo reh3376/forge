@@ -490,6 +490,8 @@ def create_app(
                     on_refused=registry.refused,
                     write_dispatcher=dispatcher,
                     ingest_log=registry.log_batch,
+                    # a goodbye ends the module's admission with its session (FB-459)
+                    on_goodbye=registry.said_goodbye,
                 )
                 runtime["servicer"] = servicer
                 grpc_server = GrpcServer(

@@ -57,13 +57,21 @@ async def test_token_is_registered_masked_and_sent_as_metadata() -> None:
     assert (await dispatcher.write("forge-mes", "t", 1)).success
     assert channels[0].metadata == [(CALLBACK_TOKEN_HEADER, "tok-1")]
 
-    # Re-Configure on the same URL rotates the token on the live channel.
+    # A new session on the same URL is another target, and the process there may be another
+    # process: the channel kept for the old one is dropped, and the next call opens a channel
+    # of its own that carries the new token (FB-459). It used to rotate the token on the old
+    # channel and go on using it.
     dispatcher.register_callback(
         "forge-mes", "sess-2", {CALLBACK_PARAM: "mes-backend:50052", CALLBACK_TOKEN_PARAM: "tok-2"}
     )
-    assert channels[0].metadata == [(CALLBACK_TOKEN_HEADER, "tok-2")]
+    await asyncio.sleep(0)  # the dropped channel is closed
+    assert channels[0]._closed is True
+    assert (await dispatcher.write("forge-mes", "t", 2)).success
+    assert len(channels) == 2 and channels[1].metadata == [(CALLBACK_TOKEN_HEADER, "tok-2")]
     dispatcher.register_callback("forge-mes", "sess-3", {CALLBACK_PARAM: "mes-backend:50052"})
-    assert channels[0].metadata == [] and dispatcher.target_for("forge-mes").token is None
+    assert (await dispatcher.write("forge-mes", "t", 3)).success
+    assert len(channels) == 3 and channels[2].metadata == []
+    assert dispatcher.target_for("forge-mes").token is None
     await dispatcher.close()
 
 

@@ -41,6 +41,7 @@ from forge_core.link.proto_bridge import (
     proto_to_spoke_time,
 )
 from forge_core.link.serialization import headers_to_spoke_time
+from forge_core.link.session_label import label
 from forge_core.models.adapter import HubTime
 from forge_core.proto_gen.forge.v1 import adapter_pb2 as adapter_msg
 from forge_core.proto_gen.forge.v1 import adapter_service_pb2 as service_msg
@@ -376,7 +377,7 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
             logger.info(
                 "Ingest stream completed: %d records from session %s (%s)",
                 count,
-                session_id,
+                label(session_id or ""),
                 message,
             )
             return service_msg.IngestResponse(
@@ -385,12 +386,17 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
                 message=message,
                 hub_time=self._hub_time(received_at),
             )
+        except SessionRefusedError as exc:
+            # The session ended while the stream was open, by its module's goodbye or replaced
+            # (FB-459): nothing of the stream is taken, and the cause is named, never INTERNAL.
+            self._refuse_session(context, exc)
+            return service_msg.IngestResponse(records_received=0, success=False, message=str(exc))
         except ClockRefusedError as exc:
             # A refusal, not a fault (one-clock record P-5): FAILED_PRECONDITION, so no
             # client can take it for delivery, with the cause by name in the trailer.
             # The spoke's Health and Register still return the hub's time, so it goes on
             # measuring and is readmitted after three good probes.
-            logger.warning("Ingest from session %s refused: %s", session_id, exc)
+            logger.warning("Ingest from session %s refused: %s", label(session_id or ""), exc)
             context.set_trailing_metadata(((REFUSAL_CAUSE_HEADER, exc.cause),))
             context.set_code(grpc.StatusCode.FAILED_PRECONDITION)
             context.set_details(str(exc))
@@ -405,7 +411,7 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
             # the stream is taken: UNAVAILABLE with the cause by name, and the module keeps
             # the batch and sends it again. What was stored before the fault is held
             # already when it comes again.
-            logger.error("Ingest from session %s not stored: %s", session_id, exc)
+            logger.error("Ingest from session %s not stored: %s", label(session_id or ""), exc)
             context.set_trailing_metadata(((REFUSAL_CAUSE_HEADER, STORAGE_UNAVAILABLE),))
             context.set_code(grpc.StatusCode.UNAVAILABLE)
             context.set_details(f"{STORAGE_UNAVAILABLE}: {exc}")

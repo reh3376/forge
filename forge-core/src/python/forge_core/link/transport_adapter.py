@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from forge_core.adapter.interface import AdapterBase
 from forge_core.agreement import Presentation
 from forge_core.clock import ClockRefusedError, utc_now
+from forge_core.link.session_label import label
 from forge_core.link.spoke_client import SpokeClient, TransportChannel
 
 if TYPE_CHECKING:
@@ -82,9 +83,9 @@ class GrpcTransportAdapter:
             self._refused(exc)
             raise
         logger.info(
-            "Transport registered adapter %s (session: %s)",
+            "Transport registered adapter %s (session %s)",
             self.adapter_id,
-            session_id,
+            label(session_id),
         )
         return session_id
 
