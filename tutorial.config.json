@@ -3,6 +3,7 @@
   "deck": "docs/tutorial.md",
   "output": "build/tutorial-static",
   "title": "Forge Platform Tutorial",
+  "iconPath": "docs/assets/icons/favicon.ico",
   "acronyms": {
     "expandCount": 1,
     "extra": {

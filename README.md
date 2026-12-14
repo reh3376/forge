@@ -1,5 +1,10 @@
 # Forge
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/icons/appicon-forge-dark.svg">
+  <img src="docs/assets/icons/appicon-forge-light.svg" alt="The Forge icon: an anvil with a signal settling across it" width="96" height="96">
+</picture>
+
 **Forge is the industrial data operations platform for a manufacturing enterprise.** It connects the operational systems a plant runs on (SCADA and PLCs, MES, WMS, CMMS, ERP, QMS, historians, network management, lab and scanner devices), turns their output into one governed record type with manufacturing context attached, curates that into decision-quality data products, and renders every operator and management interface from declarative specifications.
 
 The primary objective, in the owner's words: "Forge is first and foremost a manufacturing sector solution for properly deployed digital infrastructure. The primary objective of the Forge framework is to create the digital infrastructure necessary to quantifiably increase the likelihood of making better decisions at all levels of the business, by reliably and chronologically collecting, governing, storing, curating and serving data and information from the systems which generate it to the systems that request access; with the additional requirement to allow for the quick and effective incorporation of new and emerging technologies as they become relevant to the business's needs." What it is held to is in [`docs/VISION.md`](docs/VISION.md) §1.

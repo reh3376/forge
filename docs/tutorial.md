@@ -2396,6 +2396,7 @@ note:
 | change the transport or the proto | `docs/decisions/transport-contract.md` |
 | read a signed decision | `docs/decisions/` |
 | understand why things are the way they are | `docs/PRINCIPLES.md` |
+| use the Forge icon | `docs/assets/icons/` (light, dark and a one-colour version; its `README.md` says which is for what) |
 
 End of the path. **[Return to the landing fork ↑](#landing-fork)** · **[Continue to the End User path ↓](#end-user-path)**
 
