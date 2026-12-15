@@ -327,6 +327,8 @@ class HubIngestServicer(AdapterServiceServicer):
             round_trip_seconds=round_trip,
             measured_at=measured_at,
             first_contact=first_contact,
+            # a measurement the request reported that the hub could not read (FB-517)
+            not_taken=spoke_time.not_taken if spoke_time is not None else None,
         )
         if probe.fresh and offset is not None and round_trip is not None:
             self.pipeline.offsets.observe_exchange(

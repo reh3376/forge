@@ -443,11 +443,15 @@ def spoke_time_to_proto(spoke_time: SpokeTime) -> adapter_msg.SpokeTime:
 
 
 def proto_to_spoke_time(msg: adapter_msg.SpokeTime) -> SpokeTime | None:
-    """A request's ``spoke_time``, or None when the spoke sent no T1 (before FB-092)."""
+    """A request's ``spoke_time``, or None when the spoke sent no T1 (before FB-092).
+
+    The measurement it reports is read once, here (:meth:`SpokeTime.reported`, FB-517): a
+    double that is not a finite number survives the wire, and is no measurement.
+    """
     if not msg.HasField("transmit_time"):
         return None
-    return SpokeTime(
-        transmit_time=_timestamp_to_dt(msg.transmit_time),
+    return SpokeTime.reported(
+        _timestamp_to_dt(msg.transmit_time),
         offset_seconds=msg.offset_seconds if msg.HasField("offset_seconds") else None,
         round_trip_seconds=(msg.round_trip_seconds if msg.HasField("round_trip_seconds") else None),
         measured_at=_timestamp_to_dt(msg.measured_at) if msg.HasField("measured_at") else None,

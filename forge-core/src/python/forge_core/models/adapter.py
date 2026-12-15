@@ -7,11 +7,12 @@ governed by FACTS specs.
 
 from __future__ import annotations
 
-from datetime import datetime
+import math
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from forge_core.clock import ClockOffsetStats, OneClockModel
 from forge_core.schema_ref import require_versioned_ref
@@ -133,6 +134,13 @@ class TimeGovernance(BaseModel):
         return self.tolerance_class
 
 
+#: The largest difference two times can have, in seconds (about ten thousand years): an
+#: offset or a round trip is a difference between clock readings, so none is larger (FB-517).
+LARGEST_TIME_DIFFERENCE_SECONDS = (
+    datetime.max.replace(tzinfo=UTC) - datetime.min.replace(tzinfo=UTC)
+).total_seconds()
+
+
 class SpokeTime(OneClockModel):
     """What a spoke sends with a request in the time exchange (one-clock record P-9, FB-092).
 
@@ -143,9 +151,95 @@ class SpokeTime(OneClockModel):
     """
 
     transmit_time: datetime
-    offset_seconds: float | None = None
-    round_trip_seconds: float | None = None
+    #: A measurement is the two numbers and its time together, or nothing (FB-517): the type
+    #: holds no number that is not finite, none larger than two times can differ by, and no
+    #: half of a measurement.
+    offset_seconds: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        ge=-LARGEST_TIME_DIFFERENCE_SECONDS,
+        le=LARGEST_TIME_DIFFERENCE_SECONDS,
+    )
+    round_trip_seconds: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        ge=-LARGEST_TIME_DIFFERENCE_SECONDS,
+        le=LARGEST_TIME_DIFFERENCE_SECONDS,
+    )
     measured_at: datetime | None = None
+    #: Why the measurement a request reported was not taken, as the hub read it: which number
+    #: was not finite or was missing. The hub's own note: it is never sent (the proto has no
+    #: such field), and it is None when the measurement was taken or none was reported.
+    not_taken: str | None = None
+
+    @model_validator(mode="after")
+    def _a_whole_measurement_or_none(self) -> SpokeTime:
+        if (self.offset_seconds is None) != (self.round_trip_seconds is None):
+            msg = "a measurement is offset_seconds and round_trip_seconds together, or neither"
+            raise ValueError(msg)
+        if self.offset_seconds is None and self.measured_at is not None:
+            msg = "measured_at is the time of a measurement: there is none without its numbers"
+            raise ValueError(msg)
+        return self
+
+    @classmethod
+    def reported(
+        cls,
+        transmit_time: datetime,
+        *,
+        offset_seconds: object = None,
+        round_trip_seconds: object = None,
+        measured_at: datetime | None = None,
+    ) -> SpokeTime:
+        """A request's time report as the hub takes it: read once, where it enters (FB-517).
+
+        One rule for every door a report comes in by (the proto message of Register and
+        Health, its dict form, the Ingest headers). The measurement is taken when both numbers
+        are there, finite, and no larger than two times can differ by. Otherwise the request
+        carries none, which the hub's gate counts as a clock it could not read (one-clock
+        record P-5, P-9), and ``not_taken`` says which number was not taken and why: a report
+        the hub cannot read is never taken for a good one. A value that is not a number at all
+        (a word, a boolean) is not coerced into one. Before FB-517 an offset that is not a
+        number reached the gate, whose comparison with the class's tolerance is false for it,
+        and counted as good; and two offsets near the largest float made the offset series'
+        mean and estimate overflow.
+        """
+        numbers = {"offset_seconds": offset_seconds, "round_trip_seconds": round_trip_seconds}
+        if all(value is None for value in numbers.values()):
+            return cls(transmit_time=transmit_time)
+        read = {name: _seconds(value) for name, value in numbers.items()}
+        problems = [f"{name} {why}" for name, (_number, why) in read.items() if why is not None]
+        if problems:
+            return cls(transmit_time=transmit_time, not_taken="; ".join(problems))
+        return cls(
+            transmit_time=transmit_time,
+            offset_seconds=read["offset_seconds"][0],
+            round_trip_seconds=read["round_trip_seconds"][0],
+            measured_at=measured_at,
+        )
+
+
+def _seconds(value: object) -> tuple[float | None, str | None]:
+    """One number of a report as the hub can judge it: the plain float, or why it is not one.
+
+    The value is made a float first and then judged, so what is checked is what is handed on.
+    A boolean is no number of seconds (it is an ``int`` to Python), nor is a word that would
+    parse as one, nor an integer no float can hold. A finite number larger than any two times
+    can differ by is no difference between two clocks' readings.
+    """
+    if value is None:
+        return None, "was not reported"
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None, "is not a finite number"
+    try:
+        number = float(value)
+    except OverflowError:  # an int no float can hold
+        return None, "is not a finite number"
+    if not math.isfinite(number):
+        return None, "is not a finite number"
+    if abs(number) > LARGEST_TIME_DIFFERENCE_SECONDS:
+        return None, "is larger than any difference between two times"
+    return number, None
 
 
 class HubTime(OneClockModel):
