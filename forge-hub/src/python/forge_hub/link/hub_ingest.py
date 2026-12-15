@@ -24,6 +24,10 @@ Replaces ``InMemoryServicer`` in the hub API. Differences:
   Health and Ingest request is a probe of it, and a spoke whose clock is
   unreadable or outside its declared class has its Register and its Ingest
   refused until three good probes (:class:`~forge_core.clock.SpokeClockGates`).
+  The judgement outlives the hub's process (FB-460): each change is kept in the
+  record store's database, in the background (no request waits on the store), and
+  a batch is taken only once the hub has read what is kept, and only while the
+  module's gate is not refused.
 """
 
 from __future__ import annotations
@@ -128,8 +132,10 @@ class HubIngestServicer(AdapterServiceServicer):
         # receipt on every record (FB-087, FB-092).
         self.clock = self.pipeline.clock
         #: The gate on each spoke's clock (FB-093). The pipeline owns it: one gate per spoke
-        #: for the whole hub.
+        #: for the whole hub. A change of a module's standing made outside its own request (a
+        #: kept refusal read late, a write that landed or failed) is announced here (FB-460).
         self.gates = self.pipeline.gates
+        self.gates.on_change = self._standing_changed
         #: The hub's decision and its record of refusals (D-18, FB-256). Without one the
         #: servicer decides on the specs this hub carries, as a hub app does.
         self.admissions = admissions if admissions is not None else Admissions()
@@ -305,6 +311,9 @@ class HubIngestServicer(AdapterServiceServicer):
 
         A measurement the hub has not seen goes on the two-way series (FB-092) whether or
         not the gate counts it as a probe; the gate counts at most one probe a second.
+        A change of the gate's state is in effect at once, and is kept in the background: this
+        awaits nothing of the hub's store, in any state of it (FB-460, law 5). A change not kept
+        is written again at the module's next probe, which starts the keeping again.
         """
         offset = spoke_time.offset_seconds if spoke_time is not None else None
         round_trip = spoke_time.round_trip_seconds if spoke_time is not None else None
@@ -331,10 +340,11 @@ class HubIngestServicer(AdapterServiceServicer):
                     else None
                 ),
             )
-        if probe.transition is None:
-            return False
-        self._note_transition(adapter_id, probe.transition)
-        return True
+        if probe.transition is not None:
+            self._note_transition(adapter_id, probe.transition)
+        if self.gates.unkept(adapter_id):
+            self.gates.keep()
+        return probe.transition is not None
 
     @staticmethod
     def _note_transition(adapter_id: str, transition: ClockGateTransition) -> None:
@@ -350,6 +360,11 @@ class HubIngestServicer(AdapterServiceServicer):
             telemetry.record_refusal(adapter_id, transition.refusal_cause)
         else:
             logger.info("Spoke %s is readmitted: %s", adapter_id, transition.cause)
+
+    async def _standing_changed(self, adapter_id: str) -> None:
+        """A module's clock standing changed outside its own request (FB-460): its health is
+        announced as at a refused request, so the registry, the API and the CLI show it."""
+        await self._announce(adapter_id, self.clock())
 
     async def _refuse_request(
         self, adapter_id: str, refusal: ClockRefusedError, rpc: str, at: datetime
@@ -553,8 +568,10 @@ class HubIngestServicer(AdapterServiceServicer):
         for session_id in list(self._state):
             try:
                 outcome = await self._flush(session_id)
-            except SessionRefusedError:
-                continue  # it ended meanwhile: nothing of it is taken (FB-459)
+            except (SessionRefusedError, ClockRefusedError):
+                # it ended meanwhile (FB-459), or its module is refused for its clock (FB-460):
+                # nothing of it is taken, and its module still holds the records
+                continue
             except StoreUnavailableError as exc:
                 # a stream that had not been answered: its module still holds the records
                 logger.error(
@@ -592,6 +609,16 @@ class HubIngestServicer(AdapterServiceServicer):
             return None
         batch, state.buffer = state.buffer, []
         try:
+            # The module's clock is judged before its batch is taken (FB-460): a batch is not
+            # taken before the hub has read its kept judgements (it waits on the read alone,
+            # never on a write), nor while the module is refused, by a probe since the stream
+            # began or by a kept refusal the read found.
+            await self.pipeline.judgements_read()
+            refusal = self.gates.refusal(session.adapter_id)
+            if refusal is not None:
+                state.stream_received = 0  # not taken: its module sends the stream again
+                await self._refuse_request(session.adapter_id, refusal, "Ingest", self.clock())
+                raise refusal
             outcome = await self.pipeline.ingest(
                 batch,
                 adapter_id=session.adapter_id,

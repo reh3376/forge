@@ -8,7 +8,7 @@ title: Forge Platform Tutorial
 
 Onboarding tutorial · two tracks from one landing fork · software-dev / contributor onboarding and an end-user overview of the framework.
 
-`Last verified: 2026-12-14` against the repository `reh3376/forge` at the merge of PR 249 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-12-06, against the code at PR 227.
+`Last verified: 2026-12-15` against the repository `reh3376/forge` at the merge of PR 251 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-12-06, against the code at PR 227.
 
 **Companions**: [`README.md`](https://github.com/reh3376/forge/blob/main/README.md) · [`docs/VISION.md`](https://github.com/reh3376/forge/blob/main/docs/VISION.md) · [`docs/WHERE-WE-ARE-GOING.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE-GOING.md) · [`docs/WHERE-WE-ARE.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE.md) · [`docs/ROADMAP.md`](https://github.com/reh3376/forge/blob/main/docs/ROADMAP.md) · [`docs/PRINCIPLES.md`](https://github.com/reh3376/forge/blob/main/docs/PRINCIPLES.md) · [`BACKLOG.md`](https://github.com/reh3376/forge/blob/main/BACKLOG.md)
 
@@ -607,7 +607,7 @@ note:
 
 **Nav**: [← F2](#f2--the-hub-spoke-contract) · [⇤ TOC](#table-of-contents) · [⇅ Landing fork](#landing-fork) · [F4 →](#f4--governance-fxts)
 
-The hub owns the databases (decision A-6). This section covers the engines, routing, the fourteen migrations, Forge-issued credentials, the "observe → shadow → own" path for module data, and the two schema registries.
+The hub owns the databases (decision A-6). This section covers the engines, routing, the fifteen migrations, Forge-issued credentials, the "observe → shadow → own" path for module data, and the two schema registries.
 
 note:
 - Source: `docs/PRINCIPLES.md` §2 and §6, `docs/WHERE-WE-ARE.md` §3.3, `forge-hub/docs/database-orchestration-framework.md`, `forge-hub/src/python/forge_hub/storage`.
@@ -632,7 +632,7 @@ note:
 - Serving is API-first: consumers go through versioned APIs defined by FATS specs, never to a database directly.
 
 note:
-- The hub's health orchestrator probes all seven compose-stack components (`/v1/health`, `/readyz`, FB-006). Each probe is cut off after 3 s, and a component has at most one probe in flight however many health calls arrive. A probe whose client blocks (Kafka's, the object store's) runs on a daemon thread of the health module's own, never on the event loop's shared pool, so a store that accepts a connection and never answers is reported unreachable and holds one thread, not the hub's (FB-326; proved over every sequence in a bound, `.claude/skills/verify-hub-health-probes`).
+- The hub's health orchestrator probes all seven compose-stack components (`/v1/health`, `/readyz`, FB-006). Each probe is cut off after 3 s, and a component has at most one probe in flight however many health calls arrive. A probe whose client blocks (Kafka's, the object store's) runs on a daemon thread of the health module's own, never on the event loop's shared pool, so a store that accepts a connection and never answers is reported unreachable and holds one thread, not the hub's (FB-326; proved over every sequence in a bound, `.claude/skills/verify-hub-health-probes`). Three more components report only what the hub itself already holds, and ask nothing outside it: `record-store`, `shift-calendar` and, since FB-460, `clock-judgements` (unreachable until the hub has read its kept clock judgements, degraded while a change is not yet kept).
 
 ---
 
@@ -656,7 +656,7 @@ note:
 
 ---
 
-## Migrations · Fourteen, and the Runner
+## Migrations · Fifteen, and the Runner
 
 | # | Creates |
 |---|---|
@@ -674,6 +674,7 @@ note:
 | 012 | closes the placeholder login on spoke roles that 002's earlier text created, unless Forge issued the role |
 | 013 | `forge_ts.contextual_records` keeps each record once (its key is the record id and its time) and gains a column for every field of the record the old writer dropped (FB-374) |
 | 014 | why a record's time is not reliable (`time_doubt`, FB-420). It is not applied over a record stored before it that carries the mark, since no reason can be given to that record afterwards (only a development database holds any), and it is not taken back while a record holds a reason; either way it says so and stops |
+| 015 | `forge_ts.clock_judgements`: the hub's judgement of each module's clock, one row per module (the state, held to the gate's three by the table, its cause, the tolerance class and since when), so that a refusal outlives the hub's process (FB-460). A hub whose database is not at this migration says so on its status and health and takes no record until it is |
 
 ```bash
 forge migrate up | status | down
@@ -1380,7 +1381,7 @@ note:
 | – | ~~**The spec hash's byte form, written down and reproduced in Go**~~, done 2026-12-09: the form has a written definition (`forge-core/docs/fxts/sha256-c14n-v1.md`), one strict reader in Python and one in Go held to the same vectors, and a governed list of 19 refusal causes; every stored hash is unchanged (off the line on the owner's decision of 2026-12-08; the first part of step 8 waited for it) | FB-478; FB-258, FB-475 to FB-477 |
 | – | **Signed approvals**: an approval is a record signed by the owner's hardware key, bound to what it approves and verified the same way in any language (the owner, 2026-12-09). ~~Part 1, the forms and the signature check~~, done 2026-12-10; part 2, the first signed manifest, waits for the owner's devices. Then a register of approved specs and a conformance driver for a module in any language, each its own gate 1 | FB-485, FB-486; FB-258, FB-267 |
 | – | **The hub's API checked against its specs**: each API spec compared with the hub's app built in process, placed here by the owner on 2026-12-07 | FB-269 |
-| – | **The agreement at Register, and admission at every door**; each module checked against its spec's data contract and requirements | ~~FB-263~~, ~~FB-256~~ (admission at every door, done 2026-12-10, closing FB-257, FB-259, FB-427, FB-429 and FB-430), ~~FB-123~~ (the hub's REST register and REST ingest retired, done 2026-12-13), ~~FB-164's first part~~ (the agreement at Register, done 2026-12-13), ~~FB-459~~ (a module that comes back is not refused for its own session, done 2026-12-14), FB-428, FB-433, FB-460, FB-271, FB-272 |
+| – | **The agreement at Register, and admission at every door**; each module checked against its spec's data contract and requirements | ~~FB-263~~, ~~FB-256~~ (admission at every door, done 2026-12-10, closing FB-257, FB-259, FB-427, FB-429 and FB-430), ~~FB-123~~ (the hub's REST register and REST ingest retired, done 2026-12-13), ~~FB-164's first part~~ (the agreement at Register, done 2026-12-13), ~~FB-459~~ (a module that comes back is not refused for its own session, done 2026-12-14), ~~FB-460~~ (a refusal for a module's clock outlives the hub's process, done 2026-12-15), FB-495, FB-428, FB-433, FB-271, FB-272 |
 | 4 | **The Go module SDK's first part**: a Go module holds a hub session through the agreed Register; the conformance kit drives a module in another process or language | FB-017, FB-155 |
 | 5 | **The view service**, read-only | FB-180 |
 | 6 | **forge-display: the server, the client and one screen**: the machine's state, counts and OEE with its measure, live | FB-181, FB-186, FB-433 |
@@ -1895,7 +1896,7 @@ Every `ContextualRecord` has a `RecordTimestamp` (F2). These are its fields:
 - **Correction happens once, where the stamp enters** (the spoke's builder, P-10). The hub never corrects a second time.
 
 note:
-- At rest the running hub's record store keeps every field (FB-374, migration 013) and the reason a time is not reliable (`time_doubt`, migration 014). Honest: the older Timescale writer behind the storage factory and the shadow writer still keeps only `source_time` (FB-108, FB-392). `spoke_time` was the hub-local `sent_time` until the time exchange landed (FB-092).
+- At rest the running hub's record store keeps every field (FB-374, migration 013) and the reason a time is not reliable (`time_doubt`, migration 014). Honest: the older Timescale writer behind the storage factory and the shadow writer still keeps only `source_time` (FB-108, FB-392). A hub built on the storage factory, or handed a pipeline of its own, keeps its clock judgements in memory; the shipped hub uses neither (FB-392). `spoke_time` was the hub-local `sent_time` until the time exchange landed (FB-092).
 
 ---
 
@@ -2003,7 +2004,11 @@ The four conditions:
 
 The hub holds every spoke to a rule of its own (`SpokeClockGates`), which FB-389 leaves as it is (law L-5). It cannot open a call to a spoke, so the spoke's own requests are the probes: each Register, Health and Ingest carries the spoke's last two-way measurement, or none. After three measurements outside the declared class, or three requests with no measurement, the hub refuses the spoke's Register (`accepted=false`) and its Ingest (`FAILED_PRECONDITION`), each with the cause in the message and in the `x-forge-refusal-cause` trailer. Health is still answered, so the spoke goes on measuring, and three good probes readmit it. At most one probe a second is counted.
 
-**Never silent.** A connection's clock is on its status (`clock_state`, and `clock` with the offset, the margin, the cause, since when, the readings, the granularity and the source used), on `AdapterHealth` (DEGRADED; `refusals.clock_unreadable` and `last_refusal` for a clock that cannot be read; the cause on `error_message` for one in fault), on the `forge.ingest.refused` metric for a refusal, and a HIGH alarm where the host runs an alarm engine (the running hub's host does not yet, FB-432). The adapter is HEALTHY again when its last such connection clears. A refused spoke shows the same on the hub's health of it, on `GET /v1/adapters/{id}/health` and on `forge adapter health`.
+The judgement outlives the hub's process (FB-460; A-25 HS-6). Each change of a gate's state takes effect at once and is written in the background to `forge_ts.clock_judgements` in the record store's database, one row per module (`ClockJudgement`: the state, its cause, the tolerance class, since when), over the record store's own connections and time limits. No Register, Health or probe waits on the store: the link does not depend on the database. One keeping task writes everything pending in one statement per round, each gate's judgement as it stands when the statement is sent. A change that is not written yet is shown as not kept and is written at the module's next probe and when the store answers again; a crash in the few milliseconds between a change and its write loses it, as a crash between two probes loses a count. The hub reads the table at its start, before the link serves: a module with a kept refusal is refused at its first Register, with the same cause and since, until three good probes counted by the new process (the counters themselves are not kept). Nothing is written before the read, so a new process cannot overwrite a refusal it has not seen.
+
+A hub that cannot read the table at its start (the database is down, or is not at migration 015) serves the link all the same: Register is decided, the time exchange runs, sessions open and write-backs work. It takes no record of any module until the read succeeds, by any path: the module's own stream, a pull, a subscription or the curation route. A batch waits for the read alone, one bounded read shared by every caller, and is refused `STORAGE_UNAVAILABLE` with a message that names the read when it fails; its module keeps it, and a one-time pull asks the module for nothing. The read is tried again before each batch and when the store answers. A kept refusal found then is applied to a gate made meanwhile, and the stricter of the two wins. Where it shows: `clock_judgements` on `GET /v1/info` (whether the judgements are read, what is not kept, and every module refused for its clock, also one that has not called this process yet), the health component `clock-judgements`, `restored`, `kept` and `judgements_read` on each module's `clock_gate`, `GET /v1/adapters/{id}/health` and `forge adapter status` (which answer for a refused module before it registers). A change made outside a module's own request (a refusal read late, a write that lands) is announced at once. Five laws are checked over every sequence of probes, records, restarts and store outages in a bound (`.claude/skills/verify-hub-clock-gate`). Not covered yet: the hub's pulls, subscriptions and curation route do not ask the gate whether a module is refused (FB-515), and a clock offset that is not a number is counted as a good probe (FB-517).
+
+**Never silent.** A connection's clock is on its status (`clock_state`, and `clock` with the offset, the margin, the cause, since when, the readings, the granularity and the source used), on `AdapterHealth` (DEGRADED; `refusals.clock_unreadable` and `last_refusal` for a clock that cannot be read; the cause on `error_message` for one in fault), on the `forge.ingest.refused` metric for a refusal, and a HIGH alarm where the host runs an alarm engine (the running hub's host does not yet, FB-432). The adapter is HEALTHY again when its last such connection clears. A refused spoke shows the same on the hub's health of it, on `GET /v1/adapters/{id}/health` and on `forge adapter status`.
 
 note:
 - The hub's refusal of a spoke has been in force since 2026-11-17 (FB-093) and FB-389 leaves it as it is (law L-5). On the OT links, the refusal of 2026-11-15 was replaced by the judgement above (FB-389's second part). A module that does not implement the time exchange is refused too (owner, 2026-11-17). The module requirements exist so that this never happens in production: the conformance kit proves a module exchanges time and fails closed before a hub ever sees it (F4).
@@ -3083,7 +3088,7 @@ When a controller's clock cannot be read at all:
 - **It comes back by itself.** After three readings in a row with a time the connection resumes and the health returns to normal.
 - An engineer can change how often a connection's clock is read while it runs, from once a second upward. The reading cannot be switched off.
 
-A whole connected system (the MES, for example) is held by the hub to the rule of three: three checks in a row outside its class, or with no report of its clock, cut it off. The hub shows the system as degraded with `CLOCK_OUT_OF_TOLERANCE`, or `CLOCK_UNREADABLE` when the system stopped reporting its clock, and it accepts nothing from it. Restarting the system does not bring it back. Its server's clock has to be put right, and after three good checks the hub takes its data again.
+A whole connected system (the MES, for example) is held by the hub to the rule of three: three checks in a row outside its class, or with no report of its clock, cut it off. The hub shows the system as degraded with `CLOCK_OUT_OF_TOLERANCE`, or `CLOCK_UNREADABLE` when the system stopped reporting its clock, and it accepts nothing from it. Restarting the system does not bring it back, and neither does restarting the hub: the hub keeps its judgement in its database and reads it when it starts. Its server's clock has to be put right, and after three good checks the hub takes its data again. A hub that starts while its database cannot be reached takes no data from any system until it has read those judgements, and says so on its health page.
 
 Where it is seen today: the hub's status pages and command line (U3). On the site's screens when forge-display exists (U8).
 

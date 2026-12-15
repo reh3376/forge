@@ -57,6 +57,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
     from uuid import UUID
 
+    from forge_core.clock import ClockJudgementStore
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -168,6 +170,8 @@ class RecordStore(Protocol):
     async def latest(self, tag_path: str) -> ContextualRecord | None: ...
 
     async def reach(self) -> None: ...
+
+    def clock_judgements(self) -> ClockJudgementStore: ...
 
     def describe(self) -> dict[str, Any]: ...
 
@@ -698,10 +702,15 @@ class _Account:
         #: Of the records held already, those that were a value read again at a module's
         #: start and never written (FB-419). The rest were held by their id and time.
         self.read_again = 0
+        #: Called when the store answers after it could not, or first answers: the hub's clock
+        #: judgements, kept in this store's database, are read or written then (FB-460).
+        self.listeners: list[Callable[[], None]] = []
 
     def reached(self) -> None:
         if self.state is not StoreState.READY:
             self.state, self.cause, self.since = StoreState.READY, None, self._now()
+            for listener in list(self.listeners):
+                listener()
 
     def failed(self, cause: str) -> None:
         self.failures += 1
@@ -1127,6 +1136,13 @@ class TimescaleRecordStore:
         except _TryAgainError as exc:
             raise StoreUnavailableError(f"the check was given up: {exc}") from exc
 
+    def clock_judgements(self) -> ClockJudgementStore:
+        """The hub's clock judgements in this database, over this store's connections and time
+        limits (FB-460, ``forge_ts.clock_judgements``)."""
+        from forge_hub.storage.clock_judgements import DatabaseClockJudgements
+
+        return DatabaseClockJudgements(self, self._account._now)
+
     def describe(self) -> dict[str, Any]:
         return self._account.describe()
 
@@ -1149,8 +1165,23 @@ class MemoryRecordStore:
 
     def __init__(self, *, now: Callable[[], datetime] = utc_now) -> None:
         self._rows: dict[tuple[UUID, datetime], tuple[Any, ...]] = {}
+        #: The hub's clock judgements, a row per module as the database keeps them (FB-460).
+        self.judgement_rows: dict[str, tuple[Any, ...]] = {}
         self._account = _Account(self.name, now)
         self.unavailable: str | None = None
+
+    def another_connection(self) -> MemoryRecordStore:
+        """The same records and kept judgements, as a hub process started after this one would
+        reach them: its own state, its own listeners and its own ``unavailable``."""
+        other = MemoryRecordStore(now=self._account._now)
+        other._rows, other.judgement_rows = self._rows, self.judgement_rows
+        return other
+
+    def clock_judgements(self) -> ClockJudgementStore:
+        """The hub's clock judgements beside these records, kept as the database keeps them."""
+        from forge_hub.storage.clock_judgements import MemoryStoreClockJudgements
+
+        return MemoryStoreClockJudgements(self, self._account._now)
 
     async def open(self) -> None:
         self._account.reached()

@@ -20,7 +20,7 @@ class TestMigrationStructure:
         assert VERSIONS_DIR.is_dir()
 
     def test_all_versions_present(self):
-        expected = [f"{n:03d}" for n in range(1, 13)]
+        expected = [f"{n:03d}" for n in range(1, 16)]
         files = sorted(f.name for f in VERSIONS_DIR.glob("*.py") if f.name != "__init__.py")
         for version in expected:
             assert any(f.startswith(version) for f in files), f"Missing migration {version}"
@@ -37,6 +37,16 @@ class TestMigrationStructure:
             "003_forge_canonical": "002",
             "004_timescaledb_init": "003",
             "005_lineage_tables": "004",
+            "006_forge_ts_contextual_records": "005",
+            "007_adapter_registry_durability": "006",
+            "008_module_permissions": "007",
+            "009_registry_and_equipment_tables": "008",
+            "010_data_product_curation": "009",
+            "011_contextual_records_context_columns": "010",
+            "012_spoke_roles_nologin": "011",
+            "013_contextual_records_kept_once_and_whole": "012",
+            "014_contextual_records_time_doubt": "013",
+            "015_clock_judgements": "014",
         }
 
         for module_name, expected_down in chain.items():
@@ -400,3 +410,33 @@ class TestMigration014:
         asked = downgrade.index("WHERE time_doubt IS NOT NULL")
         refused = downgrade.index("raise RuntimeError(msg)")
         assert asked < refused < downgrade.index('op.drop_column(_TABLE, "time_doubt"')
+
+
+class TestMigration015:
+    """015 keeps the hub's judgement of each module's clock beyond its process (FB-460): one row
+    per module, the fields of the typed judgement and when it was written, the state held to the
+    gate's closed set by the table too."""
+
+    NAME = "015_clock_judgements"
+
+    def test_chain_and_the_table_the_store_names(self):
+        from forge_core.clock import CLOCK_STATES, ClockJudgement
+        from forge_hub.storage import clock_judgements
+
+        mod = importlib.import_module(f"forge_hub.storage.migrations.versions.{self.NAME}")
+        assert mod.revision == "015" and mod.down_revision == "014"
+        assert mod.revision == clock_judgements.MIGRATION  # the migration the store asks for
+        assert f"{mod._SCHEMA}.{mod._TABLE}" == clock_judgements.TABLE
+        assert mod.STATES == CLOCK_STATES
+        upgrade, downgrade = _upgrade_and_downgrade(f"{self.NAME}.py")
+        import re
+
+        columns = re.findall(r'sa\.Column\("(\w+)"', upgrade)
+        assert tuple(columns) == clock_judgements.COLUMNS
+        assert set(clock_judgements.JUDGED) == set(ClockJudgement.model_fields)
+        assert 'sa.Column("module_id", sa.Text, primary_key=True)' in upgrade
+        assert upgrade.count("nullable=False") == len(columns) - 1  # every field but the key
+        assert 'f"state IN ({states})"' in upgrade
+        for name in ("module_id", "cause", "tolerance_class"):
+            assert f"\"{name} <> ''\"" in upgrade
+        assert "op.drop_table(_TABLE, schema=_SCHEMA)" in downgrade

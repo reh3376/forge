@@ -217,6 +217,22 @@ def adapter_status(
                 f"  Clock Class:      {gate.get('tolerance_class')} "
                 f"({gate.get('tolerance_seconds')} s)"
             )
+        gate = health.get("clock_gate") or {}
+        if gate.get("judgements_read") is False:
+            # FB-460: until the hub has read its kept clock judgements nothing is known of what
+            # they hold for this module, and no record of it is taken
+            typer.echo(
+                "  Clock Judgement:  the hub takes none of this module's records until it has "
+                "read its kept clock judgements"
+            )
+        elif gate.get("restored") or gate.get("kept") is False:
+            # The judgement outlives the hub's process (FB-460): where it came from, and
+            # whether the hub's store holds its last change.
+            told = [
+                "from the hub's store at its start" if gate.get("restored") else None,
+                "kept" if gate.get("kept") else "not kept yet: kept when the hub's store answers",
+            ]
+            typer.echo(f"  Clock Judgement:  {'; '.join(t for t in told if t)}")
         refusals = health.get("refusals") or {}
         if refusals:
             # Never silent (owner, 2026-11-03): a refused value shows here with its cause.

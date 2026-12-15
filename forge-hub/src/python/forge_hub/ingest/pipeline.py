@@ -221,8 +221,10 @@ class IngestPipeline:
         self.clock = self._clock
         self.offsets: ClockOffsetTracker = offsets or ClockOffsetTracker()
         #: The hub's gate on each spoke's clock (FB-093): one per pipeline, like the
-        #: tracker, which the gRPC servicer holds every spoke's clock to.
-        self.gates: SpokeClockGates = gates or SpokeClockGates()
+        #: tracker, which the gRPC servicer holds every spoke's clock to. Its judgements are
+        #: kept where the gates were handed to keep them: a hub's record store, or memory
+        #: (FB-460).
+        self.gates: SpokeClockGates = gates if gates is not None else SpokeClockGates()
         self.curation: CurationEngine | None = curation
         self._router = router or DataRouter(registry=SchemaRegistry())
         self._sinks: dict[StorageEngine, RecordSink] = dict(sinks or {})
@@ -298,6 +300,21 @@ class IngestPipeline:
 
     # -- ingestion -----------------------------------------------------------
 
+    async def judgements_read(self) -> None:
+        """The hub has read its kept clock judgements, or this raises StoreUnavailableError.
+
+        FB-460: a module's kept refusal must be known before any record of it is taken, so no
+        record of any module is taken, by any path that reaches this pipeline (the gRPC Ingest,
+        the pulls, the subscriptions, the curated records), until the judgements are read. The
+        read is tried again here, before each batch, until it succeeds; a batch waits on the read
+        alone, one shared and bounded, and never on a write of a judgement. The batch is refused
+        as one the record store cannot take is: not taken, and its sender keeps it.
+        """
+        await self.gates.read()
+        unread = self.gates.unread()
+        if unread is not None:
+            raise StoreUnavailableError(unread)
+
     async def ingest(
         self,
         records: Iterable[ContextualRecord],
@@ -312,7 +329,11 @@ class IngestPipeline:
         each tag. With it, a value the module reads again at a start is held already and
         not stored a second time (FB-419, :class:`FirstRecords`). A caller with no session
         (a pull, a subscription) passes none, and nothing is compared.
+
+        No batch is taken before the hub has read its kept clock judgements
+        (:meth:`judgements_read`): it is refused as a batch the store cannot take is.
         """
+        await self.judgements_read()
         outcome = IngestOutcome()
         accepted: list[ContextualRecord] = []
         received_at = self._clock()  # one stamp per batch: when the hub took delivery
@@ -435,10 +456,13 @@ class IngestPipeline:
         """Route and write hub-born records (curated outputs) without receipt or validation.
 
         Returns the number written; sink failures are logged, as in :meth:`ingest`, and a
-        store that cannot be reached raises :class:`StoreUnavailableError`.
+        store that cannot be reached raises :class:`StoreUnavailableError`. Curated records are
+        made of a module's records, under its id: none is stored before the hub has read its
+        kept clock judgements (FB-460), as none of the module's own is.
         """
         if not records:
             return 0
+        await self.judgements_read()
         outcome = IngestOutcome(received=len(records), accepted=len(records))
         await self._write(records, outcome)
         return outcome.persisted
