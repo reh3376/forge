@@ -1014,13 +1014,16 @@ class SpokeClockGates:
         round_trip_seconds: float | None = None,
         measured_at: datetime | None = None,
         first_contact: bool = False,
+        not_taken: str | None = None,
     ) -> SpokeProbe:
         """Judge one request of ``adapter_id`` as a probe of its clock.
 
         ``offset_seconds`` is what the spoke reports, hub clock minus spoke clock by
         RFC 5905, with ``round_trip_seconds`` and ``measured_at`` (its T4); all None when
         the request carried no measurement. ``first_contact`` marks a Register, which is
-        not counted as unreadable when it carries none.
+        not counted as unreadable when it carries none. ``not_taken`` is why a measurement
+        the request did report was not taken (a number that is not finite, FB-517): such a
+        request carries none, and the cause of a refusal that follows says what came.
         """
         entry = self._gates.get(adapter_id)
         if entry is None:
@@ -1040,9 +1043,10 @@ class SpokeClockGates:
             return SpokeProbe(fresh=measured)
         entry.last_probe_at = at
         if not measured or offset_seconds is None:
-            transition = entry.gate.observe(
-                None, at, detail="its requests carried no time-exchange measurement"
-            )
+            detail = "its requests carried no time-exchange measurement"
+            if not_taken:
+                detail += f"; the last one reported was not taken: {not_taken}"
+            transition = entry.gate.observe(None, at, detail=detail)
         else:
             # the gate judges "measured clock minus governing clock"; the spoke reports
             # the hub's clock minus its own

@@ -316,11 +316,14 @@ def test_a_malformed_measurement_header_is_read_as_no_measurement(
     }
     with caplog.at_level("WARNING", logger="forge_core.link.serialization"):
         read = headers_to_spoke_time(headers)
-    assert read == SpokeTime(transmit_time=T)
+    # no measurement, and since FB-517 the report says which number the hub could not take
+    took_none = SpokeTime(transmit_time=T, not_taken="offset_seconds is not a finite number")
+    assert read == took_none
+    assert read is not None and read.offset_seconds is None and read.round_trip_seconds is None
     assert "x-forge-spoke-offset-seconds='about right'" in caplog.text
     assert headers_to_spoke_time({SPOKE_TRANSMIT_TIME_HEADER: "noon"}) is None
     naive = {SPOKE_TRANSMIT_TIME_HEADER: "2026-06-01T08:00:00"}  # no offset: names no instant
     assert headers_to_spoke_time(naive) is None
     for not_finite in ("nan", "inf"):
         headers[SPOKE_OFFSET_HEADER] = not_finite
-        assert headers_to_spoke_time(headers) == SpokeTime(transmit_time=T)
+        assert headers_to_spoke_time(headers) == took_none

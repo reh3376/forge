@@ -335,11 +335,14 @@ def spoke_time_to_proto(spoke_time: SpokeTime) -> dict[str, Any]:
 
 
 def proto_to_spoke_time(d: dict[str, Any] | None) -> SpokeTime | None:
-    """A proto dict's ``spoke_time``, or None when the spoke sent no T1."""
+    """A proto dict's ``spoke_time``, or None when the spoke sent no T1.
+
+    The measurement it reports is read once, here (:meth:`SpokeTime.reported`, FB-517).
+    """
     if not d or not d.get("transmit_time"):
         return None
-    return SpokeTime(
-        transmit_time=_proto_to_datetime(d["transmit_time"]),
+    return SpokeTime.reported(
+        _proto_to_datetime(d["transmit_time"]),
         offset_seconds=d.get("offset_seconds"),
         round_trip_seconds=d.get("round_trip_seconds"),
         measured_at=_proto_to_datetime(d.get("measured_at")),
@@ -365,9 +368,10 @@ def spoke_time_to_headers(spoke_time: SpokeTime) -> list[tuple[str, str]]:
 def headers_to_spoke_time(metadata: Mapping[str, Any]) -> SpokeTime | None:
     """The spoke's half of the exchange from ``Ingest`` metadata; None without a T1.
 
-    A header that does not parse is logged and read as absent. The request then
-    carries no measurement, which the hub's gate counts as a clock it could not read
-    (FB-093): a malformed report is never taken for a good one.
+    A header that does not parse is logged and not taken. The request then carries no
+    measurement, which the hub's gate counts as a clock it could not read (FB-093): a
+    malformed report is never taken for a good one, and the report says which number was
+    not taken (:meth:`SpokeTime.reported`, FB-517, the same rule at every door).
     """
 
     def _text(name: str) -> str | None:
@@ -396,22 +400,20 @@ def headers_to_spoke_time(metadata: Mapping[str, Any]) -> SpokeTime | None:
         except ValueError:
             value = math.nan
         if not math.isfinite(value):
-            logger.warning("Ingest header %s=%r is not a number of seconds; ignored", name, raw)
-            return None
+            # not read as absent: the report says which number it could not take (FB-517)
+            logger.warning("Ingest header %s=%r is not a number of seconds; not taken", name, raw)
         return value
 
     transmit_time = _time(SPOKE_TRANSMIT_TIME_HEADER)
     if transmit_time is None:
         return None
-    offset = _seconds(SPOKE_OFFSET_HEADER)
-    round_trip = _seconds(SPOKE_ROUND_TRIP_HEADER)
-    measured = offset is not None and round_trip is not None
     try:
-        return SpokeTime(
-            transmit_time=transmit_time,
-            offset_seconds=offset if measured else None,
-            round_trip_seconds=round_trip if measured else None,
-            measured_at=_time(SPOKE_MEASURED_AT_HEADER) if measured else None,
+        # the one rule of every door (FB-517): a whole, finite measurement, or none
+        return SpokeTime.reported(
+            transmit_time,
+            offset_seconds=_seconds(SPOKE_OFFSET_HEADER),
+            round_trip_seconds=_seconds(SPOKE_ROUND_TRIP_HEADER),
+            measured_at=_time(SPOKE_MEASURED_AT_HEADER),
         )
     except ValueError as exc:  # a naive stamp: the one-clock gate of the model
         logger.warning("Ingest time headers refused: %s", exc)
