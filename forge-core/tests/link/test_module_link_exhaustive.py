@@ -4,13 +4,17 @@ The promise: a record offered to the link is delivered to the hub, is still wait
 counted as dropped; it is never lost in silence. What is delivered is delivered in the order
 it was offered. A batch the hub did not take waits again ahead of what came after it, and a
 full outbox drops its oldest record and counts it. That holds whatever way the hub fails to
-take a batch: it cannot be reached, it no longer knows the session, or it refuses the
-module's clock; and it holds when the link is stopped with a batch at the hub.
+take a batch: it cannot be reached, it no longer knows the session, it refuses the module's
+clock, or it is down long enough that the Health asked after the batch gets no answer either;
+and it holds when the link is stopped with a batch at the hub. And a link whose last call
+failed asks Health, and is answered, before anything is sent again (FB-520): the Health
+completes a time exchange, so the batch carries a reading of the module's clock the hub has
+just answered. A Register answered stands for it where the hub no longer knows the session.
 
 This drives the real ``ModuleLink`` on a real event loop with a hub the test answers for:
 each batch the link sends waits until the test says what the hub did with it. After every
 step the link is compared with ``Promise``, which states what must be true and shares no code
-with the link. Nine links that break the promise must each be caught. How to read a failure:
+with the link. Ten links that break the promise must each be caught. How to read a failure:
 ``.claude/skills/verify-module-link``.
 """
 
@@ -24,18 +28,19 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError
-from forge_core.link.module_link import ModuleLink
+from forge_core.link.module_link import LinkState, ModuleLink
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
 BATCH, LIMIT = 2, 3  # small, so a full outbox and a second batch are reached in a few steps
 #: A record is offered. The hub takes the batch being sent. Or it does not: it cannot be
-#: reached (fail), it no longer knows the session (forget), it refuses the clock (refuse).
-NOT_TAKEN = ("fail", "forget", "refuse")
+#: reached (fail), it no longer knows the session (forget), it refuses the clock (refuse), or
+#: it is down for two calls, the batch and the Health the link asks next (down).
+NOT_TAKEN = ("fail", "forget", "refuse", "down")
 STEPS = ("offer", "take", *NOT_TAKEN)
 DEPTH = int(os.environ.get("FORGE_MODULE_LINK_DEPTH", "6"))
-SEQUENCES = {6: 1813, 7: 8101, 8: 36489, 9: 165469}
+SEQUENCES = {6: 4751, 7: 25626, 8: 139111, 9: 759771}
 
 
 class Promise:
@@ -69,6 +74,8 @@ class Promise:
             if step == "forget":  # the module registers again; this hub refuses it once first
                 self.failures += 1
                 self.registrations += 1
+            if step == "down":  # the Health asked after the batch gets no answer either
+                self.failures += 1
         self._make_room()
         if not self.at_the_hub and self.waiting:  # the link sends whenever it can
             self.at_the_hub, self.waiting = self.waiting[:BATCH], self.waiting[BATCH:]
@@ -97,20 +104,31 @@ class HubRefusedError(Exception):
 
 
 class Hub:
-    """The module's client, answered by the test: every batch waits for the test's word."""
+    """The module's client, answered by the test: every batch waits for the test's word.
+
+    It notes every batch the link sends after a call that failed with no exchange answered in
+    between: a Health, or a Register where the session is gone (each completes a time
+    exchange, so the batch carries a reading of the clock the hub has just answered)."""
 
     def __init__(self) -> None:
         self.at_the_hub: list[int] | None = None
         self.delivered: list[int] = []
         self.sessions = 0
         self._refuse_the_next_register = False
+        self._fail_the_next_health = False
         self._answer: asyncio.Future[str] | None = None
+        #: A call failed, and no Health or Register has been answered since.
+        self._owed = False
+        #: The batches sent while an answer was owed: the promise says none.
+        self.sent_unanswered: list[list[int]] = []
 
     async def register(self, manifest: Any) -> str:
         if self._refuse_the_next_register:
             self._refuse_the_next_register = False
+            self._owed = True
             raise RuntimeError("Registration rejected: the hub is not ready for it yet")
         self.sessions += 1
+        self._owed = False
         return f"session-{self.sessions}"
 
     async def configure(self, params: dict[str, str]) -> None:
@@ -120,6 +138,11 @@ class Hub:
         return None
 
     async def health(self) -> dict[str, Any]:
+        if self._fail_the_next_health:
+            self._fail_the_next_health = False
+            self._owed = True
+            raise ConnectionError("the hub did not answer the Health either")
+        self._owed = False
         return {}
 
     async def stop(self, graceful: bool = True) -> int:
@@ -127,13 +150,18 @@ class Hub:
 
     async def stream_records(self, records: AsyncIterator[int]) -> int:
         batch = [record async for record in records]
+        if self._owed:
+            self.sent_unanswered.append(batch)
         self.at_the_hub = batch
         self._answer = asyncio.get_running_loop().create_future()
         try:
             answer = await self._answer
         finally:
             self.at_the_hub = None
-        if answer == "fail":
+        if answer != "take":
+            self._owed = True
+        if answer in ("fail", "down"):
+            self._fail_the_next_health = answer == "down"
             raise ConnectionError("the hub did not answer")
         if answer == "forget":
             self._refuse_the_next_register = True
@@ -149,7 +177,7 @@ class Hub:
 
 
 async def _settle() -> None:
-    for _ in range(16):
+    for _ in range(32):
         await asyncio.sleep(0)
 
 
@@ -159,6 +187,11 @@ async def _at_once(_: float) -> None:
 
 def difference(link: ModuleLink, hub: Hub, promise: Promise) -> str | None:
     status = link.status()
+    if hub.sent_unanswered:
+        return (
+            f"the link sent {hub.sent_unanswered[0]} after a call that failed, with no Health "
+            "answered in between"
+        )
     if (hub.at_the_hub or []) != promise.at_the_hub:
         return f"the hub is being sent {hub.at_the_hub or []}; promised {promise.at_the_hub}"
     if hub.delivered != promise.delivered:
@@ -341,6 +374,46 @@ class LosesTheBatchAtTheHubWhenItIsStopped(ModuleLink):
             raise
 
 
+async def _each(records: list[Any]) -> AsyncIterator[Any]:
+    for record in records:
+        yield record
+
+
+class SendsRightAfterAFailedCall(ModuleLink):
+    """The link before FB-520's second round: only a refused link asked Health before it sent
+    again; one that got no answer sent the batch again at once, every retry carrying a reading
+    held over the failure, which the hub counts as none once it has grown old."""
+
+    async def run(self) -> None:
+        delay = self._retry_min
+        while not self._closing.is_set():
+            try:
+                await self._have_a_session()
+                if self._state is LinkState.REFUSED:
+                    await self._call("Health", self._client.health())
+                batch = self._take()
+                if not batch:
+                    self._become(LinkState.LINKED)
+                    if not await self._work_within(self._keepalive):
+                        await self._call("Health", self._client.health())
+                    continue
+                await self._call("Ingest", self._client.stream_records(_each(batch)))
+                self._delivered(batch)
+                delay = self._retry_min
+            except asyncio.CancelledError:
+                self._put_back()
+                raise
+            except Exception as error:
+                self._put_back()
+                if self._closing.is_set():
+                    return
+                self._failed(error)
+                if self._waits_for_operator:
+                    return
+                await self._pause(delay)
+                delay = min(delay * 2, self._retry_max)
+
+
 BROKEN = (
     LosesABatchTheHubDidNotTake,
     PutsAFailedBatchBehindWhatWaits,
@@ -351,6 +424,7 @@ BROKEN = (
     ANewSessionDropsARecord,
     ASecondClockRefusalEmptiesTheOutbox,
     LosesTheBatchAtTheHubWhenItIsStopped,
+    SendsRightAfterAFailedCall,
 )
 
 

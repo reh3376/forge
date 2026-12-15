@@ -21,9 +21,10 @@ Replaces ``InMemoryServicer`` in the hub API. Differences:
   registry persists them, FB-060) and every flushed batch is reported to
   ``ingest_log`` for ``forge_core.records_log``.
 * The hub fails closed on a spoke's clock (FB-093, hub half): every Register,
-  Health and Ingest request is a probe of it, and a spoke whose clock is
-  unreadable or outside its declared class has its Register and its Ingest
-  refused until three good probes (:class:`~forge_core.clock.SpokeClockGates`).
+  Health and Ingest request, and every batch of a stream (FB-520), is a probe of it,
+  and a spoke whose clock was not good for three probes in a row (unreadable,
+  outside its declared class, or any mix of the two) has its Register and its
+  Ingest refused until three good probes (:class:`~forge_core.clock.SpokeClockGates`).
   The judgement outlives the hub's process (FB-460): each change is kept in the
   record store's database, in the background (no request waits on the store), and
   a batch is taken only once the hub has read what is kept, and only while the
@@ -179,7 +180,9 @@ class HubIngestServicer(AdapterServiceServicer):
         governance = admission.manifest.time_governance
         # The clock is held to the class the approved spec states (FB-427); the decision has
         # held the manifest's to it, so the two are the same.
-        self.gates.declare(adapter_id, admission.clock_class)
+        self.gates.declare(
+            adapter_id, admission.clock_class, admission.clock_probe_interval_seconds
+        )
         # A Register is a probe when it reports a measurement: a refused spoke that lost
         # its session proves its clock this way, and is readmitted by its own retries.
         changed = self._probe(adapter_id, governance, spoke_time, now, first_contact=True)
@@ -481,7 +484,9 @@ class HubIngestServicer(AdapterServiceServicer):
         The transport calls this before it reads the first record, with the measurement
         the request's headers carried. Raises :class:`ClockRefusedError` when the spoke is
         refused, or becomes refused by this very probe; nothing of the stream is read.
-        An unknown session is left to :meth:`receive_record` to report.
+        An unknown session is left to :meth:`receive_record` to report. The stream's report
+        is judged here, once; each of its batches is then judged by the newest reading the hub
+        holds (:meth:`_flush_one`).
         """
         session = self._sessions.get(session_id)
         if session is None:
@@ -536,7 +541,7 @@ class HubIngestServicer(AdapterServiceServicer):
         state.buffer.append(record)
         await self.on_record_received(record)
         if len(state.buffer) >= self._batch_size:
-            await self._flush(session_id)
+            await self._flush(session_id, on_its_stream=True)
 
     async def end_of_stream(self, session_id: str) -> str:
         """Store what the stream left in the buffer, then answer it: a stream is answered as
@@ -557,7 +562,7 @@ class HubIngestServicer(AdapterServiceServicer):
             if self._sessions.get(session_id) is not session:
                 msg = f"No session {label(session_id)}: it ended before its stream was answered"
                 raise SessionRefusedError(SESSION_UNKNOWN, msg)
-            await self._flush_one(session, session_id, state)
+            await self._flush_one(session, session_id, state, on_its_stream=True)
         session.records_received += state.stream_received  # taken: now it counts
         state.stream_received = 0
         summary = state.stream.summary()
@@ -585,8 +590,12 @@ class HubIngestServicer(AdapterServiceServicer):
             total += outcome.persisted if outcome else 0
         return total
 
-    async def _flush(self, session_id: str) -> IngestOutcome | None:
+    async def _flush(self, session_id: str, *, on_its_stream: bool = False) -> IngestOutcome | None:
         """Take what is buffered for the session, in the session's turn.
+
+        ``on_its_stream`` says the batch is taken where the module's records arrive (its
+        stream reached the batch size, or ended): only then is it judged as a probe of the
+        module's clock. The hub's own periodic and shutdown flush judge nothing.
 
         A batch is taken under a session only if its turn began while the session stood
         (FB-459): a session that ended while the batch waited for its turn is
@@ -602,24 +611,47 @@ class HubIngestServicer(AdapterServiceServicer):
             if self._sessions.get(session_id) is not session:
                 msg = f"No session {label(session_id)}: it ended before this batch was taken"
                 raise SessionRefusedError(SESSION_UNKNOWN, msg)
-            return await self._flush_one(session, session_id, state)
+            return await self._flush_one(session, session_id, state, on_its_stream=on_its_stream)
 
     async def _flush_one(
-        self, session: AdapterSession, session_id: str, state: SessionIngestState
+        self,
+        session: AdapterSession,
+        session_id: str,
+        state: SessionIngestState,
+        *,
+        on_its_stream: bool = False,
     ) -> IngestOutcome | None:
         if not state.buffer:  # written by the flush this one waited for
             return None
         batch, state.buffer = state.buffer, []
+        adapter_id = session.adapter_id
         try:
             # The module's clock is judged before its batch is taken (FB-460): a batch is not
             # taken before the hub has read its kept judgements (it waits on the read alone,
             # never on a write), nor while the module is refused, by a probe since the stream
             # began or by a kept refusal the read found.
             await self.pipeline.judgements_read()
-            refusal = self.gates.refusal(session.adapter_id)
+            now = self.clock()
+            refusal = self.gates.refusal(adapter_id)
+            if refusal is None and on_its_stream:
+                # Every batch of a stream is judged, not only the stream's start (FB-520), by
+                # the newest reading the hub holds: while that is current the batch is no
+                # probe; once it has grown old it is a probe with no measurement, at most one
+                # a second. The batch brings no reading of its own: the stream's report was
+                # judged where the stream began, and judged again after a newer one it would
+                # look new and count as good. A refused module's batch is refused before it is
+                # a probe, as its Ingest is: it proves its clock by Health and Register. And
+                # the hub's own flush (periodic, or at its stop) judges nothing: a probe counts
+                # where the module's records arrive, never when the hub empties a buffer.
+                judged = self.gates.batch(adapter_id, now)
+                if judged.transition is not None:
+                    self._note_transition(adapter_id, judged.transition)
+                if self.gates.unkept(adapter_id):
+                    self.gates.keep()
+                refusal = self.gates.refusal(adapter_id)
             if refusal is not None:
                 state.stream_received = 0  # not taken: its module sends the stream again
-                await self._refuse_request(session.adapter_id, refusal, "Ingest", self.clock())
+                await self._refuse_request(adapter_id, refusal, "Ingest", now)
                 raise refusal
             outcome = await self.pipeline.ingest(
                 batch,

@@ -13,7 +13,11 @@ answer, or refuses, what is offered waits; when the hub answers again what waite
 first, in order, and then what is new. Every call has a deadline, so a hub that goes silent
 is seen (D-15 T-8). The link has one client for its life: a refusal keeps the clock
 measurement the refused answer carried, so the next attempt proves the clock again, and a
-session is given up only when the hub says it no longer knows it.
+session is given up only when the hub says it no longer knows it. After any call that failed
+the link asks Health, and is answered, before it sends a batch again (or registers again, when
+the hub no longer knows its session): the batch then carries a reading of the module's clock
+the hub has just answered, never one held over the failure, which the hub would count as no
+reading at all once it had grown old (FB-520).
 
 **A refusal of the module's admission ends the attempts.** When the hub refuses the module
 under a cause of the governed list ``admission-refusals`` whose reaction is ``stop`` (the
@@ -272,8 +276,12 @@ class ModuleLink:
         while not self._closing.is_set():
             try:
                 await self._have_a_session()
-                if self._state is LinkState.REFUSED:
-                    # a refused module proves its clock again by asking; each ask is a probe
+                if self._state in (LinkState.REFUSED, LinkState.UNREACHABLE):
+                    # The last call failed: nothing is sent until a call is answered (FB-520). A
+                    # refused module proves its clock again by asking, each ask a probe; and the
+                    # Health completes a time exchange, so the batch that follows carries a
+                    # reading the hub has just answered, never one held over the failure. A
+                    # Health that fails is a failed call like any other.
                     await self._call("Health", self._client.health())
                 batch = self._take()
                 if not batch:

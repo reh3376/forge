@@ -599,6 +599,14 @@ class ClockOffsetTracker:
 
 #: One-clock record P-5 (owner, Q-4): three consecutive probes in, three out.
 FAIL_CLOSED_PROBES = 3
+#: A module's reading of its clock is current for this many of its declared probe intervals,
+#: by the hub's clock from when the hub first judged it (FB-520): the number of probes P-5
+#: gives a clock that cannot be read. After that a request that brings nothing newer carries
+#: no measurement.
+READING_GOOD_FOR_PROBES = FAIL_CLOSED_PROBES
+#: The probe interval a gate is held to until its module's spec declares one at a Register:
+#: the FACTS default (``time_governance.clock_probe_interval_seconds``).
+DEFAULT_PROBE_INTERVAL_SECONDS = 30.0
 #: The states of a gated clock. ``OK`` delivers; in the other two the party behind the
 #: clock delivers nothing (P-5). The lower-case form of a refused state is the cause it
 #: is counted under on ``AdapterHealth.refusals``.
@@ -730,15 +738,19 @@ class MemoryClockJudgements:
 
 
 class ClockGate:
-    """Fail closed on one clock: three consecutive bad probes in, three good ones out.
+    """Fail closed on one clock: three consecutive probes that are not good in, three good out.
 
-    One-clock record P-5, approved by the owner (Q-4, 2026-11-03). A probe is *unreadable*
-    (the clock gave no value), *out of tolerance* (its offset exceeds the tolerance of the
-    link's declared class, P-8) or *good*. Three consecutive unreadable probes enter
-    ``CLOCK_UNREADABLE``, three consecutive out-of-tolerance probes enter
-    ``CLOCK_OUT_OF_TOLERANCE``, and three consecutive good probes clear either state.
-    The gate only decides; whoever owns the link stops it, raises the alarm and shows
-    the cause (``observe`` returns the transition to act on).
+    One-clock record P-5, approved by the owner (Q-4, 2026-11-03), and the owner's definition of
+    2026-12-15 (FB-520): three probes in a row that are not good, of any mix, refuse the clock;
+    three good ones in a row clear it. A probe is *unreadable* (the clock gave no value), *out of
+    tolerance* (its offset exceeds the tolerance of the link's declared class, P-8) or *good*.
+    From ``OK``, three consecutive probes that are not good enter the state of the last one's
+    kind: ``CLOCK_UNREADABLE`` or ``CLOCK_OUT_OF_TOLERANCE``. A clock that alternates between
+    the two is never good, and is refused like one that stays in either. A refused clock moves
+    to the other refused state only on three consecutive probes of that kind, so a mix does not
+    make its state flap; three consecutive good probes clear either state. The gate only
+    decides; whoever owns the link stops it, raises the alarm and shows the cause (``observe``
+    returns the transition to act on).
     """
 
     def __init__(
@@ -762,13 +774,22 @@ class ClockGate:
         self.since: datetime | None = None
         self.entries = 0
         self.last_offset_seconds: float | None = None
+        #: Consecutive probes of each kind: each kind's run is ended by a probe of any other.
         self._unreadable = 0
         self._out_of_tolerance = 0
         self._good = 0
+        #: The run of consecutive probes that were not good, by kind (FB-520): ended only by a
+        #: good probe. From ``OK``, a run as long as the threshold refuses the clock.
+        self._not_good: dict[str, int] = dict.fromkeys(CLOCK_REFUSED_STATES, 0)
 
     @property
     def refused(self) -> bool:
         return self.state in CLOCK_REFUSED_STATES
+
+    @property
+    def not_good(self) -> int:
+        """How many consecutive probes, of either kind, were not good."""
+        return sum(self._not_good.values())
 
     def observe(
         self, offset_seconds: float | None, at: datetime, *, detail: str = ""
@@ -780,28 +801,53 @@ class ClockGate:
         """
         self.last_offset_seconds = offset_seconds
         if offset_seconds is None:
+            kind = CLOCK_UNREADABLE
             self._unreadable += 1
-            self._out_of_tolerance = self._good = 0
-            if self._unreadable >= self.threshold and self.state != CLOCK_UNREADABLE:
-                cause = (
-                    f"clock {self.clock_id} could not be read for {self._unreadable} "
-                    f"consecutive probes" + (f" ({detail})" if detail else "")
-                )
-                return self._enter(CLOCK_UNREADABLE, cause, at)
-            return None
-        if abs(offset_seconds) > self.tolerance_seconds:
+            self._out_of_tolerance = 0
+            in_a_row = self._unreadable
+        elif abs(offset_seconds) > self.tolerance_seconds:
+            kind = CLOCK_OUT_OF_TOLERANCE
             self._out_of_tolerance += 1
-            self._unreadable = self._good = 0
-            if self._out_of_tolerance >= self.threshold and self.state != CLOCK_OUT_OF_TOLERANCE:
-                cause = (
-                    f"clock {self.clock_id} is {offset_seconds:+.6f} s from Forge's clock "
-                    f"after {self._out_of_tolerance} consecutive probes; tolerance class "
-                    f"{self.tolerance_class} allows {self.tolerance_seconds:g} s"
-                )
-                return self._enter(CLOCK_OUT_OF_TOLERANCE, cause, at)
+            self._unreadable = 0
+            in_a_row = self._out_of_tolerance
+        else:
+            return self._good_probe(offset_seconds, at)
+        self._good = 0
+        self._not_good[kind] += 1
+        if self.state == CLOCK_OK:
+            # any mix: a clock that is not good is refused, whichever way it is not
+            if self.not_good < self.threshold:
+                return None
+        elif self.state == kind or in_a_row < self.threshold:
+            # refused already: it moves to the other state only on a run of that kind
             return None
+        return self._enter(kind, self._cause_of(kind, offset_seconds, detail), at)
+
+    def _cause_of(self, kind: str, offset_seconds: float | None, detail: str) -> str:
+        """How many consecutive probes were not good and of which kinds, and the last one's
+        fact: why there was no value, or the offset against the class."""
+        unreadable = self._not_good[CLOCK_UNREADABLE]
+        out = self._not_good[CLOCK_OUT_OF_TOLERANCE]
+        of_both = (
+            f"at the last of {unreadable + out} consecutive probes that were not good "
+            f"({unreadable} could not be read, {out} outside tolerance class "
+            f"{self.tolerance_class})"
+        )
+        if kind == CLOCK_UNREADABLE:
+            run = of_both if out else f"for {unreadable} consecutive probes"
+            return f"clock {self.clock_id} could not be read {run}" + (
+                f" ({detail})" if detail else ""
+            )
+        run = of_both if unreadable else f"after {out} consecutive probes"
+        return (
+            f"clock {self.clock_id} is {offset_seconds:+.6f} s from Forge's clock {run}; "
+            f"tolerance class {self.tolerance_class} allows {self.tolerance_seconds:g} s"
+        )
+
+    def _good_probe(self, offset_seconds: float, at: datetime) -> ClockGateTransition | None:
         self._good += 1
         self._unreadable = self._out_of_tolerance = 0
+        self._not_good = dict.fromkeys(self._not_good, 0)
         if self.refused and self._good >= self.threshold:
             previous, self.state = self.state, CLOCK_OK
             self.cause, self.since = None, None
@@ -850,6 +896,8 @@ class ClockGate:
             "threshold_probes": self.threshold,
             "consecutive_unreadable": self._unreadable,
             "consecutive_out_of_tolerance": self._out_of_tolerance,
+            # FB-520: the run of probes that were not good, of either kind; three refuse
+            "consecutive_not_good": self.not_good,
             "consecutive_good": self._good,
             "last_offset_seconds": self.last_offset_seconds,
             "entries": self.entries,
@@ -899,6 +947,13 @@ class _SpokeGate:
         self.gate = gate
         self.last_probe_at: datetime | None = None
         self.last_measured_at: datetime | None = None
+        #: The hub's clock when it first judged the reading ``last_measured_at`` names, and the
+        #: probe interval the module's spec declares: a reading repeated for longer than
+        #: ``reading_good_for_seconds`` is no measurement of the clock now (FB-520).
+        self.reading_judged_at: datetime | None = None
+        #: None until a Register declares it (a gate restored from the store before its module
+        #: registers in this process): the FACTS default holds meanwhile, and none is shown.
+        self.probe_interval_seconds: float | None = None
         self.last_round_trip_seconds: float | None = None
         self.refused_requests: dict[str, int] = {}
         #: The judgement as it stands after the gate's last change of state in this process, or
@@ -909,6 +964,15 @@ class _SpokeGate:
         self.kept: ClockJudgement | None = None
         #: The gate's standing came from the store when the hub read it.
         self.restored = False
+
+    @property
+    def reading_good_for_seconds(self) -> float:
+        """How long a reading the hub judged stays current for this module: three of the probe
+        intervals its spec declares, or of the FACTS default before it declares one."""
+        interval = self.probe_interval_seconds
+        return READING_GOOD_FOR_PROBES * (
+            interval if interval is not None else DEFAULT_PROBE_INTERVAL_SECONDS
+        )
 
     @property
     def unkept(self) -> bool:
@@ -925,19 +989,28 @@ class SpokeClockGates:
     the hub's (``SpokeTime``, or the three headers on ``Ingest``) or it does not:
 
     * a measurement outside the tolerance of the class the spoke declared (P-8) is an
-      *out of tolerance* probe; three in a row enter ``CLOCK_OUT_OF_TOLERANCE``;
-    * a request with no measurement is an *unreadable* probe; three in a row enter
-      ``CLOCK_UNREADABLE``. A spoke that does not implement the exchange is refused at
-      runtime (owner, 2026-11-17: "this should never occur"; the module requirements
-      make the exchange a core requirement). A first Register cannot carry one and is
-      not counted;
+      *out of tolerance* probe;
+    * a request with no measurement is an *unreadable* probe. A spoke that does not implement
+      the exchange is refused at runtime (owner, 2026-11-17: "this should never occur"; the
+      module requirements make the exchange a core requirement). A first Register cannot
+      carry one and is not counted;
+    * three probes in a row that are not good, of any mix, refuse the spoke, in the state of
+      the last one's kind (the owner, 2026-12-15, FB-520): :class:`ClockGate`;
     * three good probes in a row clear either state.
 
-    A measurement already judged is not a new probe, and at most one probe is counted
-    per ``min_probe_interval_seconds``. While a spoke is refused the hub refuses its
-    Register and its Ingest and keeps answering its Health; Register and Health still
-    return the hub's time, so the spoke goes on measuring and is readmitted by its own
-    reports. The gates only decide: the servicer refuses, records and announces.
+    A measurement already judged is not a new probe while it is current, and at most one
+    probe is counted per ``min_probe_interval_seconds``. A reading is current for
+    ``READING_GOOD_FOR_PROBES`` of the probe intervals the spoke's spec declares, by the
+    hub's clock from when the hub first judged it (FB-520): a spoke measures at its
+    heartbeat and sends several streams in between, each carrying the same reading a few
+    seconds old; one that repeats a reading for longer has stopped measuring, and a request
+    that brings nothing newer then carries no measurement. Every batch of a stream is judged
+    too, by the report its stream began with, at the hub's clock when the batch is taken (the
+    servicer asks): a stream held open is not judged only where it began. While a spoke is
+    refused the hub refuses its Register and its Ingest and keeps answering its Health;
+    Register and Health still return the hub's time, so the spoke goes on measuring and is
+    readmitted by its own reports. The gates only decide: the servicer refuses, records and
+    announces.
 
     **The judgements outlive the hub's process** (FB-460; A-25 HS-6, row 16, HS-L6). The gates
     own a :class:`ClockJudgementStore`, handed to them as data: the record store's database for
@@ -985,12 +1058,18 @@ class SpokeClockGates:
         self._to_tell: set[str] = set()
         self.store.on_answering(self._answering)
 
-    def declare(self, adapter_id: str, tolerance_class: str) -> ClockGate:
-        """The gate of ``adapter_id`` on the class its manifest declares.
+    def declare(
+        self,
+        adapter_id: str,
+        tolerance_class: str,
+        probe_interval_seconds: float | None = None,
+    ) -> ClockGate:
+        """The gate of ``adapter_id`` on the class and the probe interval its spec declares.
 
         Created at the spoke's first Register and kept across its sessions, so a refused
-        spoke does not shed the refusal by registering again; a manifest that declares
-        another class is held to the new one from the next probe.
+        spoke does not shed the refusal by registering again; a spec that declares another
+        class or another interval is held to the new one from the next probe. The interval
+        says how long a reading stays current (FB-520); without one the FACTS default holds.
         """
         entry = self._gates.get(adapter_id)
         if entry is None:
@@ -1003,6 +1082,8 @@ class SpokeClockGates:
         elif entry.gate.tolerance_class != tolerance_class:
             entry.gate.tolerance_class = tolerance_class
             entry.gate.tolerance_seconds = tolerance_for_class(tolerance_class)
+        if probe_interval_seconds is not None:
+            entry.probe_interval_seconds = probe_interval_seconds
         return entry.gate
 
     def probe(
@@ -1029,22 +1110,93 @@ class SpokeClockGates:
         if entry is None:
             return SpokeProbe()
         measured = offset_seconds is not None and round_trip_seconds is not None
-        if measured and measured_at is not None and measured_at == entry.last_measured_at:
-            return SpokeProbe()  # the measurement the hub already has: not a new probe
+        #: A reading grown old: how long before this request the hub judged it, and when.
+        old: tuple[float, datetime] | None = None
+        judged_at = entry.reading_judged_at  # set together with last_measured_at
+        if (
+            measured
+            and measured_at is not None
+            and measured_at == entry.last_measured_at
+            and judged_at is not None
+        ):
+            age = (at - judged_at).total_seconds()
+            if age <= entry.reading_good_for_seconds:
+                return SpokeProbe()  # the measurement the hub already has: not a new probe
+            # FB-520: the reading has grown old, and the request brings nothing newer. It
+            # carries no measurement of the clock now; when the hub judged it stays as it is.
+            measured, old = False, (age, judged_at)
         if measured:
             entry.last_measured_at = measured_at
+            entry.reading_judged_at = at
             entry.last_round_trip_seconds = round_trip_seconds
         elif first_contact:
             return SpokeProbe()
+        return self._count(
+            adapter_id,
+            entry,
+            at,
+            offset_seconds if measured else None,
+            old=old,
+            not_taken=not_taken,
+        )
+
+    def batch(self, adapter_id: str, at: datetime) -> SpokeProbe:
+        """Judge a batch of a stream of ``adapter_id``: it brings no reading of its own (FB-520).
+
+        The report a stream carries is judged where the stream begins. A batch taken later is
+        the module still delivering, with nothing new: it is judged by the newest reading the
+        hub holds, by the hub's clock. While that reading is current the batch is no probe;
+        once it has grown old, or when the hub holds none, the batch is a probe with no
+        measurement, at most one a second like any other. Nothing of the stream's own report is
+        presented again: an older reading judged again after a newer one would look new, count
+        as a good probe, and end a run of probes that were not good (found by the gate-2 review:
+        a clock out of its class at every Health was never refused while a stream stayed open).
+        """
+        entry = self._gates.get(adapter_id)
+        if entry is None:
+            return SpokeProbe()
+        old: tuple[float, datetime] | None = None
+        judged_at = entry.reading_judged_at
+        if judged_at is not None:
+            age = (at - judged_at).total_seconds()
+            if age <= entry.reading_good_for_seconds:
+                return SpokeProbe()  # the hub holds a recent reading: the batch is no probe
+            old = (age, judged_at)
+        return self._count(adapter_id, entry, at, None, old=old, not_taken=None)
+
+    def _count(
+        self,
+        adapter_id: str,
+        entry: _SpokeGate,
+        at: datetime,
+        offset_seconds: float | None,
+        *,
+        old: tuple[float, datetime] | None,
+        not_taken: str | None,
+    ) -> SpokeProbe:
+        """Count one probe, at most one a second: ``offset_seconds`` is the new reading it
+        brought, or None when it brought no measurement (none at all, one not taken, or one
+        grown ``old``)."""
+        measured = offset_seconds is not None
         if (
             entry.last_probe_at is not None
             and (at - entry.last_probe_at).total_seconds() < self.min_probe_interval_seconds
         ):
             return SpokeProbe(fresh=measured)
         entry.last_probe_at = at
-        if not measured or offset_seconds is None:
+        if offset_seconds is None:
             detail = "its requests carried no time-exchange measurement"
-            if not_taken:
+            if old is not None:
+                # the time the hub judged it, by the hub's clock: an age would go stale as the
+                # cause is shown (FB-520)
+                age, judged = old
+                detail = (
+                    f"its requests carried no measurement newer than the one the hub judged at "
+                    f"{judged.isoformat()}, {age:.0f} s before; a reading is current for "
+                    f"{entry.reading_good_for_seconds:g} s, {READING_GOOD_FOR_PROBES} of its "
+                    "declared probe intervals"
+                )
+            elif not_taken:
                 detail += f"; the last one reported was not taken: {not_taken}"
             transition = entry.gate.observe(None, at, detail=detail)
         else:
@@ -1377,6 +1529,15 @@ class SpokeClockGates:
                 entry.last_probe_at.isoformat() if entry.last_probe_at is not None else None
             ),
             "refused_requests": dict(entry.refused_requests),
+            # FB-520: when the hub last judged a new reading of the module's clock, by the hub's
+            # clock, and how long one stays current for it (three of its declared probe
+            # intervals; None until a Register of the module declares its interval)
+            "last_reading_at": (
+                entry.reading_judged_at.isoformat() if entry.reading_judged_at is not None else None
+            ),
+            "reading_good_for_seconds": (
+                entry.reading_good_for_seconds if entry.probe_interval_seconds is not None else None
+            ),
             # FB-460: whether the standing came from the hub's store when it was read (until
             # this process changes it); whether the store holds it: False while its last change
             # is not written (lost with the process; written again at the next probe and when

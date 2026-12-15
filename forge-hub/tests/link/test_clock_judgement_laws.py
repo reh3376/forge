@@ -1,10 +1,11 @@
 """The laws of the hub's judgement of a module's clock across its process, over every sequence in a
-bound (FB-460).
+bound (FB-460, FB-520).
 
 One-clock record P-5 (fail closed on a clock: three consecutive bad probes in, three good ones
 out), FB-093's hub half (each Register, Health and Ingest is a probe, at most one a second, a
-measurement already judged is not a probe, a Register without one is not counted; Register and
-Ingest refused while refused, Health answered), and A-25 HS-6 with row 16 and HS-L6 of
+measurement already judged is not a probe while it is current, a Register without one is not
+counted; Register and Ingest refused while refused, Health answered), and A-25 HS-6 with row 16
+and HS-L6 of
 ``docs/decisions/a-hub-that-does-not-stop.md`` (a refusal outlives the hub's process):
 
 * **Law 1.** A module's standing with the hub's clock (refused or not, and under which state)
@@ -17,6 +18,15 @@ Ingest refused while refused, Health answered), and A-25 HS-6 with row 16 and HS
   while its gate is refused.
 * **Law 4.** Every change of a gate's state is kept, or is shown as not kept; and a judgement not
   kept is written once the store answers.
+* **Law 6.** No record of a module is taken on a reading older than its time, beyond the probes
+  the rule counts (FB-520): a reading is current for three of the module's declared probe
+  intervals, by the hub's clock from when the hub first judged it; a request, or a batch of a
+  stream, that brings no reading newer than one the hub judged longer ago than that is a probe
+  that is not good. A repeated reading that is still current is not a probe.
+* **Law 7.** Probes that are not good, as many in a row as the gate's threshold, of any mix,
+  refuse a module; only as many good ones in a row clear it (the owner's definition,
+  2026-12-15). A refused module moves to the other refused state only on that many in a row of
+  the other kind. The counts the gate shows are the rule's.
 
 Law 5 (no Register, Health or probe of an Ingest waits on the hub's store, and a batch waits for
 the read alone) is held by ``test_clock_gate_never_waits.py``, on the real servicer and hub app
@@ -31,22 +41,32 @@ own (``another_connection``) and starts as the hub app's lifespan does: the stor
 keeping the hub itself started, and never starts it for the hub. The steps: a Register, a
 Health or an Ingest (``in``) carrying a good (``+``), an out-of-tolerance (``-``) or no (``0``)
 measurement, each 1.5 s after the step before, over the one-second spacing (an Ingest offers a
-record and carries a good one); an Ingest offering a
-record with the module's last measurement sent again, with no time passing (``rec``: not a probe
-when the hub judged it already); a Health with a bad measurement 0.1 s after the step before
-(``burst``); the module's goodbye (``bye``); the hub's process ends as a crash ends it, and a new
-one starts over the same store (``restart``); the store stops answering (``down``); and answers
-again, which the hub's health check finds (``up``). Each sequence starts from a store holding
-nothing for the module, a kept refusal for a clock out of tolerance, one for a clock that cannot
-be read, or a row the hub cannot read (put there otherwise: a class the record does not have),
-and answering or not at the first start. Every sequence of ``DEPTH`` steps (4 by
-default: 30,410 sequences from the eight starts, about eight seconds;
-``FORGE_CLOCK_LAWS_DEPTH=5``: 315,834, about two minutes), on a gate of threshold
-``THRESHOLD`` (2 by default:
-the least at which "consecutive" and "counted by one process" can fail; the gate's code is the
-same at any threshold, and the hub runs at 3: ``FORGE_CLOCK_LAWS_THRESHOLD``). After every step
-the hub is compared with :class:`Oracle`, which states the rule and the laws from the steps
-alone and shares no code with the gates. Six hubs that each break a law must be caught.
+record and carries a good one); an Ingest offering a record with the module's last measurement
+sent again, half a second after the step before (``rec``: inside the one-second spacing and
+inside the reading's time; not a probe when the hub judged the reading already, and after a
+reading has grown old a repeat inside the second after a counted probe, and again after it); the
+same 31 s after the step before (``rec31``: a busy module's next stream, so that a reading's age
+crosses its limit over repeats that were each current); a Health with a bad measurement 0.1 s
+after the step before (``burst``); an Ingest offering a record with the module's last
+measurement again, a second after that measurement has grown old (``late``: three of its
+declared probe intervals and one second on; a request with no measurement, unless this process
+had not judged the reading yet); the module's goodbye (``bye``); the hub's process ends as a
+crash ends it, and a new one starts over the same store (``restart``); the store stops answering
+(``down``); and answers again, which the hub's health check finds (``up``). An Ingest here is a
+stream of one record, so of one batch: its batch is judged again at the same instant as its
+start, which counts nothing more (the multi-batch stream is held by example in
+``test_a_reading_grows_old.py``). Each sequence starts from a store holding nothing for the
+module, a kept refusal for a clock out of tolerance, one for a clock that cannot be read, or a
+row the hub cannot read (put there otherwise: a class the record does not have), and answering
+or not at the first start. Every sequence of ``DEPTH`` steps (4 by default: 43,850 sequences
+from the eight starts, about thirty seconds; ``FORGE_CLOCK_LAWS_DEPTH=5``: 536,944, about five
+minutes), on a gate of threshold ``THRESHOLD`` (2 by default: the least at which "consecutive"
+and "counted by one process" can fail; the gate's code is the same at any threshold, and the
+hub runs at 3: ``FORGE_CLOCK_LAWS_THRESHOLD``). After every step the hub is compared with
+:class:`Oracle`, which states the rule and the laws from the steps alone and shares no code with
+the gates: the module's state and the counts its gate shows, each answer, the records stored,
+whether the hub has read, the row the store holds, and what is shown as kept. Eight hubs that
+each break a law must be caught.
 
 By example on the real hub app and the real link: ``test_clock_refusal_across_a_restart.py``.
 """
@@ -65,7 +85,7 @@ import pytest
 from tests.admission_specs import hub_admissions, mes_agreement
 from tests.samples import module_manifest
 
-from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockJudgement, SpokeClockGates
+from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockGate, ClockJudgement, SpokeClockGates
 from forge_core.link.proto_bridge import contextual_record_to_proto
 from forge_core.link.serialization import pydantic_to_proto, spoke_time_to_headers
 from forge_core.models.adapter import SpokeTime
@@ -91,7 +111,7 @@ MODULE = "forge-mes"
 DEPTH = int(os.environ.get("FORGE_CLOCK_LAWS_DEPTH", "4"))
 THRESHOLD = int(os.environ.get("FORGE_CLOCK_LAWS_THRESHOLD", "2"))
 #: Sequences explored from the eight starts, by depth.
-SEQUENCES = {2: 320, 3: 3014, 4: 30410, 5: 315834}
+SEQUENCES = {2: 344, 3: 3706, 4: 43850, 5: 536944}
 
 OK, UNREADABLE, OUT = "OK", "CLOCK_UNREADABLE", "CLOCK_OUT_OF_TOLERANCE"
 REFUSED = (UNREADABLE, OUT)
@@ -99,6 +119,13 @@ REFUSED = (UNREADABLE, OUT)
 GOOD, BAD = -0.002, -0.25
 #: A probe step comes this long after the step before: over the one-second spacing.
 SPACED, SOON = 1.5, 0.1
+#: ``rec`` comes this long after the step before: inside the one-second spacing, and inside a
+#: reading's time; ``rec31`` comes this long after it: a busy module's next stream.
+REC, REC31 = 0.5, 31.0
+#: The module's FACTS spec declares a probe of its clock every 30 s. A reading the hub judged is
+#: current for three of them, by the hub's clock (FB-520); ``late`` comes a second after that.
+GOOD_FOR = 3 * 30.0
+OLD = GOOD_FOR + 1.0
 #: A kept row the hub cannot read: the store answers, and the read is refused by the row's cause.
 NOT_IN_FORM = "a row not in form"
 #: What the store holds for the module when the first process starts, and whether it answers.
@@ -113,6 +140,8 @@ STEPS = (
     "hb0",
     "in+",
     "rec",
+    "rec31",
+    "late",
     "burst",
     "bye",
     "restart",
@@ -139,9 +168,13 @@ class Process:
 
     read: bool
     state: str = OK
+    #: Consecutive counted probes of each kind: good, out of tolerance, with no measurement.
     runs: dict[str, int] = field(default_factory=lambda: {"+": 0, "-": 0, "0": 0})
+    #: The kinds of the counted probes since the last good one, in order: those not good.
+    not_good: list[str] = field(default_factory=list)
     last_counted: float | None = None
     judged: int | None = None  # the number of the last measurement this process judged
+    judged_at: float | None = None  # this process's time when it first judged that one
     session: bool = False
 
 
@@ -158,6 +191,11 @@ class Oracle:
         #: until it makes another.
         self.made = 0
         self.last: tuple[int, str] | None = None
+        #: Whether the step just applied met a reading that had grown old; whether it was counted
+        #: as a probe; and how it refused a trusted module, if it did ("mix" or "run").
+        self.aged = False
+        self.counted = False
+        self.entered: str | None = None
         self.p = self._new_process()
 
     def readable(self) -> bool:
@@ -174,7 +212,7 @@ class Oracle:
     def can(self, step: str) -> bool:
         if step in ("hb+", "hb-", "hb0", "in+", "burst", "bye"):
             return self.p.session
-        if step == "rec":
+        if step in ("rec", "rec31", "late"):
             return self.p.session and self.last is not None
         if step == "down":
             return self.up
@@ -189,7 +227,13 @@ class Oracle:
 
     def probe(self, kind: str, *, register: bool = False) -> None:
         """One request judged as a probe of the module's clock (P-5, FB-093): it carries the
-        module's last measurement, or none (``kind`` "0")."""
+        module's last measurement, or none (``kind`` "0").
+
+        The owner's definition (2026-12-15): the hub takes a module's records only while it
+        holds a recent, good reading of that module's clock. Probes that are not good, as many
+        in a row as the threshold, of any mix, refuse a trusted module, in the state of the
+        last one's kind; as many good ones in a row clear it. A refused module moves to the
+        other refused state only on that many in a row of the other kind."""
         p = self.p
         if kind == "0":
             if register:
@@ -197,22 +241,34 @@ class Oracle:
         else:
             assert self.last is not None
             number, kind = self.last
-            if number == p.judged:
-                return  # the measurement already judged
-            p.judged = number
+            if number != p.judged:
+                p.judged, p.judged_at = number, self.t
+            else:
+                assert p.judged_at is not None
+                if self.t - p.judged_at <= GOOD_FOR:
+                    return  # the measurement already judged, and still current
+                # grown old, and nothing newer brought: no measurement of the clock now
+                kind, self.aged = "0", True
+                if register:
+                    return  # as a Register that carries none: never counted
         if p.last_counted is not None and self.t - p.last_counted < 1.0:
             return  # at most one probe a second
-        p.last_counted = self.t
+        p.last_counted, self.counted = self.t, True
         for k in p.runs:
             p.runs[k] = p.runs[k] + 1 if k == kind else 0
         if kind == "+":
+            p.not_good = []
             if p.state != OK and p.runs["+"] >= self.threshold:
                 p.state = OK
-        elif kind == "-":
-            if p.runs["-"] >= self.threshold and p.state != OUT:
-                p.state = OUT
-        elif p.runs["0"] >= self.threshold and p.state != UNREADABLE:
-            p.state = UNREADABLE
+            return
+        p.not_good.append(kind)
+        refused_as = OUT if kind == "-" else UNREADABLE
+        if p.state == OK:
+            if len(p.not_good) >= self.threshold:
+                p.state = refused_as
+                self.entered = "mix" if len(set(p.not_good)) > 1 else "run"
+        elif p.state != refused_as and p.runs[kind] >= self.threshold:
+            p.state = refused_as
 
     def read(self) -> None:
         """What is kept is read: a kept refusal is applied, the stricter wins, and the good
@@ -227,6 +283,8 @@ class Oracle:
         """The step's answer: ("accepted" | "refused" | "answered" | "taken" | "unavailable" |
         "ended" | "-", and its cause)."""
         p = self.p
+        self.aged = self.counted = False
+        self.entered = None
         answer: tuple[str, str | None] = ("-", None)
         if step.startswith("reg"):
             self.t += SPACED
@@ -243,10 +301,11 @@ class Oracle:
             self.measure(kind)
             self.probe(kind)
             answer = ("answered", None)
-        elif step in ("in+", "rec"):
+        elif step in ("in+", "rec", "rec31", "late"):
             if step == "in+":
                 self.t += SPACED
                 self.measure("+")
+            self.t += {"rec": REC, "rec31": REC31, "late": OLD}.get(step, 0.0)
             if p.state == OK:  # a refused module's Ingest is refused before it is a probe
                 self.probe("+")
             if p.state != OK:
@@ -464,9 +523,9 @@ class World:
             assert hub.sid is not None
             await hub.servicer.health(MODULE, hub.sid, spoke_time=self.spoke_time(kind))
             return "answered", None
-        if step in ("in+", "rec"):
-            if step == "in+":
-                self.now += timedelta(seconds=SPACED)
+        if step in ("in+", "rec", "rec31", "late"):
+            passes = {"in+": SPACED, "rec": REC, "rec31": REC31, "late": OLD}[step]
+            self.now += timedelta(seconds=passes)
             assert hub.sid is not None
             headers = dict(spoke_time_to_headers(self.spoke_time("+" if step == "in+" else None)))
             context = Context(
@@ -524,6 +583,19 @@ class World:
             return OK, None, None
         return gate["state"], gate["cause"], gate["since"]
 
+    def counts(self) -> tuple[int, int, int, int]:
+        """What the module's gate shows in a row: good, out of tolerance, with no measurement,
+        and not good of either kind; nothing counted while the process has no gate for it."""
+        gate = self.hub.gates.describe_gate(MODULE)
+        if gate is None:
+            return 0, 0, 0, 0
+        return (
+            gate["consecutive_good"],
+            gate["consecutive_out_of_tolerance"],
+            gate["consecutive_unreadable"],
+            gate["consecutive_not_good"],
+        )
+
 
 # ---------------------------------------------------------------------------
 # One sequence, compared after every step
@@ -568,11 +640,28 @@ def _compare(
 ) -> str | None:
     gates = world.hub.gates
     state, rule = gates.state(MODULE), oracle.p.state
+    run = f"not good in a row: [{', '.join(oracle.p.not_good)}]"
     if state != rule:
         if rule != OK and state == OK:
-            law = 1 if step in ("the start", "restart", "up") else 2
-            return f"law {law}: the module is trusted; the rule says {rule}"
-        return f"the module is {state}; the rule says {rule}"
+            if step in ("the start", "restart", "up"):
+                law = 1  # what was kept
+            elif oracle.entered is None:
+                law = 2  # refused before this step, and the hub let it go
+            else:  # refused by this step: an old reading of one kind, or any run
+                law = 6 if oracle.aged and oracle.entered == "run" else 7
+            return f"law {law}: the module is trusted; the rule says {rule} ({run})"
+        return f"the module is {state}; the rule says {rule} ({run})"
+    p = oracle.p
+    counts = (p.runs["+"], p.runs["-"], p.runs["0"], len(p.not_good))
+    if world.counts() != counts:
+        # an old reading miscounted; what was counted lost to a goodbye or a Register that
+        # counts nothing (law 2: never ended but by good probes); or the rule's count itself
+        lost = step == "bye" or (step.startswith("reg") and not oracle.counted)
+        law = 6 if oracle.aged else 2 if lost else 7
+        return (
+            f"law {law}: the gate shows (good, out of tolerance, unreadable, not good) in a row "
+            f"{world.counts()}; the rule counts {counts}"
+        )
     if step == "restart" and oracle.up and shown_kept and world.standing() != before:
         return f"law 1: the standing {before}, shown as kept, became {world.standing()}"
     if got != expected:
@@ -637,12 +726,35 @@ def _classify(
         seen.add("a refusal cleared by good probes")
     if state_was == OK and oracle.p.state in REFUSED:
         seen.add(f"refused: {oracle.p.state}")
+    if oracle.entered == "mix":
+        seen.add("refused by a mix of probes that were not good")
     if state_was in REFUSED and oracle.p.state in REFUSED and state_was != oracle.p.state:
         seen.add("from one refusal to the other")
+    if (
+        state_was in REFUSED
+        and oracle.p.state == state_was
+        and oracle.counted
+        and oracle.p.not_good
+        and len(set(oracle.p.not_good[-oracle.threshold :])) > 1
+    ):
+        seen.add("a refused module kept in its state by a mix")
     if step.startswith("reg") and expected[0] == "refused":
         seen.add(f"a Register refused ({step})")
-    if step in ("in+", "rec"):
+    if step in ("in+", "rec", "rec31", "late"):
         seen.add(f"a record {expected[0]}{f' ({expected[1]})' if expected[1] else ''}")
+    if step in ("late", "rec31") and oracle.aged:
+        seen.add("a reading grown old, a request with no measurement")
+        if state_was == OK and oracle.p.state == UNREADABLE:
+            seen.add("refused for bringing no new reading")
+    judged_at = oracle.p.judged_at
+    # the step before it, 31 s earlier, still found the reading current
+    crossed = judged_at is not None and oracle.t - REC31 - judged_at <= GOOD_FOR
+    if step == "rec31" and oracle.aged and crossed:
+        seen.add("a reading grown old over repeats that were each current")
+    if step == "rec" and oracle.aged and not oracle.counted:
+        seen.add("an old reading repeated inside the second after a counted probe")
+    if step == "late" and not oracle.aged and state_was == OK:
+        seen.add("a reading the new process had not judged, repeated late: new to it")
     if step == "bye" and state_was in REFUSED:
         seen.add("a goodbye while refused")
 
@@ -663,7 +775,9 @@ CASES = {
     "a refusal cleared by good probes",
     f"refused: {OUT}",
     f"refused: {UNREADABLE}",
+    "refused by a mix of probes that were not good",
     "from one refusal to the other",
+    "a refused module kept in its state by a mix",
     "a Register refused (reg0)",
     "a Register refused (reg+)",
     "a Register refused (reg-)",
@@ -673,6 +787,11 @@ CASES = {
     "a record unavailable (not read)",
     "a record unavailable (store)",
     "a goodbye while refused",
+    "a reading grown old, a request with no measurement",
+    "refused for bringing no new reading",
+    "a reading grown old over repeats that were each current",
+    "an old reading repeated inside the second after a counted probe",
+    "a reading the new process had not judged, repeated late: new to it",
 }
 
 
@@ -701,9 +820,10 @@ def test_every_sequence_keeps_the_laws() -> None:
 
 
 def test_the_bound() -> None:
-    """Thirteen steps from eight starts; the counts at depths 2 and 3; and the oracle states the
-    rule as P-5 and FB-093 write it, at the hub's threshold of three."""
-    assert len(STEPS) == 13 and len(STARTS) == 8
+    """Fifteen steps from eight starts; the counts at depths 2 and 3; and the oracle states the
+    rule as P-5, FB-093 and the owner's definition of 2026-12-15 write it, at the hub's
+    threshold of three."""
+    assert len(STEPS) == 15 and len(STARTS) == 8
     if THRESHOLD == 2:
         assert [sum(1 for _ in sequences(d)) for d in (2, 3)] == [SEQUENCES[2], SEQUENCES[3]]
     oracle = Oracle((None, True), threshold=3)
@@ -730,6 +850,51 @@ def test_the_bound() -> None:
     oracle.row = OUT  # as another process kept it
     oracle.apply("up")
     assert oracle.p.state == OUT and oracle.p.read  # applied to the gate made meanwhile
+
+    # FB-520, at the hub's threshold: a reading is current for ninety seconds, and a module
+    # that brings nothing newer is refused at its third request after that
+    oracle = Oracle((None, True), threshold=3)
+    assert oracle.apply("reg+") == ("accepted", None)
+    assert oracle.apply("rec") == ("taken", None)  # the same reading at once: not a probe
+    assert oracle.p.runs == {"+": 1, "-": 0, "0": 0} and GOOD_FOR == 90.0
+    assert oracle.apply("late") == ("taken", None)  # 91 s on: no measurement, one of three
+    assert oracle.apply("rec") == ("taken", None)  # inside the second: not counted
+    assert oracle.apply("late") == ("taken", None) and oracle.p.runs["0"] == 2
+    assert oracle.apply("late") == ("refused", UNREADABLE.lower())  # the third refuses it
+    oracle.apply("restart")  # the refusal was kept
+    assert oracle.p.state == UNREADABLE
+
+    # the owner's definition: three in a row that are not good, of any mix, refuse; the state is
+    # the last one's kind, and a refused module changes state only on three of the other kind
+    oracle = Oracle((None, True), threshold=3)
+    assert oracle.apply("reg+") == ("accepted", None)
+    for step in ("hb-", "hb0"):
+        oracle.apply(step)
+    assert oracle.p.state == OK and oracle.p.not_good == ["-", "0"]
+    oracle.apply("hb-")
+    assert oracle.p.state == OUT and oracle.entered == "mix"
+    for step in ("hb0", "hb0", "hb-", "hb0", "hb0"):  # never three of the other kind in a row
+        oracle.apply(step)
+        assert oracle.p.state == OUT
+    oracle.apply("hb0")
+    assert oracle.p.state == UNREADABLE  # three in a row of the other kind
+    for step in ("hb+", "hb+", "hb-", "hb+", "hb+"):  # a bad one starts the good count over
+        oracle.apply(step)
+        assert oracle.p.state == UNREADABLE
+    oracle.apply("hb+")
+    assert oracle.p.state == OK and oracle.p.not_good == []
+
+    # a busy module's streams repeat one reading 31 s apart: its age runs from when the hub
+    # judged it, so the third repeat (93 s) is a probe with no measurement
+    oracle = Oracle((None, True), threshold=3)
+    assert oracle.apply("reg+") == ("accepted", None)
+    for _ in range(2):
+        assert oracle.apply("rec31") == ("taken", None) and not oracle.counted
+    assert oracle.apply("rec31") == ("taken", None) and oracle.aged and oracle.counted
+    # an old reading repeated inside the second after that probe is not counted; after it, is
+    assert oracle.apply("rec") == ("taken", None) and not oracle.counted
+    assert oracle.apply("rec") == ("taken", None) and oracle.counted  # a second after the probe
+    assert oracle.p.runs["0"] == 2
 
 
 # ---- hubs that break a law: each must be caught ------------------------------------------------
@@ -781,6 +946,36 @@ class DeafToTheStore(SpokeClockGates):
         return None
 
 
+class AReadingNeverGrowsOld(SpokeClockGates):
+    """Law 6: a reading the hub judged stays current for ever (the fault of FB-520)."""
+
+    def declare(
+        self, adapter_id: str, tolerance_class: str, probe_interval_seconds: float | None = None
+    ) -> Any:
+        return super().declare(adapter_id, tolerance_class, float("inf"))
+
+
+class _OneKindAtATime(ClockGate):
+    """From OK only a run of one kind refuses: each kind counted alone, zeroing the other."""
+
+    @property
+    def not_good(self) -> int:
+        return max(self._unreadable, self._out_of_tolerance)
+
+
+class KindsZeroEachOther(SpokeClockGates):
+    """Law 7: the rule before the owner's definition of 2026-12-15. A clock that alternates
+    between no measurement and one out of tolerance is never refused (the gate-2 review of
+    FB-520's first round: 72 of 72 streams of a clock 5 s off taken)."""
+
+    def declare(
+        self, adapter_id: str, tolerance_class: str, probe_interval_seconds: float | None = None
+    ) -> Any:
+        gate = super().declare(adapter_id, tolerance_class, probe_interval_seconds)
+        gate.__class__ = _OneKindAtATime
+        return gate
+
+
 BROKEN = (
     Kinds(gates=ForgetsWhatIsKept),
     Kinds(servicer=AGoodbyeClearsTheGate),
@@ -788,6 +983,8 @@ BROKEN = (
     Kinds(gates=ShownKeptNotWritten),
     Kinds(gates=DeafToTheStore),
     Kinds(gates=NeverKeeps),
+    Kinds(gates=AReadingNeverGrowsOld),
+    Kinds(gates=KindsZeroEachOther),
 )
 
 

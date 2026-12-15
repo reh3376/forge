@@ -315,6 +315,38 @@ async def test_a_refused_clock_is_proved_again_before_anything_is_sent(running) 
 
 
 @pytest.mark.asyncio
+async def test_after_a_call_that_failed_a_health_is_answered_before_anything_is_sent(
+    running,
+) -> None:
+    """FB-520 (found by the gate-2 review of its first round): a link whose Ingest got no answer
+    sent the batch again at once, with no Health between, so no time exchange completed and every
+    retry carried the same reading of its clock, which the hub counts as none once it is ninety
+    seconds old: an honest module refused for its hub's slowness. Now it asks Health after any
+    call that failed, and sends nothing until a call is answered: a Health that fails is a
+    failure like any other, waited out and tried again."""
+    hub = Hub()
+    hub.answers["stream"] = [ConnectionError("the hub did not answer")]
+    hub.answers["health"] = [ConnectionError("nor this")]
+    link = _link(hub)
+    link.offer(1)
+    seen = _watching(link)
+    running(link)
+    await _until(lambda: link.status()["sent"] == 1)
+
+    assert hub.calls == [
+        "register",
+        "configure",
+        "start",
+        "stream [1]",  # no answer
+        "health",  # no answer either: nothing is sent
+        "health",  # answered: an exchange completed
+        "stream [1]",
+    ]
+    assert [s["state"] for s in seen] == ["unreachable", "unreachable"]
+    assert link.status()["failures"] == 2 and hub.sessions == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("call", ["register", "configure", "start", "stream"])
 async def test_a_hub_that_says_nothing_is_a_failure_and_is_tried_again(running, call: str) -> None:
     """Every call has a deadline. Without one the link waited for ever and said 'linked'."""
@@ -333,6 +365,39 @@ async def test_a_hub_that_says_nothing_is_a_failure_and_is_tried_again(running, 
     )
     assert seen[0]["waiting"] == 1 and hub.delivered == [1]
     assert issubclass(LinkTimeoutError, TimeoutError)
+    # a call answered before the batch goes again: a Health on the session it has, or the
+    # Register, Configure and Start of the session it had not finished (FB-520)
+    sent_again = len(hub.calls) - 1 - hub.calls[::-1].index("stream [1]")
+    assert hub.calls[sent_again - 1] in ("health", "start")
+
+
+@pytest.mark.asyncio
+async def test_a_hub_silent_to_the_health_asked_after_a_failure_is_asked_again(running) -> None:
+    """The Health the link asks after a call that failed has a deadline like every call
+    (FB-520's second review: no test held it, and the batch waits on that Health: without the
+    deadline a hub that stayed silent to it held the link for good, with nothing counted and
+    nothing said). A silent Health is a failure, named, and the link asks again; the batch goes
+    once a Health is answered."""
+    hub = Hub()
+    hub.answers["stream"] = [ConnectionError("the hub did not take it")]
+    hub.answers["health"] = ["silence", "silence"]  # twice unanswered, then answered
+    link = _link(hub, call_seconds=0.05)
+    link.offer(1)
+    seen = _watching(link)
+    running(link)
+    await _until(lambda: link.status()["sent"] == 1)
+
+    assert hub.delivered == [1]
+    assert hub.calls.count("health") == 3 and hub.calls.count("stream [1]") == 2
+    # nothing was sent between the failed batch and the Health that was answered
+    first, last = hub.calls.index("stream [1]"), len(hub.calls) - 1
+    assert hub.calls[first + 1 : last] == ["health", "health", "health"]
+    silent = [s for s in seen if "Health" in (s["last_failure"] or "")]
+    assert silent and all(s["state"] == "unreachable" for s in silent)
+    assert silent[-1]["last_failure"] == (
+        "LinkTimeoutError: the hub gave no answer to Health within 0.05 s"
+    )
+    assert link.status()["failures"] == 3  # the batch, and the Health twice
 
 
 @pytest.mark.asyncio
