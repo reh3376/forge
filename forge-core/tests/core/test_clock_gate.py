@@ -1,7 +1,8 @@
 """Fail closed on a clock: the gate and the tolerance classes (FB-093).
 
-One-clock record P-5 (three consecutive probes in, three out; owner, Q-4) and P-8 (the
-tolerance of each link class; owner, Q-1).
+One-clock record P-5 (three consecutive probes in, three out; owner, Q-4), with the owner's
+definition of 2026-12-15 (FB-520: three probes in a row that are not good, of any mix, refuse),
+and P-8 (the tolerance of each link class; owner, Q-1).
 """
 
 from __future__ import annotations
@@ -24,9 +25,12 @@ from forge_core.clock import (
     SPOKE_TRANSMIT_TIME_HEADER,
     TOLERANCE_CLASS_SECONDS,
     ClockGate,
+    ClockJudgement,
     ClockOffsetTracker,
     ClockRefusedError,
+    MemoryClockJudgements,
     SpokeClockGates,
+    SpokeProbe,
     spoke_clock_id,
     tolerance_for_class,
 )
@@ -122,6 +126,124 @@ def test_a_refused_clock_changes_cause_without_counting_a_second_entry() -> None
     assert changed.previous == CLOCK_UNREADABLE and changed.state == CLOCK_OUT_OF_TOLERANCE
     # one refusal that changed its cause: counted once, standing since the first entry
     assert gate.entries == 1 and gate.since == T
+
+
+def test_three_probes_that_are_not_good_refuse_whatever_their_mix() -> None:
+    """The owner's definition (2026-12-15, FB-520): three probes in a row that are not good, of
+    any mix, refuse the clock, in the state of the last one's kind. Before it each kind was
+    counted alone and zeroed the other, so a clock that alternated was never refused (the
+    gate-2 review: a clock 5 s off, read every 93 s, a stream between two readings repeating an
+    old one; 72 of 72 streams taken)."""
+    gate = ClockGate("spoke:forge-mes", tolerance_class="it-lan")
+    assert gate.observe(5.0, T) is None
+    assert gate.observe(None, T) is None
+    described = gate.describe()
+    assert described["consecutive_out_of_tolerance"] == 0  # each kind's run, ended by the other
+    assert described["consecutive_unreadable"] == 1
+    assert described["consecutive_not_good"] == 2  # beside the counts of each kind
+    entered = gate.observe(5.0, T, detail="unused: the last probe had a value")
+    assert entered is not None and entered.previous == CLOCK_OK
+    assert entered.state == CLOCK_OUT_OF_TOLERANCE  # the last one's kind
+    # how many were not good and of which kinds, and the last one's fact as before
+    assert entered.cause == (
+        "clock spoke:forge-mes is +5.000000 s from Forge's clock at the last of 3 consecutive "
+        "probes that were not good (1 could not be read, 2 outside tolerance class it-lan); "
+        "tolerance class it-lan allows 0.01 s"
+    )
+    assert gate.since == T and gate.entries == 1
+
+    other = ClockGate("spoke:forge-wms", tolerance_class="it-lan")
+    other.observe(None, T)
+    other.observe(-0.5, T)
+    entered = other.observe(None, T, detail="its requests carried no time-exchange measurement")
+    assert entered is not None and entered.state == CLOCK_UNREADABLE
+    assert entered.cause == (
+        "clock spoke:forge-wms could not be read at the last of 3 consecutive probes that were "
+        "not good (2 could not be read, 1 outside tolerance class it-lan) (its requests carried "
+        "no time-exchange measurement)"
+    )
+
+    # The last one's kind, also when the run holds more of the other (FB-520's second review:
+    # a gate that took the kind most of the run was of passed every test).
+    fewer = ClockGate("spoke:forge-cmms", tolerance_class="it-lan")
+    fewer.observe(5.0, T)
+    fewer.observe(5.0, T)
+    entered = fewer.observe(None, T, detail="its requests carried no time-exchange measurement")
+    assert entered is not None and entered.state == CLOCK_UNREADABLE
+    assert "(1 could not be read, 2 outside tolerance class it-lan)" in entered.cause
+    assert entered.cause.startswith("clock spoke:forge-cmms could not be read at the last of 3")
+    fewer = ClockGate("spoke:forge-nms", tolerance_class="it-lan")
+    fewer.observe(None, T)
+    fewer.observe(None, T)
+    entered = fewer.observe(-0.5, T)
+    assert entered is not None and entered.state == CLOCK_OUT_OF_TOLERANCE
+    assert "(2 could not be read, 1 outside tolerance class it-lan)" in entered.cause
+    assert entered.cause.startswith("clock spoke:forge-nms is -0.500000 s from Forge's clock")
+
+
+def test_a_batch_is_judged_by_the_newest_reading_the_hub_holds() -> None:
+    """A batch of a stream brings no reading of its own (FB-520's second review): while the hub
+    holds a recent reading it is no probe; once that has grown old, or when the hub holds none,
+    it is a probe with no measurement, at most one a second. It never moves what the hub
+    holds, and nothing of it goes on the offset series."""
+    gates = SpokeClockGates()
+    gates.declare("forge-mes", "it-lan")
+    none_held = gates.batch("forge-mes", T)  # the hub has judged no reading of this module yet
+    assert none_held.counted and not none_held.fresh
+    assert gates.describe_gate("forge-mes")["consecutive_unreadable"] == 1
+
+    reading_at = T + timedelta(seconds=10)
+    gates.probe(
+        "forge-mes", reading_at, offset_seconds=0.001, round_trip_seconds=0.004, measured_at=T
+    )
+    for seconds in (11, 50, 100):  # up to 90 s after the hub judged it
+        probe = gates.batch("forge-mes", T + timedelta(seconds=seconds))
+        assert not probe.counted and not probe.fresh
+    held = gates.describe_gate("forge-mes")
+    assert held["consecutive_good"] == 1 and held["last_reading_at"] == reading_at.isoformat()
+
+    old = gates.batch("forge-mes", T + timedelta(seconds=101))  # 91 s after it was judged
+    assert old.counted and not old.fresh
+    assert not gates.batch("forge-mes", T + timedelta(seconds=101.5)).counted  # inside the second
+    gates.batch("forge-mes", T + timedelta(seconds=103))
+    refused = gates.batch("forge-mes", T + timedelta(seconds=105))
+    assert refused.transition is not None and gates.state("forge-mes") == CLOCK_UNREADABLE
+    assert f"the hub judged at {reading_at.isoformat()}, 95 s before" in str(
+        gates.refusal("forge-mes")
+    )
+    # what the hub holds is as the last reading left it: a batch never stands in for one
+    after = gates.describe_gate("forge-mes")
+    assert after["last_reading_at"] == reading_at.isoformat()
+    assert gates.batch("unknown-module", T).counted is False  # no gate: nothing to judge
+
+    # a good probe ends the run, whatever it held
+    fresh = ClockGate("spoke:forge-cmms", tolerance_class="it-lan")
+    for offset in (5.0, None, 0.001, 5.0, None):
+        assert fresh.observe(offset, T) is None
+    assert fresh.describe()["consecutive_not_good"] == 2 and not fresh.refused
+
+
+def test_a_refused_clock_changes_state_only_on_three_of_the_other_kind() -> None:
+    """Unchanged by FB-520: a mix does not make a refused gate's state (and so its kept row and
+    its announcements) flap at every probe. It moves to the other refused state on three
+    consecutive probes of that kind, keeps the time it was refused since, and clears on three
+    consecutive good probes; a bad probe of either kind starts the good count over."""
+    gate = ClockGate("spoke:forge-mes", tolerance_class="it-lan")
+    for _ in range(3):
+        gate.observe(5.0, T)
+    assert gate.state == CLOCK_OUT_OF_TOLERANCE
+    later = T + timedelta(minutes=3)
+    for offset in (None, None, 5.0, None, None):  # never three of the other kind in a row
+        assert gate.observe(offset, later) is None
+    assert gate.state == CLOCK_OUT_OF_TOLERANCE
+    changed = gate.observe(None, later)  # the third unreadable in a row
+    assert changed is not None and changed.previous == CLOCK_OUT_OF_TOLERANCE
+    assert changed.state == CLOCK_UNREADABLE and gate.since == T and gate.entries == 1
+    for offset in (0.001, 0.001, 5.0, 0.001, 0.001):
+        assert gate.observe(offset, later) is None  # the bad one started the good count over
+    cleared = gate.observe(0.001, later)
+    assert cleared is not None and cleared.state == CLOCK_OK
+    assert gate.describe()["consecutive_not_good"] == 0
 
 
 def test_the_tracker_holds_a_series_to_the_tolerance_of_its_class() -> None:
@@ -233,19 +355,129 @@ def test_requests_without_a_measurement_are_a_clock_the_hub_cannot_read() -> Non
 
 
 def test_a_measurement_already_judged_is_not_a_new_probe() -> None:
+    """While it is current. A reading is current for three of the module's probe intervals
+    (30 s by default, so 90 s) from when the hub first judged it; a request that repeats it
+    for longer brings no measurement of the clock now (FB-520)."""
     gates = SpokeClockGates()
     gates.declare("forge-mes", "it-lan")
     measured_at = T
-    for n in range(1, 6):  # the same report five times over, 30 s apart
-        probe = gates.probe(
+
+    def again(seconds: int) -> SpokeProbe:
+        return gates.probe(
             "forge-mes",
-            T + timedelta(seconds=30 * n),
+            T + timedelta(seconds=seconds),
             offset_seconds=-0.25,
             round_trip_seconds=0.004,
             measured_at=measured_at,
         )
-        assert probe.fresh is (n == 1) and probe.counted is (n == 1)
-    assert gates.state("forge-mes") == CLOCK_OK
+
+    first = again(30)  # the hub judges it: out of tolerance, one probe
+    assert first.fresh and first.counted
+    for seconds in (60, 90, 120):  # the same report again, up to 90 s after it was judged
+        probe = again(seconds)
+        assert not probe.fresh and not probe.counted
+    assert gates.describe_gate("forge-mes")["consecutive_out_of_tolerance"] == 1
+    # 91 s after it was judged it has grown old: each further request is a probe with no
+    # measurement, never one for or against the offset it repeats, and never on the series
+    for n, seconds in enumerate((121, 151, 181), start=1):
+        probe = again(seconds)
+        assert probe.counted and not probe.fresh
+        gate = gates.describe_gate("forge-mes")
+        assert (gate["consecutive_unreadable"], gate["consecutive_out_of_tolerance"]) == (n, 0)
+        # the run of probes that were not good began with the reading itself, out of tolerance
+        assert gate["consecutive_not_good"] == n + 1
+        # the third in a row that was not good, of any mix, refused it (FB-520): at 151 s
+        assert gates.state("forge-mes") == (CLOCK_OK if seconds < 151 else CLOCK_UNREADABLE)
+    cause = str(gates.refusal("forge-mes"))
+    assert "at the last of 3 consecutive probes that were not good" in cause
+    assert "(2 could not be read, 1 outside tolerance class it-lan)" in cause
+    # when the hub judged the reading, by its clock, and how long before the refusal: never an
+    # age that goes stale as the cause is shown
+    judged = (T + timedelta(seconds=30)).isoformat()
+    assert f"no measurement newer than the one the hub judged at {judged}, 121 s before" in cause
+    assert "current for 90 s, 3 of its declared probe intervals" in cause
+
+
+def test_a_reading_is_current_for_three_of_the_declared_probe_intervals() -> None:
+    """The interval is the spec's (``time_governance.clock_probe_interval_seconds``), declared
+    with the class at a Register; another spec is held to its own from the next probe."""
+    gates = SpokeClockGates()
+    gates.declare("forge-mes", "it-lan", 10.0)
+    assert gates.describe_gate("forge-mes")["reading_good_for_seconds"] == 30.0
+
+    def again(seconds: float) -> SpokeProbe:
+        return gates.probe(
+            "forge-mes",
+            T + timedelta(seconds=seconds),
+            offset_seconds=0.001,
+            round_trip_seconds=0.004,
+            measured_at=T,
+        )
+
+    assert again(0).counted
+    assert not again(30).counted  # at the limit: still current
+    assert again(31).counted and gates.describe_gate("forge-mes")["consecutive_unreadable"] == 1
+    gates.declare("forge-mes", "it-lan", 60.0)  # its spec now declares a probe a minute
+    assert not again(170).counted  # 170 s after it was judged, inside 180 s
+    assert gates.describe_gate("forge-mes")["last_reading_at"] == T.isoformat()
+    # a Register that repeats an old reading carries none, and is not counted (as one with
+    # none never is): it neither clears nor adds to anything
+    before = gates.describe_gate("forge-mes")["consecutive_unreadable"]
+    late = gates.probe(
+        "forge-mes",
+        T + timedelta(seconds=400),
+        offset_seconds=0.001,
+        round_trip_seconds=0.004,
+        measured_at=T,
+        first_contact=True,
+    )
+    assert not late.counted
+    assert gates.describe_gate("forge-mes")["consecutive_unreadable"] == before
+
+
+def test_the_reading_is_shown_by_when_the_hub_judged_it() -> None:
+    """``last_reading_at`` is the hub's clock when it first judged the reading, which the
+    reading's age is counted from: never the module's measurement time, which is the module's
+    own clock and says nothing of how long the hub has held the reading."""
+    gates = SpokeClockGates()
+    gates.declare("forge-mes", "it-lan", 30.0)
+    measured = T - timedelta(seconds=40)  # the module measured 40 s before the hub judged it
+    first = gates.probe(
+        "forge-mes", T, offset_seconds=0.001, round_trip_seconds=0.004, measured_at=measured
+    )
+    assert first.counted
+    assert gates.describe_gate("forge-mes")["last_reading_at"] == T.isoformat()
+    # repeated, it is current for 90 s from then, not from when the module measured it
+    again = gates.probe(
+        "forge-mes",
+        T + timedelta(seconds=60),
+        offset_seconds=0.001,
+        round_trip_seconds=0.004,
+        measured_at=measured,
+    )
+    assert not again.counted
+    assert gates.describe_gate("forge-mes")["last_reading_at"] == T.isoformat()
+
+
+async def test_a_gate_restored_before_its_module_registers_shows_no_interval() -> None:
+    """A gate a new hub process restores from its store has no declared interval until the
+    module's Register declares it: nothing is shown as how long a reading is current (the FACTS
+    default holds in the rule meanwhile). Found by the gate-2 review of FB-520's first round: a
+    module whose spec declares 10 s showed 90 s after a restart."""
+    kept = MemoryClockJudgements()
+    kept.kept["forge-mes"] = ClockJudgement(
+        module_id="forge-mes",
+        state=CLOCK_UNREADABLE,
+        cause="kept by the process before (the test)",
+        tolerance_class="it-lan",
+        since=T,
+    )
+    gates = SpokeClockGates(store=kept)
+    await gates.settle()
+    assert gates.state("forge-mes") == CLOCK_UNREADABLE
+    assert gates.describe_gate("forge-mes")["reading_good_for_seconds"] is None
+    gates.declare("forge-mes", "it-lan", 10.0)  # its Register declares what its spec states
+    assert gates.describe_gate("forge-mes")["reading_good_for_seconds"] == 30.0
 
 
 def test_at_most_one_probe_a_second_is_counted() -> None:

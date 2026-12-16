@@ -213,7 +213,9 @@ class Admission:
     ``manifest`` is the manifest as admitted: the decision held it to the FACTS spec, so what
     it claims is what the spec grants. ``clock_class`` is the tolerance class the FACTS spec's
     time governance states: the hub holds the module's clock to the spec's class, never to the
-    one a manifest sends (FB-427). ``approval`` is how the specs' approval was judged.
+    one a manifest sends (FB-427); ``clock_probe_interval_seconds`` is the probe interval that
+    spec declares, which says how long a reading of the module's clock stays current (FB-520).
+    ``approval`` is how the specs' approval was judged.
     ``agreement`` is the release agreed with the instance that registered, its kind and its
     instance id (D-15 T-3, T-4); ``held`` the releases the hub held when it decided.
     """
@@ -227,6 +229,7 @@ class Admission:
     module_spec: Path
     module_hash: str
     clock_class: str
+    clock_probe_interval_seconds: float
     at: datetime
     agreement: Agreement
     held: tuple[Release, ...] = ()
@@ -239,6 +242,7 @@ class Admission:
             "facts_spec": {"path": _shown(self.facts_spec), "hash": self.facts_hash},
             "module_spec": {"path": _shown(self.module_spec), "hash": self.module_hash},
             "clock_class": self.clock_class,
+            "clock_probe_interval_seconds": self.clock_probe_interval_seconds,
             "agreement": self.agreement.describe(),
             "at": self.at.isoformat(),
         }
@@ -554,6 +558,7 @@ def decide(
         module_spec=module.path,
         module_hash=module.spec_hash,
         clock_class=spec_time.tolerance_class,
+        clock_probe_interval_seconds=spec_time.clock_probe_interval_seconds,
         at=at,
         agreement=agreed(presentation, release),
         held=releases.held,
