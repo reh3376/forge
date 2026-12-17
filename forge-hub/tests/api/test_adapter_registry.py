@@ -28,6 +28,7 @@ from forge_core.models.adapter import (
 )
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordContext,
     RecordLineage,
     RecordSource,
@@ -195,7 +196,7 @@ def _record() -> ContextualRecord:
     return ContextualRecord(
         source=RecordSource(adapter_id="forge-mes", system="forge-mes", tag_path="x"),
         timestamp=RecordTimestamp(source_time=datetime(2026, 6, 1, 12, tzinfo=UTC)),
-        value=RecordValue(raw=1, data_type="number"),
+        value=RecordValue(raw=1, data_type="number", quality=QualityCode.GOOD),
         context=RecordContext(extra={"event_type": "t"}),
         lineage=RecordLineage(
             schema_ref="forge://schemas/forge-mes/v1",

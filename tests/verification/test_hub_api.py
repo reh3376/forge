@@ -28,6 +28,7 @@ from forge_core.models.adapter import (
 )
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordLineage,
     RecordSource,
     RecordTimestamp,
@@ -252,7 +253,7 @@ def _reading(adapter_id: str) -> ContextualRecord:
     return ContextualRecord(
         source=RecordSource(adapter_id=adapter_id, system=adapter_id, tag_path="test"),
         timestamp=RecordTimestamp(source_time=datetime.now(UTC)),
-        value=RecordValue(raw={"data": "test"}, data_type="object"),
+        value=RecordValue(raw={"data": "test"}, data_type="object", quality=QualityCode.GOOD),
         lineage=RecordLineage(
             schema_ref=f"forge://schemas/{adapter_id}/v0.1.0",
             adapter_id=adapter_id,

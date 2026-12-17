@@ -9,6 +9,7 @@ from tests.samples import make_record_batch
 
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordLineage,
     RecordSource,
     RecordTimestamp,
@@ -133,7 +134,7 @@ class TestRangeRule:
             ContextualRecord(
                 source=RecordSource(adapter_id="test", system="test"),
                 timestamp=RecordTimestamp(source_time=datetime.now(UTC)),
-                value=RecordValue(raw="string_value", data_type="string"),
+                value=RecordValue(raw="string_value", data_type="string", quality=QualityCode.GOOD),
                 lineage=RecordLineage(
                     schema_ref="forge://schemas/test/v1",
                     adapter_id="test",

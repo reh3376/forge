@@ -30,16 +30,16 @@ import grpc
 import grpc.aio
 
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError
+from forge_core.link.codes import CodeNotDefined
 from forge_core.link.proto_bridge import (
     contextual_record_to_proto,
     dt_to_timestamp,
     manifest_to_proto,
-    proto_to_contextual_record,
-    proto_to_health,
     proto_to_hub_time,
     set_typed_value,
     spoke_time_to_proto,
 )
+from forge_core.link.reader import cause, read_health, read_manifest, read_record
 from forge_core.link.spoke_client import ChannelTls, TransportChannel, clock_refusal_cause
 from forge_core.proto_gen.forge.v1 import adapter_service_pb2 as service_msg
 from forge_core.proto_gen.forge.v1 import adapter_service_pb2_grpc as service_grpc
@@ -214,10 +214,8 @@ class GrpcChannel(TransportChannel):
         an absent value is sent empty, as proto3 has it. The answer's agreed release, cause,
         reaction and the releases the hub holds come back in the dict.
         """
-        from forge_core.link.serialization import proto_to_pydantic
-
         manifest_dict = request.get("manifest", {})
-        manifest_model = proto_to_pydantic(manifest_dict, "AdapterManifest")
+        manifest_model = read_manifest(manifest_dict)
         proto_manifest = manifest_to_proto(manifest_model)
 
         proto_request = service_msg.RegisterRequest(
@@ -334,17 +332,28 @@ class GrpcChannel(TransportChannel):
         stub: service_grpc.AdapterServiceStub,
         request: dict[str, Any],
     ) -> dict[str, Any]:
-        """Health RPC: dict → HealthRequest → AdapterHealth → dict."""
+        """Health RPC: dict → HealthRequest → AdapterHealth → dict.
+
+        Every Health is also a time exchange (FB-092), and nothing on the module reads the
+        answer's state. An answer whose state is not a defined code (unset, or a number no
+        member names) is not dropped whole, which would take its time with it and get the
+        module refused for its clock (FB-428, the design record's §3.4): the dict carries the
+        answer's ``hub_time`` and ``state_not_read`` with its cause, and no state.
+        """
+        from forge_core.link.serialization import pydantic_to_proto
+
         proto_request = service_msg.HealthRequest(
             adapter_id=request.get("adapter_id", ""),
             session_id=request.get("session_id", ""),
         )
         self._set_spoke_time(proto_request, request)
         response = await stub.Health(proto_request, metadata=self.metadata)
-        # Convert proto AdapterHealth to Pydantic then to dict
-        health_model = proto_to_health(response)
-        from forge_core.link.serialization import pydantic_to_proto
-
+        try:
+            health_model = read_health(response)
+        except CodeNotDefined as not_read:
+            logger.warning("The Health answer's state was not read: %s", not_read)
+            answer = {"adapter_id": response.adapter_id, "state_not_read": str(not_read)}
+            return self._with_hub_time(answer, response)
         return pydantic_to_proto(health_model)
 
     async def _call_write(
@@ -357,6 +366,10 @@ class GrpcChannel(TransportChannel):
         ``request["value"]`` is a plain Python value; it lands in the same
         ``typed_value`` oneof a RecordValue uses. A read-back record, when
         the spoke returns one, comes back as a proto-compatible dict.
+
+        The write is the module's answer: ``success`` and its message. A readback the hub
+        cannot read, for any reason, never changes it (FB-428, the owner's Q-3): it is not
+        taken, and ``readback_not_taken`` says why.
         """
         proto_request = service_msg.WriteRequest(
             adapter_id=request.get("adapter_id", ""),
@@ -368,16 +381,19 @@ class GrpcChannel(TransportChannel):
         response: service_msg.WriteResponse = await stub.Write(
             proto_request, metadata=self.metadata
         )
-        readback: dict[str, Any] | None = None
+        result: dict[str, Any] = {
+            "success": response.success,
+            "message": response.message,
+            "readback": None,
+        }
         if response.HasField("readback"):
             from forge_core.link.serialization import pydantic_to_proto
 
-            readback = pydantic_to_proto(proto_to_contextual_record(response.readback))
-        return {
-            "success": response.success,
-            "message": response.message,
-            "readback": readback,
-        }
+            try:
+                result["readback"] = pydantic_to_proto(read_record(response.readback))
+            except Exception as not_read:  # any reason at all: the write stands as answered
+                result["readback_not_taken"] = cause(not_read)
+        return result
 
     async def _call_discover(
         self,
@@ -439,7 +455,7 @@ class GrpcChannel(TransportChannel):
             if ts is not None:
                 getattr(proto_request, field_name).CopyFrom(ts)
         async for message in stub.Backfill(proto_request, metadata=self.metadata):
-            yield pydantic_to_proto(proto_to_contextual_record(message))
+            yield pydantic_to_proto(read_record(message))
 
     async def _call_collect(
         self,
@@ -454,7 +470,7 @@ class GrpcChannel(TransportChannel):
             max_batch_size=int(request.get("max_batch_size") or 0),
         )
         async for message in stub.Collect(proto_request, metadata=self.metadata):
-            yield pydantic_to_proto(proto_to_contextual_record(message))
+            yield pydantic_to_proto(read_record(message))
 
     async def _call_subscribe(
         self,
@@ -478,7 +494,7 @@ class GrpcChannel(TransportChannel):
                 subscription_id = value if isinstance(value, str) else value.decode()
         yield {"subscription_id": subscription_id}
         async for message in call:
-            yield pydantic_to_proto(proto_to_contextual_record(message))
+            yield pydantic_to_proto(read_record(message))
 
     async def _call_ingest(
         self,
@@ -491,12 +507,10 @@ class GrpcChannel(TransportChannel):
         Passes adapter_id and session_id via gRPC metadata headers, with the
         call's own ``metadata`` (T1 of the time exchange) after them.
         """
-        from forge_core.link.serialization import proto_to_pydantic
 
         async def _proto_stream() -> AsyncIterator[record_msg.ContextualRecord]:
             async for record_dict in records:
-                pydantic_record = proto_to_pydantic(record_dict, "ContextualRecord")
-                yield contextual_record_to_proto(pydantic_record)
+                yield contextual_record_to_proto(read_record(record_dict))
 
         try:
             response: service_msg.IngestResponse = await stub.Ingest(

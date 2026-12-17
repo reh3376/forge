@@ -9,6 +9,7 @@ import pytest
 
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordLineage,
     RecordSource,
     RecordTimestamp,
@@ -25,7 +26,9 @@ def records(count: int, *, first: int = 0, raw: Any = None) -> list[ContextualRe
         ContextualRecord(
             source=RecordSource(adapter_id="forge-ot", system="sample", tag_path="a/tag"),
             timestamp=RecordTimestamp(source_time=T0 + timedelta(seconds=n)),
-            value=RecordValue(raw=n if raw is None else raw, data_type="int32"),
+            value=RecordValue(
+                raw=n if raw is None else raw, data_type="int32", quality=QualityCode.GOOD
+            ),
             lineage=RecordLineage(
                 schema_ref="forge://schemas/ot/v1", adapter_id="forge-ot", adapter_version="1"
             ),

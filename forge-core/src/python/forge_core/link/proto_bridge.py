@@ -13,7 +13,9 @@ Architecture:
 The bridge ensures:
   1. Type fidelity: proto schema enforces field types at serialization
   2. Round-trip correctness: pydantic → proto → pydantic is lossless
-  3. Enum mapping: Python StrEnum ↔ proto int enum via explicit tables
+  3. Enum mapping: Python StrEnum ↔ proto int enum via explicit tables; a number read from
+     the wire is a defined member or is refused, never read as a default (FB-428,
+     ``forge_core.link.codes``)
   4. Timestamp precision: datetime ↔ google.protobuf.Timestamp (nanosecond)
   5. oneof typed_value: RecordValue.raw dispatched to correct proto variant
 """
@@ -28,6 +30,7 @@ from uuid import UUID
 
 from google.protobuf.timestamp_pb2 import Timestamp
 
+from forge_core.link.codes import QUALITY, STATE, TIER
 from forge_core.models.adapter import (
     AdapterCapabilities,
     AdapterHealth,
@@ -65,7 +68,6 @@ _QUALITY_TO_PROTO: dict[str, int] = {
     "BAD": enums.QUALITY_CODE_BAD,
     "NOT_AVAILABLE": enums.QUALITY_CODE_NOT_AVAILABLE,
 }
-_PROTO_TO_QUALITY: dict[int, str] = {v: k for k, v in _QUALITY_TO_PROTO.items()}
 
 _ADAPTER_STATE_TO_PROTO: dict[str, int] = {
     "REGISTERED": enums.ADAPTER_STATE_REGISTERED,
@@ -75,7 +77,6 @@ _ADAPTER_STATE_TO_PROTO: dict[str, int] = {
     "FAILED": enums.ADAPTER_STATE_FAILED,
     "STOPPED": enums.ADAPTER_STATE_STOPPED,
 }
-_PROTO_TO_ADAPTER_STATE: dict[int, str] = {v: k for k, v in _ADAPTER_STATE_TO_PROTO.items()}
 
 _ADAPTER_TIER_TO_PROTO: dict[str, int] = {
     "OT": enums.ADAPTER_TIER_OT,
@@ -84,7 +85,6 @@ _ADAPTER_TIER_TO_PROTO: dict[str, int] = {
     "HISTORIAN": enums.ADAPTER_TIER_HISTORIAN,
     "DOCUMENT": enums.ADAPTER_TIER_DOCUMENT,
 }
-_PROTO_TO_ADAPTER_TIER: dict[int, str] = {v: k for k, v in _ADAPTER_TIER_TO_PROTO.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -537,14 +537,18 @@ def proto_to_record_timestamp(msg: record_msg.RecordTimestamp) -> RecordTimestam
 
 
 def proto_to_record_value(msg: record_msg.RecordValue) -> RecordValue:
-    """Convert proto RecordValue to Pydantic RecordValue."""
+    """Convert proto RecordValue to Pydantic RecordValue.
+
+    The quality is a defined member or the value is refused (:class:`~forge_core.link.codes.
+    CodeNotDefined`): an unset or unknown one is never read as GOOD (FB-428). An unset data type
+    stays unset, as the dict form reads it.
+    """
     raw = _get_typed_value(msg)
-    quality_str = _PROTO_TO_QUALITY.get(msg.quality, "GOOD")
     return RecordValue(
         raw=raw,
         engineering_units=msg.engineering_units or None,
-        quality=QualityCode(quality_str),
-        data_type=msg.data_type or "string",
+        quality=QualityCode(QUALITY.read(msg.quality)),
+        data_type=msg.data_type,
     )
 
 
@@ -621,24 +625,25 @@ def proto_to_connection_param(msg: adapter_msg.ConnectionParam) -> ConnectionPar
 
 
 def proto_to_data_contract(msg: adapter_msg.DataContract) -> DataContract:
-    """Convert proto DataContract to Pydantic DataContract."""
+    """Convert proto DataContract to Pydantic DataContract. An unset record format stays unset
+    and is held to the module's spec like any other value (FB-428)."""
     return DataContract(
         schema_ref=msg.schema_ref,
-        output_format=msg.output_format or "contextual_record",
+        output_format=msg.output_format,
         context_fields=list(msg.context_fields),
     )
 
 
 def proto_to_manifest(msg: adapter_msg.AdapterManifest) -> AdapterManifest:
-    """Convert proto AdapterManifest message to Pydantic AdapterManifest."""
-    tier_str = _PROTO_TO_ADAPTER_TIER.get(msg.tier, "OT")
+    """Convert proto AdapterManifest message to Pydantic AdapterManifest. The tier is a defined
+    member or the manifest is refused: an unset or unknown one is never read as OT (FB-428)."""
     return AdapterManifest(
         adapter_id=msg.adapter_id,
         name=msg.name,
         version=msg.version,
         type=msg.type,
         protocol=msg.protocol,
-        tier=AdapterTier(tier_str),
+        tier=AdapterTier(TIER.read(msg.tier)),
         capabilities=proto_to_capabilities(msg.capabilities),
         data_contract=proto_to_data_contract(msg.data_contract),
         health_check_interval_ms=msg.health_check_interval_ms,
@@ -654,11 +659,12 @@ def proto_to_manifest(msg: adapter_msg.AdapterManifest) -> AdapterManifest:
 
 
 def proto_to_health(msg: adapter_msg.AdapterHealth) -> AdapterHealth:
-    """Convert proto AdapterHealth message to Pydantic AdapterHealth."""
-    state_str = _PROTO_TO_ADAPTER_STATE.get(msg.state, "REGISTERED")
+    """Convert proto AdapterHealth message to Pydantic AdapterHealth. The state is a defined
+    member or the health is refused: an unset or unknown one is never read as REGISTERED
+    (FB-428)."""
     return AdapterHealth(
         adapter_id=msg.adapter_id,
-        state=AdapterState(state_str),
+        state=AdapterState(STATE.read(msg.state)),
         last_check=_timestamp_to_dt(msg.last_check),
         last_healthy=_timestamp_to_dt(msg.last_healthy),
         error_message=msg.error_message or None,

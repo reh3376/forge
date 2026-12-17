@@ -9,7 +9,9 @@ Design principles:
   1. Round-trip fidelity: pydantic → proto → pydantic must be lossless
   2. Type preservation: RecordValue.raw uses typed variants, not JSON-everything
   3. Timestamp normalization: Python datetime ↔ {seconds, nanos} dict
-  4. Enum mapping: Python StrEnum ↔ proto enum int values
+  4. Enum mapping: Python StrEnum ↔ proto enum int values; a value read is a defined member's
+     number (an int, not a bool) or is refused, never read as a default (FB-428,
+     ``forge_core.link.codes``)
   5. Testable without protoc: works with plain dicts until stubs are generated
 
 Usage:
@@ -36,6 +38,7 @@ from forge_core.clock import (
     SPOKE_ROUND_TRIP_HEADER,
     SPOKE_TRANSMIT_TIME_HEADER,
 )
+from forge_core.link.codes import ABSENT, QUALITY, STATE, TIER
 from forge_core.models.adapter import (
     AdapterCapabilities,
     AdapterHealth,
@@ -74,7 +77,6 @@ _QUALITY_CODE_TO_INT: dict[str, int] = {
     "BAD": 3,
     "NOT_AVAILABLE": 4,
 }
-_INT_TO_QUALITY_CODE: dict[int, str] = {v: k for k, v in _QUALITY_CODE_TO_INT.items()}
 
 _ADAPTER_STATE_TO_INT: dict[str, int] = {
     "REGISTERED": 1,
@@ -84,7 +86,6 @@ _ADAPTER_STATE_TO_INT: dict[str, int] = {
     "FAILED": 5,
     "STOPPED": 6,
 }
-_INT_TO_ADAPTER_STATE: dict[int, str] = {v: k for k, v in _ADAPTER_STATE_TO_INT.items()}
 
 _ADAPTER_TIER_TO_INT: dict[str, int] = {
     "OT": 1,
@@ -93,7 +94,6 @@ _ADAPTER_TIER_TO_INT: dict[str, int] = {
     "HISTORIAN": 4,
     "DOCUMENT": 5,
 }
-_INT_TO_ADAPTER_TIER: dict[int, str] = {v: k for k, v in _ADAPTER_TIER_TO_INT.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -507,15 +507,13 @@ def _proto_to_record_value(d: dict[str, Any]) -> RecordValue:
     }
     typed = {k: v for k, v in d.items() if k in typed_keys}
     raw = _typed_value_to_raw(typed)
-
-    quality_int = d.get("quality", 1)
-    quality_str = _INT_TO_QUALITY_CODE.get(quality_int, "GOOD")
-
+    # the quality is a defined member's number or the value is refused, an absent one too: it
+    # is never read as GOOD (FB-428); an absent data type stays absent, as the proto form reads it
     return RecordValue(
         raw=raw,
         engineering_units=d.get("engineering_units") or None,
-        quality=QualityCode(quality_str),
-        data_type=d.get("data_type", "string"),
+        quality=QualityCode(QUALITY.read(d.get("quality", ABSENT))),
+        data_type=d.get("data_type", ""),
     )
 
 
@@ -571,8 +569,9 @@ def _proto_to_contextual_record(d: dict[str, Any]) -> ContextualRecord:
 
 
 def _proto_to_capabilities(d: dict[str, Any]) -> AdapterCapabilities:
+    # an absent capability is not granted, as the proto form reads it (FB-428)
     return AdapterCapabilities(
-        read=d.get("read", True),
+        read=d.get("read", False),
         write=d.get("write", False),
         subscribe=d.get("subscribe", False),
         backfill=d.get("backfill", False),
@@ -593,22 +592,21 @@ def _proto_to_connection_param(d: dict[str, Any]) -> ConnectionParam:
 def _proto_to_data_contract(d: dict[str, Any]) -> DataContract:
     return DataContract(
         schema_ref=d["schema_ref"],
-        output_format=d.get("output_format", "contextual_record"),
+        output_format=d.get("output_format", ""),
         context_fields=list(d.get("context_fields", [])),
     )
 
 
 def _proto_to_manifest(d: dict[str, Any]) -> AdapterManifest:
-    tier_int = d.get("tier", 0)
-    tier_str = _INT_TO_ADAPTER_TIER.get(tier_int, "OT")
-
+    # the tier is a defined member's number or the manifest is refused: never read as OT; an
+    # absent type or record format stays absent and is held to the module's spec (FB-428)
     return AdapterManifest(
         adapter_id=d["adapter_id"],
         name=d["name"],
         version=d["version"],
-        type=d.get("type", "INGESTION"),
+        type=d.get("type", ""),
         protocol=d["protocol"],
-        tier=AdapterTier(tier_str),
+        tier=AdapterTier(TIER.read(d.get("tier", ABSENT))),
         capabilities=_proto_to_capabilities(d.get("capabilities", {})),
         data_contract=_proto_to_data_contract(d["data_contract"]),
         health_check_interval_ms=d.get("health_check_interval_ms", 5000),
@@ -624,12 +622,11 @@ def _proto_to_manifest(d: dict[str, Any]) -> AdapterManifest:
 
 
 def _proto_to_health(d: dict[str, Any]) -> AdapterHealth:
-    state_int = d.get("state", 0)
-    state_str = _INT_TO_ADAPTER_STATE.get(state_int, "REGISTERED")
-
+    # the state is a defined member's number or the health is refused: never read as
+    # REGISTERED (FB-428)
     return AdapterHealth(
         adapter_id=d["adapter_id"],
-        state=AdapterState(state_str),
+        state=AdapterState(STATE.read(d.get("state", ABSENT))),
         last_check=_proto_to_datetime(d.get("last_check")),
         last_healthy=_proto_to_datetime(d.get("last_healthy")),
         error_message=d.get("error_message") or None,

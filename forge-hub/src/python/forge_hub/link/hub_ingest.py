@@ -46,7 +46,8 @@ from forge_core.clock import (
     ClockRefusedError,
     tolerance_for_class,
 )
-from forge_core.link.serialization import proto_to_pydantic, pydantic_to_proto
+from forge_core.link.reader import read_record
+from forge_core.link.serialization import pydantic_to_proto
 from forge_core.link.session_label import label
 from forge_core.link.spoke_callback import CALLBACK_PARAM
 from forge_core.models.adapter import (
@@ -527,7 +528,7 @@ class HubIngestServicer(AdapterServiceServicer):
             raise refusal
 
         try:
-            record = proto_to_pydantic(record_dict, "ContextualRecord")
+            record = read_record(record_dict)
         except Exception as exc:
             state.parse_rejected += 1
             state.stream.received += 1

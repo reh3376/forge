@@ -37,9 +37,9 @@ from forge_core.coerce import boolean
 from forge_core.link.proto_bridge import (
     health_to_proto,
     hub_time_to_proto,
-    proto_to_contextual_record,
     proto_to_spoke_time,
 )
+from forge_core.link.reader import read_health, read_record
 from forge_core.link.serialization import headers_to_spoke_time
 from forge_core.link.session_label import label
 from forge_core.models.adapter import HubTime
@@ -310,9 +310,7 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
             )
             # result_dict is already a proto-compatible dict from hub_server
             # Convert it to a proper proto message via the Pydantic model
-            from forge_core.link.serialization import proto_to_pydantic
-
-            health_model = proto_to_pydantic(result_dict, "AdapterHealth")
+            health_model = read_health(result_dict)
             response = health_to_proto(health_model)
             response.hub_time.CopyFrom(self._hub_time(received_at))
             return response
@@ -363,7 +361,7 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
                 await begin(session_id, spoke_time=spoke_time)
             async for proto_record in request_iterator:
                 # Convert proto message to dict for the existing servicer
-                pydantic_record = proto_to_contextual_record(proto_record)
+                pydantic_record = read_record(proto_record)
                 from forge_core.link.serialization import pydantic_to_proto
 
                 record_dict = pydantic_to_proto(pydantic_record)

@@ -130,15 +130,17 @@ async def test_the_table_holds_the_state_to_its_closed_set(module: str) -> None:
 @pytest.mark.skipif(
     not (os.getenv("TIMESCALE_HOST") and os.getenv("TIMESCALE_PORT")),
     reason=(
-        "takes migration 015 back and up again through the migration runner, which reaches the "
-        "database by TIMESCALE_HOST and TIMESCALE_PORT: set them as the skill says"
+        "takes migration 015 back (and 016 after it, the head) and up again through the "
+        "migration runner, which reaches the database by TIMESCALE_HOST and TIMESCALE_PORT: set "
+        "them as the skill says"
     ),
 )
 async def test_migration_015_up_and_down(records) -> None:
     from forge_hub.storage.migrations.run import run_alembic
 
     store = records.clock_judgements()
-    await asyncio.to_thread(run_alembic, "downgrade", "timescale", 1)
+    # back past 015: 016 (FB-428, the record table's default quality) is the head above it
+    await asyncio.to_thread(run_alembic, "downgrade", "timescale", 2)
     try:
         with pytest.raises(JudgementStoreError, match="not at migration 015"):
             await store.read()
