@@ -2,7 +2,7 @@
   "spec_version": "0.2.0",
   "list": "admission-refusals",
   "title": "Why a hub refuses to admit a module",
-  "description": "The cause a hub names when it refuses a module, or a request for one, at any door: gRPC Register, the hosted module's mount, the conformance kit's hub, the hub's pulls, its subscriptions, its writes and the curation service (docs/decisions/approved-spec-register.md, D-18 §5 to §9 and §12; FB-256), and the agreement at Register (D-15 Q-2, Q-3, Q-13, T-3, T-4; D-17 §12; FB-164). One decision admits a module, and its steps run in the order of this list: the first step that fails names the cause. The agreement is read first, before the manifest is decoded: what the module presents beside its manifest (the contract releases it holds, its kind, its instance id and the hashes of its two specs), then the release both sides hold, then the manifest under that release. Each entry says what the module does when it is refused under it: stop (it stops and waits for an operator, and does not retry: D-15 Q-13, D-18 AD-8) or register (it registers first). The answer to a refused Register carries the cause and its reaction, and the module obeys the reaction the answer carries. In D-18 step 1 a spec's approval is read from its integrity block (hash_state and approved_by); signed approval records come with step 3.",
+  "description": "The cause a hub names when it refuses a module, or a request for one, at any door: gRPC Register, the hosted module's mount, the conformance kit's hub, the hub's pulls, its subscriptions, its writes and the curation service (docs/decisions/approved-spec-register.md, D-18 §5 to §9 and §12; FB-256), and the agreement at Register (D-15 Q-2, Q-3, Q-13, T-3, T-4; D-17 §12; FB-164). One decision admits a module, and its steps run in the order of this list: the first step that fails names the cause. The last two entries are not steps of that decision: each is named at a request for a module, value-not-in-release for a stream of a module the hub admitted and not-admitted for a module it has not. The agreement is read first, before the manifest is decoded: what the module presents beside its manifest (the contract releases it holds, its kind, its instance id and the hashes of its two specs), then the release both sides hold, then the manifest under that release. Each entry says what the module does when it is refused under it: stop (it stops and waits for an operator, and does not retry: D-15 Q-13, D-18 AD-8) or register (it registers first). The answer to a refused Register carries the cause and its reaction, and the module obeys the reaction the answer carries. A refused stream names its cause in the trailer, only to a module whose agreed release carries that cause, and the module takes the reaction from the list. In D-18 step 1 a spec's approval is read from its integrity block (hash_state and approved_by); signed approval records come with step 3.",
   "entries": [
     {
       "id": "agreement-incomplete",
@@ -90,6 +90,11 @@
       "reaction": "stop"
     },
     {
+      "id": "value-not-in-release",
+      "description": "A record of a stream holds a coded value the release the two sides agreed does not define: a quality that is not set or not one of its members, or a value of a field the release carries by a list that is not in that list (docs/decisions/coded-values-held-to-the-agreement.md, FB-428; the objective's record, law C-2). The hub refuses the stream: that record is never stored, nor any record after it in the stream. A module holds its own records to the agreed release before it sends them, so a module that is refused under this did not keep its agreement: it says goodbye and stops (D-15 Q-3, Q-13, T-8).",
+      "reaction": "stop"
+    },
+    {
       "id": "not-admitted",
       "description": "Records, a pull, a subscription or a write for a module the hub has not admitted since it started. A module the hub remembers from before its start is shown and grants nothing until it registers again (D-18 AD-2, §12).",
       "reaction": "register"
@@ -97,8 +102,26 @@
   ],
   "integrity": {
     "hash_state": "approved",
-    "previous_hash": "0e5db8d105c70d73daa4b069c11cdd41d867ac75c100c8f733f56c423c6cb86a",
+    "previous_hash": "608033b483d9f060f1789cbb3245a0e19b5e48a11e69aa7c4e4e78980b1fbac1",
     "change_history": [
+      {
+        "previous_hash": "608033b483d9f060f1789cbb3245a0e19b5e48a11e69aa7c4e4e78980b1fbac1",
+        "new_hash": "1021284ee6d949bca580411b52ca4b087f6947f1e6cae8445bcf79a9720d6342",
+        "changed_at": "2026-12-17T19:22:14Z",
+        "source": "agent",
+        "changed_by": "claude-mythos-5-2",
+        "change_type": "content",
+        "reason": "FB-428: the entry value-not-in-release says what is true of a refused stream: that record and what follows it are never stored (a stream longer than a batch keeps its earlier batches, FB-510); found by the gate-2 review"
+      },
+      {
+        "previous_hash": "15d877e1d5a52930cbe359f80974da0e7b1fab552f6018ec74035dd50b7c3a36",
+        "new_hash": "608033b483d9f060f1789cbb3245a0e19b5e48a11e69aa7c4e4e78980b1fbac1",
+        "changed_at": "2026-12-17T15:48:24Z",
+        "source": "agent",
+        "changed_by": "claude-mythos-5-2",
+        "change_type": "content",
+        "reason": "FB-428: value-not-in-release joins the list (reaction stop), named at a stream of an admitted module that holds a coded value the agreed release does not define; the description says the last two entries are named at a request, not by the decision"
+      },
       {
         "previous_hash": "0e5db8d105c70d73daa4b069c11cdd41d867ac75c100c8f733f56c423c6cb86a",
         "new_hash": "15d877e1d5a52930cbe359f80974da0e7b1fab552f6018ec74035dd50b7c3a36",
@@ -107,31 +130,13 @@
         "changed_by": "claude-opus-5-5",
         "change_type": "content",
         "reason": "FB-164: kind-differs says both checks: a kind the agreed release does not carry, or not the module spec's"
-      },
-      {
-        "previous_hash": "e0b0870de27d5a76873f2b3feaaa8883bf0d3bd0c6fec290c6c8775563dcf112",
-        "new_hash": "0e5db8d105c70d73daa4b069c11cdd41d867ac75c100c8f733f56c423c6cb86a",
-        "changed_at": "2026-12-13T20:15:52Z",
-        "source": "agent",
-        "changed_by": "claude-opus-5-5",
-        "change_type": "content",
-        "reason": "FB-164: the six causes of the agreement at Register, in the decision's order; the description names no REST door and no longer says time_governance_missing is outside the list"
-      },
-      {
-        "previous_hash": "79ba794d4c9d9f37abbfb007d6cc840bea8157f7497352b14f963d02daaa9cb4",
-        "new_hash": "e0b0870de27d5a76873f2b3feaaa8883bf0d3bd0c6fec290c6c8775563dcf112",
-        "changed_at": "2026-12-11T02:20:57Z",
-        "source": "manual",
-        "changed_by": "claude-opus-5-5",
-        "change_type": "content",
-        "reason": "FB-256: time-governance-missing joins the list, so a module refused for it stops (AD-8)"
       }
     ],
     "hash_method": "sha256-c14n-v1",
-    "spec_hash": "15d877e1d5a52930cbe359f80974da0e7b1fab552f6018ec74035dd50b7c3a36",
+    "spec_hash": "1021284ee6d949bca580411b52ca4b087f6947f1e6cae8445bcf79a9720d6342",
     "schema_version": "0.2.0",
     "schema_hash": "25f1ba6351ab9ce6d18bee66ae560353917e5ee1b9baed8d24c93ba122040f20",
     "approved_by": "reh3376",
-    "approved_at": "2026-12-13T23:46:24Z"
+    "approved_at": "2026-12-17T20:30:18Z"
   }
 }

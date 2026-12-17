@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from forge_core import admission as causes
+from forge_core.link.codes import NotInRelease, carries_cause
 from forge_hub.storage.record_store import StoreUnavailableError
 
 if TYPE_CHECKING:
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
     from forge_core.link.spoke_callback import WriteDispatcher
     from forge_core.models.adapter import AdapterManifest
     from forge_core.models.contextual_record import ContextualRecord
+    from forge_core.releases import Release
     from forge_hub.ingest.pipeline import IngestOutcome, IngestPipeline
 
 logger = logging.getLogger(__name__)
@@ -162,19 +165,25 @@ async def backfill_into_pipeline(
     manifest: AdapterManifest | None = None,
     batch_size: int = 100,
     on_batch: Callable[[str, str, IngestOutcome], Any] | None = None,
+    release: Release | None = None,
 ) -> PullOutcome:
-    """Replay ``[start, end]`` from the spoke into the ingest pipeline.
+    """Replay ``[start, end]`` from the spoke into the ingest pipeline, each record read under
+    ``release``, the release the module agreed (FB-428).
 
     Raises :class:`~forge_core.link.spoke_callback.WriteDispatchError` when
     the spoke cannot be reached; records already ingested stay ingested. Raises
     StoreUnavailableError, before the spoke is asked, while the hub has not read its
-    kept clock judgements (FB-460).
+    kept clock judgements (FB-460). Raises :class:`~forge_core.link.codes.NotInRelease` at a
+    record the release does not define, where it carries ``value-not-in-release``: the pull
+    ends there.
     """
     # Nothing is asked of the module that the hub already knows it will not take (FB-460):
     # no record is taken before the hub has read its kept clock judgements, and a replay
     # asked for then is work for nothing.
     await pipeline.judgements_read()
-    stream = dispatcher.backfill(adapter_id, start, end, tags=list(tags), max_records=max_records)
+    stream = dispatcher.backfill(
+        adapter_id, start, end, tags=list(tags), max_records=max_records, release=release
+    )
     return await _pump(
         stream,
         pipeline,
@@ -195,8 +204,10 @@ async def collect_into_pipeline(
     manifest: AdapterManifest | None = None,
     batch_size: int = 100,
     on_batch: Callable[[str, str, IngestOutcome], Any] | None = None,
+    release: Release | None = None,
 ) -> PullOutcome:
-    """Pull what the spoke has queued for push (``Collect``, FB-071).
+    """Pull what the spoke has queued for push (``Collect``, FB-071), each record read under
+    ``release`` as :func:`backfill_into_pipeline` reads it.
 
     The spoke hands each record over once (it leaves the spoke's push queue),
     so this is the pull-model counterpart of the push ``Ingest`` stream.
@@ -208,7 +219,7 @@ async def collect_into_pipeline(
     # no record is taken before the hub has read its kept clock judgements, and what a module
     # hands over in a collect it holds no more (FB-394).
     await pipeline.judgements_read()
-    stream = dispatcher.collect(adapter_id, max_records=max_records)
+    stream = dispatcher.collect(adapter_id, max_records=max_records, release=release)
     return await _pump(
         stream,
         pipeline,
@@ -242,6 +253,12 @@ class SubscriptionHandle:
     #: refused is asked again on the flusher's next round, not for every record.
     retry_after: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: The release the module agreed, fixed as the subscription opened: each record is read
+    #: under it (FB-428).
+    release: Release | None = None
+    #: Where a record the release does not define is noted, when the release carries the cause:
+    #: it returns what the subscription's ``last_error`` says.
+    on_value_refused: Callable[[NotInRelease], str] | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -284,15 +301,29 @@ class SubscriptionManager:
 
     # -- lifecycle ------------------------------------------------------------
 
-    async def start(self, adapter_id: str, tags: Iterable[str] = ()) -> SubscriptionHandle:
-        """Open a ``Subscribe`` stream and ingest it until stopped."""
+    async def start(
+        self,
+        adapter_id: str,
+        tags: Iterable[str] = (),
+        *,
+        release: Release | None = None,
+        on_value_refused: Callable[[NotInRelease], str] | None = None,
+    ) -> SubscriptionHandle:
+        """Open a ``Subscribe`` stream and ingest it until stopped. Each record is read under
+        ``release``, the release the module agreed (FB-428); a record it does not define, where
+        it carries ``value-not-in-release``, ends the subscription, noted by
+        ``on_value_refused``, which says what its ``last_error`` shows."""
         tag_list = [str(t) for t in tags]
-        subscription_id, stream = await self._dispatcher.subscribe(adapter_id, tag_list)
+        subscription_id, stream = await self._dispatcher.subscribe(
+            adapter_id, tag_list, release=release
+        )
         handle = SubscriptionHandle(
             adapter_id=adapter_id,
             subscription_id=subscription_id,
             tags=tag_list,
             outcome=PullOutcome(adapter_id=adapter_id, mode="subscription"),
+            release=release,
+            on_value_refused=on_value_refused,
         )
         self._handles[handle.key] = handle
         handle.task = asyncio.create_task(
@@ -362,6 +393,21 @@ class SubscriptionManager:
             await self._flush(handle)
         except asyncio.CancelledError:
             raise
+        except NotInRelease as not_in:
+            # a value the agreed release does not define: told by its cause where the release
+            # carries it (FB-428), the subscription ending there; else as any record it cannot read
+            if handle.on_value_refused is not None and carries_cause(
+                handle.release, causes.VALUE_NOT_IN_RELEASE
+            ):
+                handle.last_error = handle.on_value_refused(not_in)
+            else:
+                handle.last_error = f"{type(not_in).__name__}: {not_in}"
+            logger.warning(
+                "Subscription %s to %s ended at a record it refused: %s",
+                handle.subscription_id,
+                handle.adapter_id,
+                handle.last_error,
+            )
         except Exception as exc:
             handle.last_error = f"{type(exc).__name__}: {exc}"
             logger.warning(

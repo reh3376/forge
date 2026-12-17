@@ -1,0 +1,142 @@
+{
+  "spec_version": "0.2.0",
+  "list": "admission-refusals",
+  "title": "Why a hub refuses to admit a module",
+  "description": "The cause a hub names when it refuses a module, or a request for one, at any door: gRPC Register, the hosted module's mount, the conformance kit's hub, the hub's pulls, its subscriptions, its writes and the curation service (docs/decisions/approved-spec-register.md, D-18 §5 to §9 and §12; FB-256), and the agreement at Register (D-15 Q-2, Q-3, Q-13, T-3, T-4; D-17 §12; FB-164). One decision admits a module, and its steps run in the order of this list: the first step that fails names the cause. The last two entries are not steps of that decision: each is named at a request for a module, value-not-in-release for a stream of a module the hub admitted and not-admitted for a module it has not. The agreement is read first, before the manifest is decoded: what the module presents beside its manifest (the contract releases it holds, its kind, its instance id and the hashes of its two specs), then the release both sides hold, then the manifest under that release. Each entry says what the module does when it is refused under it: stop (it stops and waits for an operator, and does not retry: D-15 Q-13, D-18 AD-8) or register (it registers first). The answer to a refused Register carries the cause and its reaction, and the module obeys the reaction the answer carries. A refused stream names its cause in the trailer, only to a module whose agreed release carries that cause, and the module takes the reaction from the list. In D-18 step 1 a spec's approval is read from its integrity block (hash_state and approved_by); signed approval records come with step 3.",
+  "entries": [
+    {
+      "id": "agreement-incomplete",
+      "description": "The Register does not present the whole agreement, each value in its form: the contract releases the module holds (each a strict semver name whose major is the package's, with its release document's hash in 64 lower-case hex), its kind (an entry of participant-kinds), its instance id (a name of forge_core.trust.ids, the whole string) and the hashes of its FACTS spec and its module spec (64 lower-case hex each). The detail names what is missing or malformed. A module built before the agreement presents none of it.",
+      "reaction": "stop"
+    },
+    {
+      "id": "release-not-held",
+      "description": "No contract release the module offers is one the hub holds, by name and hash: the module was built on a contract the hub does not hold (D-15 Q-13, contract version too old; D-17 §12). The answer names the releases the hub holds. Otherwise the agreed release is the highest, in semver order, that both hold.",
+      "reaction": "stop"
+    },
+    {
+      "id": "manifest-unreadable",
+      "description": "The manifest does not decode under the agreed release: a field is missing, of the wrong type or holds a value the release does not define. The agreement was read first, so the cause is named and the module stops; before FB-164 the hub answered such a Register with an internal error and no cause.",
+      "reaction": "stop"
+    },
+    {
+      "id": "no-facts-spec",
+      "description": "No FACTS spec for the module's id is among the specs the hub reads: a file named <id>.facts.json. A module is admitted only on its approved adapter spec.",
+      "reaction": "stop"
+    },
+    {
+      "id": "facts-spec-unreadable",
+      "description": "The module's FACTS spec was found and could not be read: the strict reader of the hash form refused it (sha256-c14n-v1, its cause named from c14n-refusals), or the file could not be opened.",
+      "reaction": "stop"
+    },
+    {
+      "id": "facts-spec-hash-mismatch",
+      "description": "The module's FACTS spec records no hash, or the hash it records is not the hash of its content: it was changed since it was hashed, or a verifying cause of c14n-refusals refuses its integrity block.",
+      "reaction": "stop"
+    },
+    {
+      "id": "facts-spec-not-approved",
+      "description": "The module's FACTS spec is not approved: its integrity block's hash_state is not approved, or it names no one who approved it.",
+      "reaction": "stop"
+    },
+    {
+      "id": "facts-spec-hash-differs",
+      "description": "The FACTS spec hash the module presents is not among the approved hashes the hub holds for the module's FACTS spec: the module was built on another version of its spec than the hub's.",
+      "reaction": "stop"
+    },
+    {
+      "id": "no-module-spec",
+      "description": "No module spec (FMTS) for the module's id is among the specs the hub reads: a file named <id>.fmts.json.",
+      "reaction": "stop"
+    },
+    {
+      "id": "module-spec-unreadable",
+      "description": "The module's module spec (FMTS) was found and could not be read: the strict reader of the hash form refused it (its cause named from c14n-refusals), or the file could not be opened.",
+      "reaction": "stop"
+    },
+    {
+      "id": "module-spec-hash-mismatch",
+      "description": "The module's module spec (FMTS) records no hash, or the hash it records is not the hash of its content.",
+      "reaction": "stop"
+    },
+    {
+      "id": "module-spec-not-approved",
+      "description": "The module's module spec (FMTS) is not approved: its integrity block's hash_state is not approved, or it names no one who approved it.",
+      "reaction": "stop"
+    },
+    {
+      "id": "module-spec-hash-differs",
+      "description": "The module spec (FMTS) hash the module presents is not among the approved hashes the hub holds for the module's module spec.",
+      "reaction": "stop"
+    },
+    {
+      "id": "kind-differs",
+      "description": "The kind the module presents is not one the agreed contract release carries for forge.v1.RegisterRequest.kind (an entry of its frozen participant-kinds), or is not the kind its approved module spec states (module_identity.kind): the module says it is a kind the release does not know, or something its spec does not. The detail says which.",
+      "reaction": "stop"
+    },
+    {
+      "id": "manifest-does-not-match",
+      "description": "The manifest is not held to the FACTS spec: the spec names another module, or the manifest's version, type, protocol, tier, record format, schema reference, context fields (as a set) or any field of its time governance differs from what the spec states. The detail names the first field that differs, in that order (D-18 AD-3, §12).",
+      "reaction": "stop"
+    },
+    {
+      "id": "time-governance-missing",
+      "description": "The manifest declares no time governance, so the hub has no tolerance class to hold the module's clock to (one clock, FB-093). Until FB-256 the hub named this time_governance_missing and the module tried again for ever.",
+      "reaction": "stop"
+    },
+    {
+      "id": "capability-not-granted",
+      "description": "The manifest claims a capability the FACTS spec does not grant: the spec does not state it, states false, or states a value that is not a boolean. A spec's value is read once by the one boolean rule, so the text false is false (D-18 AD-3).",
+      "reaction": "stop"
+    },
+    {
+      "id": "value-not-in-release",
+      "description": "A record of a stream holds a coded value the release the two sides agreed does not define: a quality that is not set or not one of its members, or a value of a field the release carries by a list that is not in that list (docs/decisions/coded-values-held-to-the-agreement.md, FB-428; the objective's record, law C-2). The hub refuses the stream: that record is never stored, nor any record after it in the stream. A module holds its own records to the agreed release before it sends them, so a module that is refused under this did not keep its agreement: it says goodbye and stops (D-15 Q-3, Q-13, T-8).",
+      "reaction": "stop"
+    },
+    {
+      "id": "not-admitted",
+      "description": "Records, a pull, a subscription or a write for a module the hub has not admitted since it started. A module the hub remembers from before its start is shown and grants nothing until it registers again (D-18 AD-2, §12).",
+      "reaction": "register"
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": "608033b483d9f060f1789cbb3245a0e19b5e48a11e69aa7c4e4e78980b1fbac1",
+    "change_history": [
+      {
+        "previous_hash": "608033b483d9f060f1789cbb3245a0e19b5e48a11e69aa7c4e4e78980b1fbac1",
+        "new_hash": "1021284ee6d949bca580411b52ca4b087f6947f1e6cae8445bcf79a9720d6342",
+        "changed_at": "2026-12-17T19:22:14Z",
+        "source": "agent",
+        "changed_by": "claude-mythos-5-2",
+        "change_type": "content",
+        "reason": "FB-428: the entry value-not-in-release says what is true of a refused stream: that record and what follows it are never stored (a stream longer than a batch keeps its earlier batches, FB-510); found by the gate-2 review"
+      },
+      {
+        "previous_hash": "15d877e1d5a52930cbe359f80974da0e7b1fab552f6018ec74035dd50b7c3a36",
+        "new_hash": "608033b483d9f060f1789cbb3245a0e19b5e48a11e69aa7c4e4e78980b1fbac1",
+        "changed_at": "2026-12-17T15:48:24Z",
+        "source": "agent",
+        "changed_by": "claude-mythos-5-2",
+        "change_type": "content",
+        "reason": "FB-428: value-not-in-release joins the list (reaction stop), named at a stream of an admitted module that holds a coded value the agreed release does not define; the description says the last two entries are named at a request, not by the decision"
+      },
+      {
+        "previous_hash": "0e5db8d105c70d73daa4b069c11cdd41d867ac75c100c8f733f56c423c6cb86a",
+        "new_hash": "15d877e1d5a52930cbe359f80974da0e7b1fab552f6018ec74035dd50b7c3a36",
+        "changed_at": "2026-12-13T22:12:01Z",
+        "source": "agent",
+        "changed_by": "claude-opus-5-5",
+        "change_type": "content",
+        "reason": "FB-164: kind-differs says both checks: a kind the agreed release does not carry, or not the module spec's"
+      }
+    ],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "1021284ee6d949bca580411b52ca4b087f6947f1e6cae8445bcf79a9720d6342",
+    "schema_version": "0.2.0",
+    "schema_hash": "25f1ba6351ab9ce6d18bee66ae560353917e5ee1b9baed8d24c93ba122040f20",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-17T20:30:18Z"
+  }
+}

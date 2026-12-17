@@ -5,10 +5,12 @@ Before FB-428 the hub read a record whose quality was not set as GOOD and stored
 a manifest whose tier was not set as OT, so a module whose spec says OT was admitted on a manifest
 that named no tier. Here, on the hub app with its own link server on a free port:
 
-* a record whose quality is unset, or a number no member names, is not stored. At the gRPC door
-  the stream still ends as an internal error (FB-441: its cause is named in FB-428's second part,
-  by the agreed release); at the in-process door the record is skipped and counted
-  ``parse_rejected``, as any record it cannot read is, and the rest of the stream is taken;
+* a record whose quality is unset, or a number no member names, is not stored. In a session agreed
+  on release 1.0.0, which does not carry the cause ``value-not-in-release``, the gRPC door still
+  ends the stream as an internal error (FB-441), and the in-process door skips the record and
+  counts it ``parse_rejected``, as any record it cannot read is, and takes the rest of the stream;
+  a session agreed on a release that carries the cause is refused under it
+  (``test_value_not_in_release.py``, FB-428's second part). The hub here holds 1.0.0 alone;
 * a Register whose manifest's tier is unset is refused ``manifest-unreadable`` for forge-ot, whose
   spec says OT, with the field named; the same manifest with its tier is admitted.
 """
@@ -22,7 +24,7 @@ from unittest.mock import patch
 import grpc
 import pytest
 from tests.admission_specs import LINK_SERVER, presenting_for, running, specs_of
-from tests.contract_releases import releases_for_tests
+from tests.contract_releases import first_release_only
 from tests.samples import module_manifest, sample_record
 
 from forge_core.clock import utc_now
@@ -54,7 +56,8 @@ def _hub(*modules: str) -> tuple[FastAPI, MemoryRecordStore]:
             storage_config=StorageConfig(),
             adapter_registry_store=InMemoryAdapterRegistryStore(),
             spec_source=specs_of(*modules),
-            release_source=releases_for_tests(),
+            # a hub from before FB-428's second part: its sessions are agreed on 1.0.0
+            release_source=first_release_only(),
             record_store=store,
         )
     return app, store

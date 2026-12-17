@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from forge_core import admission as causes
+from forge_core.link.codes import NotInRelease, carries_cause
 from forge_core.link.reader import cause, read_record
 from forge_core.link.session_label import label
 from forge_core.link.spoke_client import ChannelTls  # noqa: TC001 — runtime default factory
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
 
     from forge_core.link.spoke_client import TransportChannel
     from forge_core.models.contextual_record import ContextualRecord
+    from forge_core.releases import Release
 
 logger = logging.getLogger(__name__)
 
@@ -136,8 +139,11 @@ class SpokeCallbackClient:
         self.adapter_id = adapter_id
         self.session_id = session_id
 
-    async def write(self, tag_path: str, value: Any, *, confirm: bool = False) -> dict[str, Any]:
-        """``Write`` RPC. Returns ``{success, message, readback: dict | None}``."""
+    async def write(
+        self, tag_path: str, value: Any, *, confirm: bool = False, release: Release | None = None
+    ) -> dict[str, Any]:
+        """``Write`` RPC. Returns ``{success, message, readback: dict | None}``; the readback is
+        read under ``release``, the release the module agreed (FB-428)."""
         return await self.channel.send_unary(
             "Write",
             {
@@ -147,6 +153,7 @@ class SpokeCallbackClient:
                 "value": value,
                 "confirm": confirm,
             },
+            release=release,
         )
 
     async def discover(self) -> list[dict[str, Any]]:
@@ -171,8 +178,10 @@ class SpokeCallbackClient:
         *,
         tags: Iterable[str] = (),
         max_records: int = 0,
+        release: Release | None = None,
     ) -> AsyncIterator[ContextualRecord]:
-        """``Backfill`` RPC: the spoke replays ``[start, end]`` as records."""
+        """``Backfill`` RPC: the spoke replays ``[start, end]`` as records, each read under
+        ``release``, the release the module agreed (FB-428)."""
         stream = self.channel.receive_stream(
             "Backfill",
             {
@@ -183,12 +192,16 @@ class SpokeCallbackClient:
                 "end_time": end,
                 "max_records": int(max_records),
             },
+            release=release,
         )
         async for item in stream:
-            yield read_record(item)
+            yield read_record(item, release=release)
 
-    async def collect(self, *, max_records: int = 0) -> AsyncIterator[ContextualRecord]:
-        """``Collect`` RPC (FB-071): the spoke hands over what it has queued for push."""
+    async def collect(
+        self, *, max_records: int = 0, release: Release | None = None
+    ) -> AsyncIterator[ContextualRecord]:
+        """``Collect`` RPC (FB-071): the spoke hands over what it has queued for push, each
+        record read under ``release``."""
         stream = self.channel.receive_stream(
             "Collect",
             {
@@ -196,24 +209,26 @@ class SpokeCallbackClient:
                 "session_id": self.session_id,
                 "max_batch_size": int(max_records),
             },
+            release=release,
         )
         async for item in stream:
-            yield read_record(item)
+            yield read_record(item, release=release)
 
     async def subscribe(
-        self, tags: Iterable[str] = ()
+        self, tags: Iterable[str] = (), *, release: Release | None = None
     ) -> tuple[str, AsyncIterator[ContextualRecord]]:
-        """``Subscribe`` RPC: ``(subscription_id, records)``."""
+        """``Subscribe`` RPC: ``(subscription_id, records)``, each read under ``release``."""
         stream = self.channel.receive_stream(
             "Subscribe",
             {"adapter_id": self.adapter_id, "session_id": self.session_id, "tags": list(tags)},
+            release=release,
         )
         first = await anext(stream, None)
         subscription_id = str((first or {}).get("subscription_id") or "")
 
         async def records() -> AsyncIterator[ContextualRecord]:
             async for item in stream:
-                yield read_record(item)
+                yield read_record(item, release=release)
 
         return subscription_id, records()
 
@@ -254,6 +269,11 @@ class WriteDispatcher:
         can_write: Returns the adapter's ``capabilities.write`` (``None``
             when the adapter is unknown). Usually backed by the hub's
             adapter registry.
+        release_for: Returns the release the module agreed at Register
+            (``None`` when it has none in this process), asked where
+            ``can_write`` is asked: a write's readback is read under it, for
+            every caller (FB-428). Usually backed by the hub's adapter
+            registry; without it a readback is read under no release.
     """
 
     def __init__(
@@ -261,11 +281,13 @@ class WriteDispatcher:
         *,
         channel_factory: Callable[[str], Awaitable[TransportChannel]] | None = None,
         can_write: Callable[[str], bool | None] | None = None,
+        release_for: Callable[[str], Release | None] | None = None,
         tls: ChannelTls | None = None,
     ) -> None:
         self._tls = tls
         self._channel_factory = channel_factory or (lambda url: _grpc_channel_factory(url, tls=tls))
         self._can_write = can_write
+        self._release_for = release_for
         self._targets: dict[str, CallbackTarget] = {}
         self._channels: dict[str, TransportChannel] = {}
         self._closing: set[asyncio.Task[None]] = set()
@@ -319,14 +341,17 @@ class WriteDispatcher:
     async def write(
         self, adapter_id: str, tag_path: str, value: Any, *, confirm: bool = False
     ) -> WriteOutcome:
-        """Dispatch one write. Raises :class:`WriteDispatchError` when it cannot."""
+        """Dispatch one write. Raises :class:`WriteDispatchError` when it cannot. The module's
+        agreed release is asked for where its write capability is, and its readback is read
+        under it (FB-428); nothing else of the write changes with it."""
         target = self._resolve(adapter_id)
+        release = self._release_for(adapter_id) if self._release_for is not None else None
         outcome = WriteOutcome(adapter_id=adapter_id, tag_path=tag_path, success=False)
         target.writes += 1
         target.last_write_at = outcome.requested_at
         try:
             client = await self._client(target)
-            response = await client.write(tag_path, value, confirm=confirm)
+            response = await client.write(tag_path, value, confirm=confirm, release=release)
         except WriteDispatchError:
             raise  # refused by name before anything was sent: the session it named has ended
         except Exception as exc:
@@ -351,7 +376,7 @@ class WriteDispatcher:
         readback = response.get("readback")
         if not_taken is None and readback is not None:
             try:
-                taken = read_record(readback)
+                taken = read_record(readback, release=release)
             except Exception as not_read:  # any reason at all: the write stands as answered
                 not_taken = cause(not_read)
             else:
@@ -405,44 +430,65 @@ class WriteDispatcher:
         *,
         tags: Iterable[str] = (),
         max_records: int = 0,
+        release: Release | None = None,
     ) -> AsyncIterator[ContextualRecord]:
-        """Replay ``[start, end]`` from the spoke (``Backfill``)."""
+        """Replay ``[start, end]`` from the spoke (``Backfill``), each record read under
+        ``release``, the release the module agreed (FB-428). A record it does not define, where
+        the release carries ``value-not-in-release``, is let through as itself
+        (:class:`~forge_core.link.codes.NotInRelease`): it is not a transport fault, and the
+        module's callback is kept."""
         target = self._resolve(adapter_id, require_write=False)
         try:
             client = await self._client(target)
-            async for record in client.backfill(start, end, tags=tags, max_records=max_records):
+            async for record in client.backfill(
+                start, end, tags=tags, max_records=max_records, release=release
+            ):
                 yield record
         except WriteDispatchError:
             raise
+        except NotInRelease as not_in:
+            if carries_cause(release, causes.VALUE_NOT_IN_RELEASE):
+                raise
+            raise self._transport(target, adapter_id, not_in) from not_in
         except Exception as exc:
-            target.last_error = f"{type(exc).__name__}: {exc}"
-            self._drop_channel(adapter_id)
-            raise WriteDispatchError("transport", target.last_error) from exc
+            raise self._transport(target, adapter_id, exc) from exc
 
     async def collect(
-        self, adapter_id: str, *, max_records: int = 0
+        self, adapter_id: str, *, max_records: int = 0, release: Release | None = None
     ) -> AsyncIterator[ContextualRecord]:
-        """Pull what the spoke has queued (``Collect``, FB-071); each record once."""
+        """Pull what the spoke has queued (``Collect``, FB-071); each record once, read under
+        ``release`` as :meth:`backfill` reads it."""
         target = self._resolve(adapter_id, require_write=False)
         try:
             client = await self._client(target)
-            async for record in client.collect(max_records=max_records):
+            async for record in client.collect(max_records=max_records, release=release):
                 yield record
         except WriteDispatchError:
             raise
+        except NotInRelease as not_in:
+            if carries_cause(release, causes.VALUE_NOT_IN_RELEASE):
+                raise
+            raise self._transport(target, adapter_id, not_in) from not_in
         except Exception as exc:
-            target.last_error = f"{type(exc).__name__}: {exc}"
-            self._drop_channel(adapter_id)
-            raise WriteDispatchError("transport", target.last_error) from exc
+            raise self._transport(target, adapter_id, exc) from exc
+
+    def _transport(
+        self, target: CallbackTarget, adapter_id: str, error: Exception
+    ) -> WriteDispatchError:
+        """A pull that failed on the way: said on the target, and its channel dropped."""
+        target.last_error = f"{type(error).__name__}: {error}"
+        self._drop_channel(adapter_id)
+        return WriteDispatchError("transport", target.last_error)
 
     async def subscribe(
-        self, adapter_id: str, tags: Iterable[str] = ()
+        self, adapter_id: str, tags: Iterable[str] = (), *, release: Release | None = None
     ) -> tuple[str, AsyncIterator[ContextualRecord]]:
-        """Open a ``Subscribe`` stream: ``(subscription_id, records)``."""
+        """Open a ``Subscribe`` stream: ``(subscription_id, records)``, each record read under
+        ``release``, the release the module agreed, fixed as the subscription opens (FB-428)."""
         target = self._resolve(adapter_id, require_write=False)
         try:
             client = await self._client(target)
-            return await client.subscribe(tags)
+            return await client.subscribe(tags, release=release)
         except WriteDispatchError:
             raise
         except Exception as exc:

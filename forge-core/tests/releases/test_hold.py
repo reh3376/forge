@@ -268,7 +268,7 @@ def test_two_folders_giving_one_name_hold_neither(folder: Path) -> None:
 
 
 def test_a_release_after_it_is_still_held(folder: Path) -> None:
-    derived_release(folder, "1.1.0")
+    derived_release(folder, "1.1.0", base=NAME)
     assert _held(folder) == [NAME, "1.1.0"]
 
 
@@ -280,7 +280,7 @@ def test_a_carried_member_every_entry_lacks_breaks_the_hold(folder: Path) -> Non
             if item["list"] == "participant-kinds":
                 item["member"] = "reaction"
 
-    derived_release(folder, "1.1.0", change=change)
+    derived_release(folder, "1.1.0", base=NAME, change=change)
     found = releases.hold(folder)
     assert [r.name for r in found.held] == [NAME]
     (item,) = found.not_held
@@ -352,7 +352,7 @@ def test_a_release_folder_that_is_a_link_is_not_held(
 ) -> None:
     other = tmp_path_factory.mktemp("other")
     approved_copy(other, NAME)
-    derived_release(other, "1.1.0")
+    derived_release(other, "1.1.0", base=NAME)
     os.symlink(other / "1.1.0", folder / "1.1.0")
     found = releases.hold(folder)
     assert [r.name for r in found.held] == [NAME]

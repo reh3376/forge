@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from forge_core.adapter.interface import AdapterBase
 from forge_core.agreement import Presentation
 from forge_core.clock import ClockRefusedError, utc_now
+from forge_core.link.codes import NotInRelease, ValueRefusedError
 from forge_core.link.session_label import label
 from forge_core.link.spoke_client import SpokeClient, TransportChannel
 
@@ -58,12 +59,13 @@ class GrpcTransportAdapter:
     def __post_init__(self) -> None:
         self._client = SpokeClient(channel=self.channel, now=self.now, presenting=self.presenting)
 
-    def _refused(self, exc: ClockRefusedError) -> None:
+    def _refused(self, exc: ClockRefusedError | ValueRefusedError) -> None:
         """Put a refusal by the hub on the module's own health (module requirement M-5).
 
-        The hub refuses a module whose clock it cannot trust (FB-093). The refusal is
-        never silent on the module's side either: it is counted under its cause on the
-        adapter's health, which names it as the last refusal, and it is raised.
+        The hub refuses a module whose clock it cannot trust (FB-093), and a stream holding a
+        value the agreed release does not define (FB-428). The refusal is never silent on the
+        module's side either: it is counted under its cause on the adapter's health, which names
+        it as the last refusal, and it is raised.
         """
         self.adapter.refuse(exc, cause=exc.cause)
 
@@ -116,13 +118,19 @@ class GrpcTransportAdapter:
         Calls the wrapped adapter's collect() method and streams every
         yielded ContextualRecord to the hub via the SpokeClient.
 
-        Returns the number of records streamed in this cycle.
+        Returns the number of records streamed in this cycle. A record the release agreed at
+        Register cannot carry is not sent, and is counted on the module's own health.
         """
         try:
-            sent = await self._client.stream_records(self.adapter.collect())
-        except ClockRefusedError as exc:
+            answer = await self._client.stream_records(self.adapter.collect())
+        except (ClockRefusedError, ValueRefusedError) as exc:
             self._refused(exc)
             raise
+        # A record the agreed release cannot carry was not sent: it is on the module's own
+        # health by cause, as a refusal is (D-12 M-7, FB-428).
+        for item in answer.withheld:
+            self.adapter.refuse(NotInRelease(item.field, item.shown, item.why), cause=item.cause)
+        sent = answer.sent
         self._total_sent += sent
         logger.info(
             "Collect cycle: %d records streamed (total: %d)",

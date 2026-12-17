@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
     from fastapi import FastAPI
 
+    from forge_core.link.codes import NotInRelease
     from forge_core.models.adapter import AdapterManifest
     from forge_core.models.contextual_record import ContextualRecord
     from forge_core.releases import ReleaseSource
@@ -344,10 +345,10 @@ def admitted_as_stated(folder: Path, manifest: AdapterManifest) -> Admission:
     return admitted(manifest, specs_stating(folder, manifest))
 
 
-def curation_admission(*admissions: Admission) -> Callable[[str], Awaitable[None]]:
+def curation_admission(*admissions: Admission) -> Callable[[str], Awaitable[Admission]]:
     """The hub's admission check, for a curation app a test builds outside a hub app: a registry
-    holding these admissions answers it, and any other module is refused ``not-admitted`` as the
-    hub answers it, with a 409 that names the cause (FB-256)."""
+    holding these admissions answers it with the module's admission, and any other module is
+    refused ``not-admitted`` as the hub answers it, with a 409 that names the cause (FB-256)."""
     from fastapi import HTTPException
 
     from forge_hub.admission import AdmissionRefused
@@ -357,11 +358,21 @@ def curation_admission(*admissions: Admission) -> Callable[[str], Awaitable[None
     for admission in admissions:
         registry.register(admission)
 
-    async def check(adapter_id: str) -> None:
+    async def check(adapter_id: str) -> Admission:
         try:
-            registry.require_admitted(adapter_id, Door.CURATE)
+            return registry.require_admitted(adapter_id, Door.CURATE)
         except AdmissionRefused as refused:
             detail = {"cause": refused.cause, "message": str(refused)}
             raise HTTPException(409, detail=detail) from refused
 
     return check
+
+
+async def curation_refusal(admission: Admission, not_in: NotInRelease) -> None:
+    """The hub's answer to a curated record that holds a value its module's agreed release does
+    not define, for a curation app a test builds outside a hub app: 409 naming
+    ``value-not-in-release`` (FB-428). The hub app also notes it in its admission record."""
+    from fastapi import HTTPException
+
+    detail = {"cause": "value-not-in-release", "message": f"value-not-in-release: {not_in}"}
+    raise HTTPException(409, detail=detail) from not_in

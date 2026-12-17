@@ -42,6 +42,8 @@ from forge_core.agreement import ModuleSpecsUnreadable
 from forge_core.alarming import AlarmEngine
 from forge_core.clock import SpokeClockGates, utc_now
 from forge_core.coerce import env_boolean
+from forge_core.link.codes import NotInRelease, carries_cause
+from forge_core.link.reader import cause as not_read_cause
 from forge_core.link.spoke_callback import WriteDispatcher, WriteDispatchError
 from forge_core.link.spoke_client import ChannelTls
 from forge_core.models.adapter import AdapterHealth, AdapterState
@@ -57,6 +59,7 @@ from forge_hub.admission import (
     SpecSource,
     refusal_health,
     shown_id,
+    value_refused,
 )
 from forge_hub.api.health import (
     ComponentHealth,
@@ -102,6 +105,7 @@ from forge_hub.storage.record_store import (
 )
 
 if TYPE_CHECKING:
+    from forge_core.releases import Release
     from forge_hub.context.equipment import EquipmentStore
     from forge_hub.registry.store import SchemaStore
 
@@ -284,11 +288,19 @@ def create_app(
         manifest = registry.admitted_manifest(adapter_id)
         return None if manifest is None else bool(manifest.capabilities.write)
 
+    def _release_for(adapter_id: str) -> Release | None:
+        # The release the module agreed at the Register of its admission in this process: every
+        # readback of a write to it is read under it, whoever made the write (FB-428).
+        admission = registry.admission(adapter_id)
+        return admission.release if admission is not None else None
+
     # Hub → spoke callbacks: TLS material from FORGE_SPOKE_TLS_CA/_CERT/_KEY (FB-063).
     dispatcher = (
         write_dispatcher
         if write_dispatcher is not None
-        else WriteDispatcher(can_write=_can_write, tls=ChannelTls.from_env())
+        else WriteDispatcher(
+            can_write=_can_write, release_for=_release_for, tls=ChannelTls.from_env()
+        )
     )
     # Auth kill-switch and credentials from FORGE_AUTH_ENABLED / FORGE_API_KEYS / JWT env;
     # the endpoints that drive a spoke require the adapters:write scope (FB-063). An
@@ -337,6 +349,38 @@ def create_app(
             clock_state=gates.state(adapter_id),
             clock_gate=gates.describe_gate(adapter_id),
         )
+
+    def _note_value(admission: Admission, door: str, not_in: NotInRelease) -> str | None:
+        """A record of an admitted module, at an asking door, holds a value the release it
+        agreed does not define (FB-428): noted at the door when the release carries the cause
+        ``value-not-in-release``, and the refusal's text returned; None, and nothing noted, when
+        it does not (the hub never names a cause the agreed release lacks)."""
+        release = admission.release
+        if release is None or not carries_cause(release, causes.VALUE_NOT_IN_RELEASE):
+            return None
+        refused = value_refused(
+            not_in,
+            adapter_id=admission.adapter_id,
+            door=door,
+            instance_id=admission.agreement.instance_id,
+            release=release,
+            then=(
+                "nothing of the request is curated"
+                if door == Door.CURATE
+                else "the pull ends at it, and it is not stored"
+            ),
+        )
+        admissions.note(refused)
+        return str(refused)
+
+    def _refused_value(admission: Admission, door: str, not_in: NotInRelease) -> HTTPException:
+        """The answer of an asking door to a value the agreed release does not define: 409 with
+        the cause, as ``not-admitted`` is answered there; where the release does not carry the
+        cause, a record the door cannot read (422), its cause unnamed."""
+        said = _note_value(admission, door, not_in)
+        if said is None:
+            return HTTPException(422, detail=not_read_cause(not_in))
+        return HTTPException(409, detail={"cause": causes.VALUE_NOT_IN_RELEASE, "message": said})
 
     async def _admitted_for(adapter_id: str, door: str) -> Admission:
         """The module's admission in this process, or the refusal ``not-admitted`` answered
@@ -762,7 +806,7 @@ def create_app(
         ``backfill``. Returns the totals; records already ingested stay
         ingested when the stream fails part-way.
         """
-        manifest = (await _admitted_for(adapter_id, Door.BACKFILL)).manifest
+        admission = await _admitted_for(adapter_id, Door.BACKFILL)
         if request.end_time < request.start_time:
             raise HTTPException(422, "end_time must not be before start_time")
         try:
@@ -774,10 +818,15 @@ def create_app(
                 end=request.end_time,
                 tags=request.tags,
                 max_records=request.max_records,
-                manifest=manifest,
+                manifest=admission.manifest,
                 batch_size=request.batch_size,
                 on_batch=registry.log_batch,
+                release=admission.release,
             )
+        except NotInRelease as not_in:
+            # a value the agreed release does not define: refused by its cause, not a fault of
+            # the way to the module (FB-428); the pull ends at it
+            raise _refused_value(admission, Door.BACKFILL, not_in) from not_in
         except WriteDispatchError as exc:
             raise HTTPException(_WRITE_HTTP_STATUS.get(exc.code, 500), exc.message) from exc
         except StoreUnavailableError as exc:
@@ -797,7 +846,7 @@ def create_app(
         The spoke hands each record over once; batches are ingested like
         pushed ones and logged under session ``collect``.
         """
-        manifest = (await _admitted_for(adapter_id, Door.COLLECT)).manifest
+        admission = await _admitted_for(adapter_id, Door.COLLECT)
         options = request or CollectRequestModel()
         try:
             outcome = await collect_into_pipeline(
@@ -805,10 +854,13 @@ def create_app(
                 pipeline,
                 adapter_id=adapter_id,
                 max_records=options.max_records,
-                manifest=manifest,
+                manifest=admission.manifest,
                 batch_size=options.batch_size,
                 on_batch=registry.log_batch,
+                release=admission.release,
             )
+        except NotInRelease as not_in:
+            raise _refused_value(admission, Door.COLLECT, not_in) from not_in
         except WriteDispatchError as exc:
             raise HTTPException(_WRITE_HTTP_STATUS.get(exc.code, 500), exc.message) from exc
         except StoreUnavailableError as exc:
@@ -824,9 +876,16 @@ def create_app(
         _user: ForgeUser = Depends(require_scope("adapters:write")),  # noqa: B008
     ) -> dict[str, Any]:
         """Subscribe to the spoke's record stream; records flow into the pipeline."""
-        await _admitted_for(adapter_id, Door.SUBSCRIPTION)
+        admission = await _admitted_for(adapter_id, Door.SUBSCRIPTION)
+
+        def refused(not_in: NotInRelease) -> str:
+            # the subscription ends with the cause in its last_error (FB-428)
+            return _note_value(admission, Door.SUBSCRIPTION, not_in) or str(not_in)
+
         try:
-            handle = await subscriptions.start(adapter_id, request.tags)
+            handle = await subscriptions.start(
+                adapter_id, request.tags, release=admission.release, on_value_refused=refused
+            )
         except WriteDispatchError as exc:
             raise HTTPException(_WRITE_HTTP_STATUS.get(exc.code, 500), exc.message) from exc
         return handle.to_dict()
@@ -1052,11 +1111,17 @@ def create_app(
         from forge_hub.curation.service import create_curation_app
 
         # A record the curation service takes names a module admitted in this process, as its
-        # source and its lineage, or it is refused before anything is curated (FB-256).
-        async def _curate_admitted(adapter_id: str) -> None:
-            await _admitted_for(adapter_id, Door.CURATE)
+        # source and its lineage, or it is refused before anything is curated (FB-256); and it
+        # is held to the release each module it names agreed (FB-428).
+        async def _curate_admitted(adapter_id: str) -> Admission:
+            return await _admitted_for(adapter_id, Door.CURATE)
 
-        curation_app = create_curation_app(engine=curation, admitted=_curate_admitted)
+        async def _curate_refused(admission: Admission, not_in: NotInRelease) -> None:
+            raise _refused_value(admission, Door.CURATE, not_in)
+
+        curation_app = create_curation_app(
+            engine=curation, admitted=_curate_admitted, refused=_curate_refused
+        )
         app.mount("/curation", curation_app)
         services["curation"] = "/curation"
         logger.info("Curation sub-application mounted at /curation")

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests.admission_specs import admitted, curation_admission
+from tests.admission_specs import admitted, curation_admission, curation_refusal
 from tests.samples import module_manifest
 
 from forge_core.models.contextual_record import (
@@ -32,7 +32,10 @@ def app() -> object:
     # the hub's admission: forge-wms, whose records these tests curate, is admitted (FB-256)
     wms = admitted(module_manifest("forge-wms"), SpecSource())
     test_app = create_curation_app(
-        registry=registry, quality_monitor=monitor, admitted=curation_admission(wms)
+        registry=registry,
+        quality_monitor=monitor,
+        admitted=curation_admission(wms),
+        refused=curation_refusal,
     )
     test_app.state.registry = registry
     test_app.state.monitor = monitor

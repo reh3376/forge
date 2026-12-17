@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from tests.admission_specs import hub_admissions, mes_agreement, mes_presenting
-from tests.contract_releases import tree_release
+from tests.contract_releases import releases_for_tests, tree_release
 from tests.samples import module_manifest_path
 
 from forge_core.clock import ClockRefusedError
@@ -107,7 +107,7 @@ class TestRegistration:
         )
         # the answer names the release agreed and the releases the hub holds (FB-164)
         assert reg["agreed"] == {"name": release.name, "hash": release.hash}
-        assert reg["held"] == [{"name": release.name, "hash": release.hash}]
+        assert reg["held"] == [held.wire() for held in releases_for_tests().hold().held]
         assert [m.adapter_id for m in seen] == ["forge-mes"]
         state = servicer.session_state(reg["session_id"])
         assert state is not None and state.admission is seen[0]
@@ -120,7 +120,6 @@ class TestRegistration:
         reg = await servicer.register(
             pydantic_to_proto(bad), agreement=mes_agreement(bad.adapter_id)
         )
-        release = tree_release()
         assert reg == {
             "accepted": False,
             "message": reg["message"],
@@ -129,7 +128,7 @@ class TestRegistration:
             # the cause in the answer with its reaction, and the releases the hub holds (FB-164)
             "cause": "manifest-does-not-match",
             "reaction": "stop",
-            "held": [{"name": release.name, "hash": release.hash}],
+            "held": [held.wire() for held in releases_for_tests().hold().held],
         }
         assert reg["message"].startswith("manifest-does-not-match: schema_ref:")
         assert servicer.snapshot()["sessions"] == []
@@ -325,7 +324,7 @@ class TestLiveIngest:
             for i in range(5):
                 yield mes_record(i)
 
-        sent = await client.stream_records(gen())
+        sent = (await client.stream_records(gen())).sent
         assert sent == 5
         assert len(sink) == 5
         state = servicer.session_state(session_id)
@@ -469,7 +468,7 @@ class TestTimeExchange:
 
         await client.configure({"graphql_url": "http://mes/graphql"})
         await client.start()
-        assert await client.stream_records(_records(3)) == 3
+        assert (await client.stream_records(_records(3))).sent == 3
         assert client.exchanges == 3  # the Ingest response carried T2 and T3 too
         assert len(sink) == 3
         for record in sink.records:
@@ -509,7 +508,7 @@ class TestTimeExchange:
         assert spoke_clock.round_trip_seconds == pytest.approx(first.round_trip_seconds)
         assert spoke_clock.last_seconds == pytest.approx(-first.offset_seconds)
 
-        assert await client.stream_records(_records(4)) == 4
+        assert (await client.stream_records(_records(4))).sent == 4
         assert client.exchanges == 3
         assert len(sink) == 4 and all(r.timestamp.spoke_time is not None for r in sink.records)
 
@@ -599,7 +598,7 @@ class TestSpokeClockGate:
 
         await hub.probes(client, 2)
         assert hub.state == "OK"
-        assert await client.stream_records(_records(1)) == 1  # two bad probes: still served
+        assert (await client.stream_records(_records(1))).sent == 1  # two bad probes: still served
         assert len(hub.sink) == 1
 
         hub.clocks.advance(30)
@@ -658,7 +657,7 @@ class TestSpokeClockGate:
         assert told.state == AdapterState.HEALTHY and told.clock_state == "OK"
         assert told.last_refusal is None and told.error_message is None
         assert told.refusals == {"clock_out_of_tolerance": 1}  # what was refused stays counted
-        assert await client.stream_records(_records(2)) == 2
+        assert (await client.stream_records(_records(2))).sent == 2
         assert len(hub.sink) == 2
 
     async def test_a_refused_spoke_that_lost_its_session_returns_by_retrying_register(
@@ -722,7 +721,7 @@ class TestSpokeClockGate:
         client = await hub.started()
         for i in range(2):
             hub.clocks.advance(30)
-            assert await client.stream_records(_records(1)) == 1, i
+            assert (await client.stream_records(_records(1))).sent == 1, i
         hub.clocks.advance(30)
         with pytest.raises(ClockRefusedError):  # refused by this very call's measurement
             await client.stream_records(_records(1))
@@ -774,7 +773,7 @@ class TestSpokeClockGate:
         await client.register(mes_manifest())
         await client.configure(PARAMS)
         await client.start()
-        assert await client.stream_records(_records(1)) == 1
+        assert (await client.stream_records(_records(1))).sent == 1
 
         # three measurements 5 s off, as the spoke would have reported them
         start = servicer.clock()

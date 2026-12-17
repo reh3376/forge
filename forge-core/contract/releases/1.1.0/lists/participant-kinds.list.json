@@ -1,0 +1,45 @@
+{
+  "spec_version": "0.2.0",
+  "list": "participant-kinds",
+  "title": "What kind of participant a module is",
+  "description": "The kind a module presents at Register beside its manifest (D-15 Q-3, T-3; docs/decisions/objective-and-order-of-work.md item 5; FB-164): the hub admits it only when the kind is a value of this list as the agreed contract release carries it, and its approved module spec's module_identity.kind; it refuses it under kind-differs otherwise. The hub's code names no kind. The values are the module spec schema's module_identity.kind, held equal to it by a test. A new kind of participant is a new entry of this list, a release of the contract that carries it, and a release of the module spec schema (A-24 point 3).",
+  "entries": [
+    {
+      "id": "management",
+      "description": "A forge-<service> module that runs a business function, such as forge-mes, forge-wms or forge-cmms."
+    },
+    {
+      "id": "integration",
+      "description": "A module whose counterpart is third-party software: the only place that system's API is called (A-4, A-11)."
+    },
+    {
+      "id": "ot",
+      "description": "The module that talks to plant-floor devices."
+    },
+    {
+      "id": "display",
+      "description": "forge-display, the one module that renders user interfaces (A-3)."
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": "349a1f011df760a3739fd8a27417673d1ccf2b1a495cfa5f8ccb996df90c7f8f",
+    "change_history": [
+      {
+        "previous_hash": "349a1f011df760a3739fd8a27417673d1ccf2b1a495cfa5f8ccb996df90c7f8f",
+        "new_hash": "215982290a67273eeb527788789bb7013a1f35e7785d248f00c7550e3ade4b0f",
+        "changed_at": "2026-12-13T22:12:01Z",
+        "source": "agent",
+        "changed_by": "claude-opus-5-5",
+        "change_type": "content",
+        "reason": "FB-164: the kinds are the agreed release's data; the hub's code names none"
+      }
+    ],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "215982290a67273eeb527788789bb7013a1f35e7785d248f00c7550e3ade4b0f",
+    "schema_version": "0.2.0",
+    "schema_hash": "25f1ba6351ab9ce6d18bee66ae560353917e5ee1b9baed8d24c93ba122040f20",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-13T23:46:24Z"
+  }
+}

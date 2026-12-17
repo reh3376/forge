@@ -4,9 +4,16 @@ A module builds records. This takes each one to the hub over ``forge.v1.AdapterS
 the only way anything reaches a hub (A-1, D-12 M-1). It registers the module, keeps the
 session alive, sends what waits in batches, and holds on to what it could not send.
 
-**The promise:** a record offered to the link is delivered to the hub, is still waiting, or is
-counted as dropped. It is never lost in silence, and what is delivered is delivered in the
-order it was offered.
+**The promise:** a record offered to the link is delivered to the hub, is still waiting, is
+counted as dropped, or is counted as withheld because the release agreed at Register cannot carry
+it (FB-428). It is never lost in silence, and what is delivered is delivered in the order it was
+offered.
+
+**What the agreement cannot carry is not sent.** The module's client holds each record to the
+release the hub agreed before it sends it; one that holds a value that release does not define is
+withheld (the owner's Q-1: counted and shown; holding it for later delivery is FB-386's). It leaves
+the batch, is never counted sent and never returns to the outbox, and is counted by cause with the
+last one shown. So offered = sent + waiting + dropped + withheld.
 
 **Store and forward, as far as it goes today.** While the hub cannot be reached, or does not
 answer, or refuses, what is offered waits; when the hub answers again what waited goes up
@@ -27,7 +34,15 @@ its manifest is not held to them), asking again cannot make it good: the link st
 with the cause on its status, and waits for an operator to restart the module (D-15 Q-13, D-18
 AD-8). The link obeys the reaction the hub's answer carries (FB-164), and uses the list's own
 reaction, as ``forge_core.admission`` holds it, only for an answer that carries none. What waits
-stays waiting and is shown. The release agreed at the last Register is on the status (Q-3).
+stays waiting and is shown. The release agreed at the last Register is on the status (Q-3), and
+the release its records are held to.
+
+**A stop met while a session is open.** One cause can be: a stream refused
+``value-not-in-release``, which only a module that did not keep its agreement meets (FB-428). A
+module that stops says goodbye (D-15 T-8): the link sends its goodbye, so the hub ends the session
+and the admission, and then holds no session and shows no agreement while it waits for an
+operator. The refused batch is back in the outbox. A goodbye that cannot be delivered changes
+nothing else: the link still stops.
 
 What this is not yet: the transport contract's own build (D-15, FB-164, FB-386). The outbox
 is in memory, so what waits is lost with the process. A batch that failed is sent again, so
@@ -50,6 +65,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from forge_core import admission
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError, utc_now
+from forge_core.link.codes import ValueRefusedError
 from forge_core.link.session_label import label
 from forge_core.link.spoke_client import RegistrationRefusedError, SpokeClient
 
@@ -58,7 +74,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from forge_core.agreement import Presentation
-    from forge_core.link.spoke_client import TransportChannel
+    from forge_core.link.spoke_client import Streamed, TransportChannel
     from forge_core.models.adapter import AdapterManifest
     from forge_core.models.contextual_record import ContextualRecord
 
@@ -126,7 +142,7 @@ class Client(Protocol):
     async def register(self, manifest: AdapterManifest) -> str: ...
     async def configure(self, params: dict[str, str]) -> None: ...
     async def start(self) -> None: ...
-    async def stream_records(self, records: AsyncIterator[ContextualRecord]) -> int: ...
+    async def stream_records(self, records: AsyncIterator[ContextualRecord]) -> Streamed: ...
     async def health(self) -> dict[str, Any]: ...
     async def stop(self, graceful: bool = True) -> int: ...
 
@@ -136,9 +152,13 @@ class LinkCounts:
     offered: int = 0
     sent: int = 0
     dropped_full: int = 0
+    #: Records the module's client did not send: the agreed release cannot carry them (FB-428).
+    withheld: int = 0
     batches: int = 0
     failures: int = 0
     registrations: int = 0
+    #: Health answers whose state the module could not read (FB-428 part 1's ``state_not_read``).
+    health_states_not_read: int = 0
 
 
 async def _each(records: list[ContextualRecord]) -> AsyncIterator[ContextualRecord]:
@@ -146,9 +166,16 @@ async def _each(records: list[ContextualRecord]) -> AsyncIterator[ContextualReco
         yield record
 
 
+def _wire(release: object) -> dict[str, str] | None:
+    """A release as the status shows it: its name and hash."""
+    wire = getattr(release, "wire", None)
+    return wire() if callable(wire) else None
+
+
 def refusal_cause(error: BaseException) -> str | None:
-    """The cause the hub named when it refused a call, whatever transport carried it."""
-    if isinstance(error, ClockRefusedError | RegistrationRefusedError):
+    """The cause the hub named when it refused a call, whatever transport carried it: the error
+    in process, the ``x-forge-refusal-cause`` trailer over gRPC."""
+    if isinstance(error, ClockRefusedError | RegistrationRefusedError | ValueRefusedError):
         return error.cause
     trailing = getattr(error, "trailing_metadata", None)
     if callable(trailing):
@@ -228,6 +255,11 @@ class ModuleLink:
         #: stops for) or None before any refusal.
         self._reaction_told: str | None = None
         self._reaction: str | None = None
+        #: What was withheld, by cause, and the last one with when (FB-428).
+        self._withheld_by_cause: dict[str, int] = {}
+        self._last_withheld: dict[str, Any] | None = None
+        #: The last Health answer's state the module could not read, as its cause says it.
+        self._last_health_state_not_read: str | None = None
 
     # -- the module's side ---------------------------------------------------------------
 
@@ -251,6 +283,10 @@ class ModuleLink:
             "sending": len(self._in_flight),
             "waiting": len(self._waiting) + len(self._in_flight),
             "dropped_full": self.counts.dropped_full,
+            # records the agreed release cannot carry: not sent, never back in the outbox (FB-428)
+            "withheld": self.counts.withheld,
+            "withheld_by_cause": dict(self._withheld_by_cause),
+            "last_withheld": dict(self._last_withheld) if self._last_withheld else None,
             "batches": self.counts.batches,
             "failures": self.counts.failures,
             "registrations": self.counts.registrations,
@@ -259,12 +295,18 @@ class ModuleLink:
             "refusal_cause": self._refusal_cause,
             "waits_for_operator": self._waits_for_operator,
             # the release the hub agreed at the last accepted Register (Q-3, FB-164): none after a
-            # refusal, since an agreement is made again at each Register
+            # refusal, since an agreement is made again at each Register, and none after the
+            # goodbye, which ends the session's agreement
             "agreed": getattr(self._client, "agreed", None),
+            # the release each record is held to before it is sent: the agreed one as this module
+            # holds it; None while there is none to hold to (FB-428)
+            "held_to": _wire(getattr(self._client, "held_to", None)),
             # the reaction the hub's last refusal told, as told, and the reaction acted on
             "reaction_told": self._reaction_told,
             "reaction": self._reaction,
             "last_sent_at": self._last_sent_at.isoformat() if self._last_sent_at else None,
+            "health_states_not_read": self.counts.health_states_not_read,
+            "last_health_state_not_read": self._last_health_state_not_read,
             "outbox_limit": self._limit,
             "call_seconds": self._call_seconds,
         }
@@ -282,15 +324,15 @@ class ModuleLink:
                     # Health completes a time exchange, so the batch that follows carries a
                     # reading the hub has just answered, never one held over the failure. A
                     # Health that fails is a failed call like any other.
-                    await self._call("Health", self._client.health())
+                    await self._health()
                 batch = self._take()
                 if not batch:
                     self._become(LinkState.LINKED)
                     if not await self._work_within(self._keepalive):
-                        await self._call("Health", self._client.health())
+                        await self._health()
                     continue
-                await self._call("Ingest", self._client.stream_records(_each(batch)))
-                self._delivered(batch)
+                answer = await self._call("Ingest", self._client.stream_records(_each(batch)))
+                self._delivered(batch, answer)
                 delay = self._retry_min
             except asyncio.CancelledError:
                 self._put_back()
@@ -303,7 +345,10 @@ class ModuleLink:
                     return
                 self._failed(error)
                 if self._waits_for_operator:
-                    return  # refused for its admission: no retry until the module restarts
+                    # refused under a stop cause: no retry until the module restarts; a module
+                    # that stops while its session is open says goodbye (D-15 T-8, FB-428)
+                    await self._goodbye()
+                    return
                 await self._pause(delay)
                 delay = min(delay * 2, self._retry_max)
 
@@ -350,6 +395,36 @@ class ModuleLink:
                 f"the hub gave no answer to {name} within {self._call_seconds:g} s"
             ) from error
 
+    async def _health(self) -> None:
+        """Ask Health: a call like any other, and a time exchange. An answer whose state the
+        module cannot read is still an answer (its time completes the exchange); it is counted
+        and its cause shown (FB-428)."""
+        answer = await self._call("Health", self._client.health())
+        not_read = answer.get("state_not_read") if isinstance(answer, dict) else None
+        if not_read:
+            self.counts.health_states_not_read += 1
+            self._last_health_state_not_read = str(not_read)
+
+    async def _goodbye(self) -> None:
+        """The goodbye of a link that stops while its session is open: the hub ends the session
+        and the module's admission at it. Delivered or not, the link then holds no session; what
+        could not be delivered changes nothing else (the hub's session stands until it is stale)."""
+        if self._session is _Session.NONE:
+            return
+        # The link holds no session from the moment it says goodbye, not from the hub's answer:
+        # a close that comes while the goodbye is out finds none, and says no second one.
+        self._session = _Session.NONE
+        self._session_id = None
+        try:
+            await asyncio.wait_for(self._client.stop(), timeout=self._call_seconds)
+        except Exception as error:
+            logger.warning(
+                "%s: the goodbye to the hub was not delivered: %s: %s",
+                self.manifest.adapter_id,
+                type(error).__name__,
+                error,
+            )
+
     async def _have_a_session(self) -> None:
         """Take the session as far as it has not come: Register, then Configure and Start.
 
@@ -388,12 +463,29 @@ class ModuleLink:
             self._work.clear()
         return list(self._in_flight)
 
-    def _delivered(self, batch: list[ContextualRecord]) -> None:
+    def _delivered(self, batch: list[ContextualRecord], answer: Streamed) -> None:
+        """The batch is answered: what the client withheld leaves it, counted by cause and never
+        back in the outbox (FB-428); the rest the hub took. A batch every record of which was
+        withheld made no call, and is no batch."""
+        withheld = {item.index: item for item in answer.withheld if 0 <= item.index < len(batch)}
         self._in_flight.clear()
-        self.counts.sent += len(batch)
-        self._session_sent += len(batch)
-        self.counts.batches += 1
-        self._last_sent_at = self._clock()
+        sent = len(batch) - len(withheld)
+        self.counts.sent += sent
+        self._session_sent += sent
+        self.counts.withheld += len(withheld)
+        for item in withheld.values():
+            self._withheld_by_cause[item.cause] = self._withheld_by_cause.get(item.cause, 0) + 1
+            self._last_withheld = {**item.describe(), "at": self._clock().isoformat()}
+        if withheld:
+            logger.warning(
+                "%s: %d record(s) withheld, the agreed release cannot carry them: %s",
+                self.manifest.adapter_id,
+                len(withheld),
+                self._last_withheld,
+            )
+        if sent:
+            self.counts.batches += 1
+            self._last_sent_at = self._clock()
         # a batch the hub took after the goodbye is counted as sent; the link stays closed
         self._become(LinkState.LINKED)
 

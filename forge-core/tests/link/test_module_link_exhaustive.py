@@ -1,7 +1,8 @@
 """A module's link to its hub against its promise, over every sequence in a bound (FB-373).
 
-The promise: a record offered to the link is delivered to the hub, is still waiting, or is
-counted as dropped; it is never lost in silence. What is delivered is delivered in the order
+The promise: a record offered to the link is delivered to the hub, is still waiting, is
+counted as dropped, or is counted as withheld because the release agreed at Register cannot
+carry it (FB-428); it is never lost in silence. What is delivered is delivered in the order
 it was offered. A batch the hub did not take waits again ahead of what came after it, and a
 full outbox drops its oldest record and counts it. That holds whatever way the hub fails to
 take a batch: it cannot be reached, it no longer knows the session, it refuses the module's
@@ -11,11 +12,16 @@ failed asks Health, and is answered, before anything is sent again (FB-520): the
 completes a time exchange, so the batch carries a reading of the module's clock the hub has
 just answered. A Register answered stands for it where the hub no longer knows the session.
 
+A withheld record leaves its batch, is never counted sent and is never sent again. A stream
+the hub refuses ``value-not-in-release`` (whose reaction is ``stop``) while the session is open
+puts the batch back in the outbox, and the link says goodbye and stops: it holds no session,
+waits for an operator and sends nothing more (D-15 T-8).
+
 This drives the real ``ModuleLink`` on a real event loop with a hub the test answers for:
 each batch the link sends waits until the test says what the hub did with it. After every
 step the link is compared with ``Promise``, which states what must be true and shares no code
-with the link. Ten links that break the promise must each be caught. How to read a failure:
-``.claude/skills/verify-module-link``.
+with the link. Thirteen links that break the promise must each be caught. How to read a
+failure: ``.claude/skills/verify-module-link``.
 """
 
 from __future__ import annotations
@@ -28,19 +34,25 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError
-from forge_core.link.module_link import LinkState, ModuleLink
+from forge_core.link.codes import ValueRefusedError
+from forge_core.link.module_link import LinkState, ModuleLink, _Session
+from forge_core.link.spoke_client import Streamed, Withheld
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
 BATCH, LIMIT = 2, 3  # small, so a full outbox and a second batch are reached in a few steps
-#: A record is offered. The hub takes the batch being sent. Or it does not: it cannot be
-#: reached (fail), it no longer knows the session (forget), it refuses the clock (refuse), or
-#: it is down for two calls, the batch and the Health the link asks next (down).
+#: A record is offered. The hub takes the batch being sent. The module's client withholds the
+#: batch's first record, which the agreed release cannot carry, and the hub takes the rest
+#: (withhold). The hub refuses the stream ``value-not-in-release`` (refuse-value): the link
+#: says goodbye and stops. Or the hub does not take it: it cannot be reached (fail), it no
+#: longer knows the session (forget), it refuses the clock (refuse), or it is down for two
+#: calls, the batch and the Health the link asks next (down).
 NOT_TAKEN = ("fail", "forget", "refuse", "down")
-STEPS = ("offer", "take", *NOT_TAKEN)
+STEPS = ("offer", "take", "withhold", "refuse-value", *NOT_TAKEN)
 DEPTH = int(os.environ.get("FORGE_MODULE_LINK_DEPTH", "6"))
-SEQUENCES = {6: 4751, 7: 25626, 8: 139111, 9: 759771}
+SEQUENCES = {6: 7890, 7: 45263, 8: 262018}
+VALUE_NOT_IN_RELEASE = "value-not-in-release"
 
 
 class Promise:
@@ -52,9 +64,12 @@ class Promise:
         self.at_the_hub: list[int] = []  # the batch being sent now
         self.delivered: list[int] = []
         self.dropped = 0
+        self.withheld = 0
         self.batches = 0
         self.failures = 0
         self.registrations = 1
+        #: the hub refused a stream under a stop cause: the link said goodbye and sends no more
+        self.stopped = False
 
     def can(self, step: str) -> bool:
         return step == "offer" or bool(self.at_the_hub)
@@ -67,6 +82,17 @@ class Promise:
             self.delivered += self.at_the_hub
             self.batches += 1
             self.at_the_hub = []
+        elif step == "withhold":  # the first is withheld; the rest is taken, as one batch
+            self.withheld += 1
+            rest = self.at_the_hub[1:]
+            self.delivered += rest
+            self.batches += 1 if rest else 0
+            self.at_the_hub = []
+        elif step == "refuse-value":  # it waits again, and the link stops
+            self.waiting = self.at_the_hub + self.waiting
+            self.at_the_hub = []
+            self.failures += 1
+            self.stopped = True
         else:  # not taken, for whatever reason: it waits again, ahead of what came after it
             self.waiting = self.at_the_hub + self.waiting
             self.at_the_hub = []
@@ -77,7 +103,7 @@ class Promise:
             if step == "down":  # the Health asked after the batch gets no answer either
                 self.failures += 1
         self._make_room()
-        if not self.at_the_hub and self.waiting:  # the link sends whenever it can
+        if not self.at_the_hub and self.waiting and not self.stopped:  # it sends when it can
             self.at_the_hub, self.waiting = self.waiting[:BATCH], self.waiting[BATCH:]
 
     def stop(self) -> None:
@@ -121,6 +147,12 @@ class Hub:
         self._owed = False
         #: The batches sent while an answer was owed: the promise says none.
         self.sent_unanswered: list[list[int]] = []
+        #: Records the client withheld, which the agreement cannot carry; and each batch that
+        #: held one again: the promise says none.
+        self.unagreed: set[int] = set()
+        self.sent_unagreed: list[list[int]] = []
+        #: Goodbyes the link said.
+        self.goodbyes = 0
 
     async def register(self, manifest: Any) -> str:
         if self._refuse_the_next_register:
@@ -146,20 +178,38 @@ class Hub:
         return {}
 
     async def stop(self, graceful: bool = True) -> int:
+        self.goodbyes += 1
         return 0
 
-    async def stream_records(self, records: AsyncIterator[int]) -> int:
+    async def stream_records(self, records: AsyncIterator[int]) -> Streamed:
         batch = [record async for record in records]
         if self._owed:
             self.sent_unanswered.append(batch)
+        if self.unagreed.intersection(batch):
+            self.sent_unagreed.append(batch)
         self.at_the_hub = batch
         self._answer = asyncio.get_running_loop().create_future()
         try:
             answer = await self._answer
         finally:
             self.at_the_hub = None
+        if answer == "withhold":  # the client held the first back: it never reached the hub
+            first, rest = batch[0], batch[1:]
+            self.unagreed.add(first)
+            self.delivered += rest
+            withheld = Withheld(
+                record=first,  # type: ignore[arg-type]
+                index=0,
+                cause=VALUE_NOT_IN_RELEASE,
+                field="forge.v1.TimeQuality.doubt",
+                shown="'moved'",
+                why="not a value of time-doubts in release 1.2.0",
+            )
+            return Streamed(sent=len(rest), withheld=(withheld,))
         if answer != "take":
             self._owed = True
+        if answer == "refuse-value":
+            raise ValueRefusedError("refused", cause=VALUE_NOT_IN_RELEASE)
         if answer in ("fail", "down"):
             self._fail_the_next_health = answer == "down"
             raise ConnectionError("the hub did not answer")
@@ -169,7 +219,7 @@ class Hub:
         if answer == "refuse":
             raise ClockRefusedError("Ingest refused", cause="CLOCK_OUT_OF_TOLERANCE")
         self.delivered += batch
-        return len(batch)
+        return Streamed(sent=len(batch))
 
     def answer(self, step: str) -> None:
         assert self._answer is not None and not self._answer.done()
@@ -192,6 +242,13 @@ def difference(link: ModuleLink, hub: Hub, promise: Promise) -> str | None:
             f"the link sent {hub.sent_unanswered[0]} after a call that failed, with no Health "
             "answered in between"
         )
+    if hub.sent_unagreed:
+        return f"the link sent {hub.sent_unagreed[0]}, which holds a record it withheld"
+    said = (hub.goodbyes, status["waits_for_operator"], status["session"] is None)
+    if promise.stopped and said != (1, True, True):
+        return f"refused value-not-in-release: (goodbyes, waits, no session) is {said}"
+    if not promise.stopped and (hub.goodbyes, status["waits_for_operator"]) != (0, False):
+        return f"the link said goodbye {hub.goodbyes} time(s), waits={status['waits_for_operator']}"
     if (hub.at_the_hub or []) != promise.at_the_hub:
         return f"the hub is being sent {hub.at_the_hub or []}; promised {promise.at_the_hub}"
     if hub.delivered != promise.delivered:
@@ -202,6 +259,7 @@ def difference(link: ModuleLink, hub: Hub, promise: Promise) -> str | None:
         "waiting": (status["waiting"], len(promise.waiting) + len(promise.at_the_hub)),
         "sending": (status["sending"], len(promise.at_the_hub)),
         "dropped_full": (status["dropped_full"], promise.dropped),
+        "withheld": (status["withheld"], promise.withheld),
         "batches": (status["batches"], promise.batches),
         "failures": (status["failures"], promise.failures),
         "registrations": (status["registrations"], promise.registrations),
@@ -213,7 +271,7 @@ def difference(link: ModuleLink, hub: Hub, promise: Promise) -> str | None:
 
 
 def _unaccounted(status: dict[str, Any]) -> str | None:
-    accounted = status["sent"] + status["waiting"] + status["dropped_full"]
+    accounted = status["sent"] + status["waiting"] + status["dropped_full"] + status["withheld"]
     if accounted != status["offered"]:
         return f"{status['offered']} records offered and {accounted} accounted for"
     return None
@@ -330,15 +388,15 @@ class CountsABatchBeforeTheHubTookIt(ModuleLink):
         self.counts.sent += len(batch)
         return batch
 
-    def _delivered(self, batch: list[Any]) -> None:
-        super()._delivered(batch)
+    def _delivered(self, batch: list[Any], answer: Streamed) -> None:
+        super()._delivered(batch, answer)
         self.counts.sent -= len(batch)
 
 
 class SendsAgainWhatTheHubTook(ModuleLink):
-    def _delivered(self, batch: list[Any]) -> None:
+    def _delivered(self, batch: list[Any], answer: Streamed) -> None:
         kept = list(self._in_flight)
-        super()._delivered(batch)
+        super()._delivered(batch, answer)
         self._waiting.extendleft(reversed(kept[:1]))
         self._work.set()
 
@@ -397,8 +455,8 @@ class SendsRightAfterAFailedCall(ModuleLink):
                     if not await self._work_within(self._keepalive):
                         await self._call("Health", self._client.health())
                     continue
-                await self._call("Ingest", self._client.stream_records(_each(batch)))
-                self._delivered(batch)
+                answer = await self._call("Ingest", self._client.stream_records(_each(batch)))
+                self._delivered(batch, answer)
                 delay = self._retry_min
             except asyncio.CancelledError:
                 self._put_back()
@@ -414,6 +472,30 @@ class SendsRightAfterAFailedCall(ModuleLink):
                 delay = min(delay * 2, self._retry_max)
 
 
+class CountsAWithheldRecordAsSent(ModuleLink):
+    def _delivered(self, batch: list[Any], answer: Streamed) -> None:
+        super()._delivered(batch, Streamed(sent=len(batch)))
+
+
+class StopsWithoutGoodbye(ModuleLink):
+    """Refused under a stop cause while its session is open, it stops and says nothing: the hub's
+    session and the module's admission stand until they are stale."""
+
+    async def _goodbye(self) -> None:
+        self._session = _Session.NONE
+        self._session_id = None
+
+
+class SendsARecordTheAgreementCannotCarry(ModuleLink):
+    """A withheld record goes back in the outbox, and is sent with the next batch."""
+
+    def _delivered(self, batch: list[Any], answer: Streamed) -> None:
+        super()._delivered(batch, answer)
+        self.counts.withheld -= len(answer.withheld)
+        self._waiting.extendleft(reversed([item.record for item in answer.withheld]))
+        self._work.set()
+
+
 BROKEN = (
     LosesABatchTheHubDidNotTake,
     PutsAFailedBatchBehindWhatWaits,
@@ -425,6 +507,9 @@ BROKEN = (
     ASecondClockRefusalEmptiesTheOutbox,
     LosesTheBatchAtTheHubWhenItIsStopped,
     SendsRightAfterAFailedCall,
+    CountsAWithheldRecordAsSent,
+    StopsWithoutGoodbye,
+    SendsARecordTheAgreementCannotCarry,
 )
 
 

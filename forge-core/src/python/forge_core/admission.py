@@ -53,6 +53,9 @@ KIND_DIFFERS = "kind-differs"
 MANIFEST_DOES_NOT_MATCH = "manifest-does-not-match"
 TIME_GOVERNANCE_MISSING = "time-governance-missing"
 CAPABILITY_NOT_GRANTED = "capability-not-granted"
+#: Named at a stream, not by the decision: a record holds a coded value the agreed release does
+#: not define (FB-428).
+VALUE_NOT_IN_RELEASE = "value-not-in-release"
 NOT_ADMITTED = "not-admitted"
 
 #: Each cause and what a module does when a hub refuses it under that cause, in the list's order.
@@ -74,6 +77,7 @@ REACTIONS: dict[str, str] = {
     MANIFEST_DOES_NOT_MATCH: STOP,
     TIME_GOVERNANCE_MISSING: STOP,
     CAPABILITY_NOT_GRANTED: STOP,
+    VALUE_NOT_IN_RELEASE: STOP,
     NOT_ADMITTED: REGISTER,
 }
 #: The causes, in the governed list's order.

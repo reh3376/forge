@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 from tests.admission_specs import presenting_for, register_over_grpc, running, specs_for_id
-from tests.contract_releases import releases_for_tests
+from tests.contract_releases import offer_of, releases_for_tests
 
 from forge_core.link.grpc_channel import GrpcChannel
 from forge_core.link.module_link import ModuleLink
@@ -55,6 +55,7 @@ if TYPE_CHECKING:
 
     from fastapi import FastAPI
 
+    from forge_core.agreement import Offer
     from forge_core.models.adapter import AdapterManifest
 
 
@@ -415,6 +416,9 @@ class _Raw:
 
     def wire(self) -> dict[str, Any]:
         return dict(self.fields)
+
+    def offer(self) -> Offer:
+        return offer_of(self.wire())
 
 
 async def test_a_running_modules_health_counts_only_its_own_instances_refusals(

@@ -25,6 +25,7 @@ from forge_core.agreement import (
     MAX_OFFERED,
     AgreementIncomplete,
     ModuleSpecs,
+    Offer,
     presented,
     raw_presentation,
 )
@@ -58,11 +59,34 @@ class Told(TransportChannel):
         return None
 
 
+AGREED = {"name": "1.0.0", "hash": "a" * 64}
+
+
 class Presenting:
-    """What the module presents; its values do not matter to a hub that answers as told."""
+    """What the module presents; its values do not matter to a hub that answers as told, but for
+    the release that hub agrees, which the module offered (FB-428: a module resolves the agreed
+    release among what it offered)."""
+
+    def offer(self) -> Offer:
+        (release,) = _synthetic(1).held
+        offered = releases.Release(**{**_fields_of(release), "hash": AGREED["hash"]})
+        fields = {"releases": [offered.wire()], "kind": "management", "instance_id": "m-1"}
+        return Offer(fields=fields, releases=(offered,))
 
     def wire(self) -> dict[str, Any]:
-        return {"releases": [], "kind": "management", "instance_id": "m-1"}
+        return self.offer().fields
+
+
+def _fields_of(release: releases.Release) -> dict[str, Any]:
+    return {
+        "name": release.name,
+        "hash": release.hash,
+        "package": release.package,
+        "protos": release.protos,
+        "lists": release.lists,
+        "carries": release.carries,
+        "by": releases._READER,
+    }
 
 
 def _refused(reaction: object, cause: str = CAUSE) -> dict[str, Any]:
@@ -133,7 +157,7 @@ def test_the_reactions_are_the_lists_as_the_code_holds_them() -> None:
 async def test_after_a_refusal_the_status_shows_no_agreement(
     sample_manifest: AdapterManifest,
 ) -> None:
-    agreed = {"accepted": True, "session_id": "s-1", "agreed": {"name": "1.0.0", "hash": "a" * 64}}
+    agreed = {"accepted": True, "session_id": "s-1", "agreed": AGREED}
     channel = Told(agreed, _refused("stop"))
     client = SpokeClient(channel=channel, presenting=Presenting())  # type: ignore[arg-type]
     await client.register(sample_manifest)

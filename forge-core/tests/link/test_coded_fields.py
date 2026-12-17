@@ -27,7 +27,7 @@ import shutil
 from typing import TYPE_CHECKING
 
 from google.protobuf.descriptor import FieldDescriptor
-from tests.contract_releases import releases_for_tests
+from tests.contract_releases import TREE_RELEASES, releases_for_tests
 from tests.samples import REPO_ROOT
 
 from forge_core.proto_gen.forge import v1 as generated_package
@@ -228,23 +228,26 @@ def members_differ(releases: Path) -> list[str]:
 
 
 def test_every_release_holds_the_generated_enums() -> None:
-    assert [path.name for path in RELEASES.iterdir() if (path / "release.json").is_file()] == [
-        "1.0.0"
-    ]
-    assert len(release_enums(RELEASES / "1.0.0")) == len(generated_enums()) == 14
+    """Every release in the tree (two since FB-428: 1.1.0's proto files are 1.0.0's), each with
+    the generated enums' members."""
+    found = sorted(path.name for path in RELEASES.iterdir() if (path / "release.json").is_file())
+    assert found == list(TREE_RELEASES) == ["1.0.0", "1.1.0"]
+    for name in TREE_RELEASES:
+        assert len(release_enums(RELEASES / name)) == len(generated_enums()) == 14
     assert members_differ(RELEASES) == []
 
 
 def test_a_release_that_adds_a_member_is_caught(tmp_path: Path) -> None:
-    """A copy of the release made in a scratch folder, with a quality its enum gains: named."""
-    copy = tmp_path / "1.1.0"
-    shutil.copytree(RELEASES / "1.0.0", copy)
+    """A copy of the newest release made in a scratch folder, with a quality its enum gains:
+    named."""
+    copy = tmp_path / "1.2.0"
+    shutil.copytree(RELEASES / TREE_RELEASES[-1], copy)
     enums = copy / "proto/forge/v1/enums.proto"
     text = enums.read_text(encoding="utf-8")
     anchor = "  QUALITY_CODE_NOT_AVAILABLE = 4;\n"
     assert text.count(anchor) == 1
     enums.write_text(text.replace(anchor, anchor + "  QUALITY_CODE_SUBSTITUTED = 5;\n"))
     assert members_differ(tmp_path) == [
-        "release 1.1.0: forge.v1.QualityCode differs from the generated enum; a release adds a "
+        "release 1.2.0: forge.v1.QualityCode differs from the generated enum; a release adds a "
         "member: build enum values by release (FB-428)"
     ]
