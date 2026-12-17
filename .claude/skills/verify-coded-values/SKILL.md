@@ -36,7 +36,7 @@ Beside them, what keeps H-3 from being undone by a change: every string, enum an
 | `forge-hub/src/python/forge_hub/curation/service.py` | `CurateRequest`, `/curate`: a record without a quality refused by the model |
 | `forge-core/contract/proto/forge/v1/`, `forge-core/contract/releases/*/proto/` | the fields placed and the enums' members, per release |
 
-**Sync commit:** `this change` (2026-12-16, FB-428 part 1: no value is read into an unset code, one reader, the classification of every coded field, the readback that never changes a write's outcome; the skill's first version). See what changed since:
+**Sync commit:** `1d851a19` (2026-12-16, FB-428 part 1, PR 255: no value is read into an unset code, one reader, the classification of every coded field, the readback that never changes a write's outcome; the skill's first version). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/link/codes.py forge-core/src/python/forge_core/link/reader.py forge-core/src/python/forge_core/link/coded_fields.py forge-core/src/python/forge_core/link/proto_bridge.py forge-core/src/python/forge_core/link/serialization.py forge-core/src/python/forge_core/link/grpc_channel.py forge-core/src/python/forge_core/link/spoke_callback.py forge-core/src/python/forge_core/models/contextual_record.py forge-hub/src/python/forge_hub/admission.py forge-hub/src/python/forge_hub/link forge-hub/src/python/forge_hub/storage/migrations/versions forge-core/contract/proto forge-core/contract/releases
