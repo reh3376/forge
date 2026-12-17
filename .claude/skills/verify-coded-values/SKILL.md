@@ -7,7 +7,7 @@ description: "Check a change to how a coded value of the contract is read and he
 
 ## The promise and the harm
 
-**Promise** (FB-428, both parts; the design record `docs/decisions/coded-values-held-to-the-agreement.md`, §3.2 to §3.5 and §7, proposed; the primary objective's record A-24, item 5 and law C-2; the owner's Q-1 and Q-3 of 2026-12-16):
+**Promise** (FB-428, both parts; the design record `docs/decisions/coded-values-held-to-the-agreement.md`, §3.2 to §3.5 and §7, approved by the owner on 2026-12-17; the primary objective's record A-24, item 5 and law C-2; the owner's Q-1 and Q-3 of 2026-12-16):
 
 Only three fields of `forge.v1` are enums: `RecordValue.quality`, `AdapterManifest.tier` and `AdapterHealth.state`. A proto3 enum is open: a number no member names is kept on the wire, and a field never set reads as its zero member, `UNSPECIFIED`. No door reads such a value as a value. A value is a member only when it is a number one of the enum's defined members carries (on the dict form, an `int` that is not a `bool`); anything else is refused with `CodeNotDefined`, a `ValueError` naming the field as `forge.v1.<Message>.<field>` and the value as it came, cut short and in ASCII. The two forms a value enters by read every absent field alike and neither fills one in. Every door reads a record, a manifest or a health through one reader.
 

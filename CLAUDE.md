@@ -129,7 +129,7 @@ Not adopted: `poteto-mode` and its delivery playbooks, `poteto-agent`, `figure-i
 
 ```bash
 uv sync --locked --extra dev --extra ot      # install from the lock file
-uv run pytest -q -rsx                        # the Python suite (tests/, forge-core/tests and forge-hub/tests), about six and a half minutes here and eight and a half in CI; lists each skip with its reason
+uv run pytest -q -rsx                        # the Python suite (tests/, forge-core/tests and forge-hub/tests), about nine and a half minutes here and twelve in CI; lists each skip with its reason
 uv run ruff check . && uv run ruff format --check .   # the whole repository, as CI does
 uv run forge governance specs                # spec states and hash checks
 uv run forge governance check                # the gate CI runs: every framework over every governed spec; only the owner's accepted gaps get through
