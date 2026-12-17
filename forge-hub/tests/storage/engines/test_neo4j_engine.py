@@ -181,7 +181,7 @@ class TestNeo4jGraphWriter:
             timestamp=RecordTimestamp(
                 source_time=datetime(2026, 1, 1, tzinfo=UTC),
             ),
-            value=RecordValue(raw="test"),
+            value=RecordValue(raw="test", quality=QualityCode.GOOD),
             context=RecordContext(),  # no equipment
             lineage=RecordLineage(
                 schema_ref="forge://schemas/test/v1",

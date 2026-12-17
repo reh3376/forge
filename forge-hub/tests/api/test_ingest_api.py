@@ -25,6 +25,7 @@ from forge_core.models.adapter import (
 )
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordContext,
     RecordLineage,
     RecordSource,
@@ -66,7 +67,7 @@ def _record() -> ContextualRecord:
             source_time=datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC),
             server_time=datetime(2026, 6, 1, 12, 0, 1, tzinfo=UTC),
         ),
-        value=RecordValue(raw=1, data_type="int64"),
+        value=RecordValue(raw=1, data_type="int64", quality=QualityCode.GOOD),
         context=RecordContext(equipment_id="E1", extra={"event_type": "x"}),
         lineage=RecordLineage(
             schema_ref="forge://schemas/forge-wms/v1",

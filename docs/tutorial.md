@@ -8,7 +8,7 @@ title: Forge Platform Tutorial
 
 Onboarding tutorial · two tracks from one landing fork · software-dev / contributor onboarding and an end-user overview of the framework.
 
-`Last verified: 2026-12-15` against the repository `reh3376/forge` at the merge of PR 253 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-12-06, against the code at PR 227.
+`Last verified: 2026-12-16` against the repository `reh3376/forge` at the merge of PR 254 (branch `main`). Both tracks are reviewed against each change and updated before every push, and this date moves with each push. The last review of every slide from end to end was on 2026-12-06, against the code at PR 227.
 
 **Companions**: [`README.md`](https://github.com/reh3376/forge/blob/main/README.md) · [`docs/VISION.md`](https://github.com/reh3376/forge/blob/main/docs/VISION.md) · [`docs/WHERE-WE-ARE-GOING.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE-GOING.md) · [`docs/WHERE-WE-ARE.md`](https://github.com/reh3376/forge/blob/main/docs/WHERE-WE-ARE.md) · [`docs/ROADMAP.md`](https://github.com/reh3376/forge/blob/main/docs/ROADMAP.md) · [`docs/PRINCIPLES.md`](https://github.com/reh3376/forge/blob/main/docs/PRINCIPLES.md) · [`BACKLOG.md`](https://github.com/reh3376/forge/blob/main/BACKLOG.md)
 
@@ -313,7 +313,7 @@ From `docs/WHERE-WE-ARE.md`, the snapshot on 2026-12-06 at PR 227:
 | Interim MES bridge (`forge-modules/forge-mes/bridge`) | ~249,000 lines of TypeScript in the backend and ~87,000 in the frontend |
 | `AdapterService` RPCs | 12 |
 | Hub REST routes | 41 on the hub app, plus OT i3X (8) and OT control (16), plus the curation app |
-| Storage migrations | 14 |
+| Storage migrations | 16 |
 | Specs | 9 FACTS · 26 FATS · 9 FMTS · 1 FTTS · 1 FVTS · 16 FUTS, 13 governed lists and 1 contract release |
 | Signed decision records | 22 |
 | Backlog | 282 open, 162 done; every finding is fixed or recorded |
@@ -471,7 +471,8 @@ flowchart TD
 - A naive datetime or an offset-less string is rejected at the model (`forge_core.clock`, FB-014); ruff's `DTZ` rules block CI.
 - The hub stamps `ingestion_time` with its own clock on receipt; the spoke states its own send time in `spoke_time`; nothing is invented (FB-087, FB-092).
 - A time marked not reliable for sequence says why: `TimeQuality.doubt` (proto field 5, FB-420) is one code of the governed list `time-doubts` (F4), set exactly when `synchronized` is false. The Python model admits no other code and no mark without a reason, so neither can be built by a module that exists today, cross the hub's bridge or be read from the store. The Go model carries the field and gets the same check with the Go SDK (FB-440).
-- Register, Health and Ingest also carry the time exchange (FB-092): the spoke sends T1, the hub answers with T2 and T3, and the spoke measures its clock against the hub's. F9 has the whole picture.
+- **No value is read into an unset code** (FB-428, part 1). Three fields of the contract are enums: a value's quality, a manifest's tier and a health's state. A number no member names, and the zero member a field never set reads as, are refused where the value is read (`CodeNotDefined`, naming the field), from the wire and in process alike. Until then an unset quality was stored as GOOD and an unset tier was read as OT. The two forms read an absent field alike and fill none in; the record model has no default quality, and the record table has none since migration 016. Every door that takes a record, a manifest or a health in one of the link's two forms reads it through one reader (`forge_core.link.reader`), and a route that takes a record as JSON is read by the record model, which refuses a quality that is missing or not a member; every string, enum and map field of the contract is placed by the rule that holds it (`forge_core.link.coded_fields`); tests fail on a door that skips the reader, a field with no rule and a release whose enums gain a member (`.claude/skills/verify-coded-values`). Holding a value to the release the two sides agreed at Register is the item's second part.
+- Register, Health and Ingest also carry the time exchange (FB-092): the spoke sends T1, the hub answers with T2 and T3, and the spoke measures its clock against the hub's. A Health answer whose state the module cannot read still completes the exchange: the module's call says the state was not read and why, and keeps the hub's time (FB-428). F9 has the whole picture.
 - No record builder invents a source time either: a value without a source stamp is refused unless its connection declares `source_timestamp_origin: forge`; then Forge's read time stands in and the record says so (`source_clock`, `source_uncertainty_seconds`), and the refusal is on health, status, API and CLI (FB-088, 2026-11-13).
 - Every schema reference uses one grammar, `forge://schemas/<spoke>[/<Entity>][/v<version>]`, held at every boundary (FB-008).
 
@@ -494,7 +495,9 @@ note:
 | Hub time in the contract: the four-timestamp exchange on Register, Health and Ingest; a reporting spoke measured two-way | ✅ | FB-092 (2026-11-15) |
 | A spoke outside its tolerance, or one that reports no measurement, refused at Register and Ingest | ✅ | FB-093's hub half (2026-11-17; the plant-floor links fail closed since 2026-11-15) |
 
-Code: `forge-hub/src/python/forge_hub/link/grpc_server.py` (hub), `spoke_client.py` (spoke side), `grpc_channel.py` (retry), `proto_bridge.py` (proto ↔ model), `transport_adapter.py` (adapter base).
+Code: `forge-hub/src/python/forge_hub/link/grpc_server.py` (hub), `spoke_client.py` (spoke side), `grpc_channel.py` (retry), `proto_bridge.py` (proto ↔ model), `reader.py` (the one door a record, a manifest or a health is read by), `transport_adapter.py` (adapter base).
+
+- **A write stands as the module answered it** (FB-428, on the plant write path). A write with `confirm` asks the module to read the value back. A readback the hub cannot read, for any reason, is not taken: the write keeps the module's `success` and message, "readback not taken" and the cause are said beside it, and `GET /v1/writes` counts it per module (`readbacks_not_taken`). Before, a write the module had done was answered as a transport failure.
 
 note:
 - FTTS governs the transport; the schema and runner exist and one approved spec is in force (`forge-core/docs/fxts/FTTS.md`). That spec describes the Python implementation; the next slide but two is what the transport is to guarantee for every language.
@@ -524,7 +527,7 @@ sequenceDiagram
   C->>D: curated records beside the raw ones
 ```
 
-- **One admission decision at every door** (`forge_hub.admission`, D-18 step 1, FB-256). A module is admitted only on its approved FACTS spec and module spec, read strictly and verified, with its manifest held to them: version, type, protocol, tier, format, schema reference, context fields, every field of its time governance, and only capabilities the spec grants. The hub holds its clock to the class the spec states. gRPC Register, the hosted module's mount and the conformance kit's hub decide; the pulls, subscriptions, writes and the curation route serve only a module admitted since the hub started that has not said goodbye since, and a record's source and lineage must both name it; a restored registry grants nothing. An id that is not a module name names no spec.
+- **One admission decision at every door** (`forge_hub.admission`, D-18 step 1, FB-256). A module is admitted only on its approved FACTS spec and module spec, read strictly and verified, with its manifest held to them: version, type, protocol, tier, format, schema reference, context fields, every field of its time governance, and only capabilities the spec grants. The hub holds its clock to the class the spec states. gRPC Register, the hosted module's mount and the conformance kit's hub decide; the pulls, subscriptions, writes and the curation route serve only a module admitted since the hub started that has not said goodbye since, and a record's source and lineage must both name it; a restored registry grants nothing. An id that is not a module name names no spec. A manifest whose tier is unset is refused `manifest-unreadable`, never read as OT (FB-428).
 - **The agreement at Register** (D-15 T-3, FB-164's first part). A contract release is a governed document under `forge-core/contract/releases/` that names the hash of every proto file and of every list whose values cross the wire, and keeps frozen copies of them; the owner approves its hash, and an approved release is never changed (`forge-core/docs/fxts/forge-contract-release-v1.md`). At Register a module offers every release of its major it holds, its kind (the governed list `participant-kinds`), its instance id and the hashes of its two specs. The hub reads that before it decodes the manifest and agrees the highest release both hold. A refusal travels in the answer's own fields, the cause and its reaction, and the module's link obeys the reaction it is told: it stops on `stop`, and on a reaction it does not know. The agreement shows on the module's status and the hub's (`forge adapter list`, `forge adapter admission`, `/v1/info`), each refusal by instance. A hosted forge-ot needs `FORGE_OT_INSTANCE_ID`; without a valid one the hub starts without it and says why.
 - A refusal names one cause of the governed list `admission-refusals`, travels to the module in a trailer, is counted and shown (`/v1/info`, the module's health, `forge adapter admission`), and the module's link stops and waits for an operator. Approval is still the spec's own fields until signed records exist (FB-486), and nothing about the contract's version is agreed yet: that is the agreement at Register (D-15 T-3, FB-164), next.
 - One hub-clock reading per batch (`IngestPipeline.ingest` → `stamp_receipt`).
@@ -607,7 +610,7 @@ note:
 
 **Nav**: [← F2](#f2--the-hub-spoke-contract) · [⇤ TOC](#table-of-contents) · [⇅ Landing fork](#landing-fork) · [F4 →](#f4--governance-fxts)
 
-The hub owns the databases (decision A-6). This section covers the engines, routing, the fifteen migrations, Forge-issued credentials, the "observe → shadow → own" path for module data, and the two schema registries.
+The hub owns the databases (decision A-6). This section covers the engines, routing, the sixteen migrations, Forge-issued credentials, the "observe → shadow → own" path for module data, and the two schema registries.
 
 note:
 - Source: `docs/PRINCIPLES.md` §2 and §6, `docs/WHERE-WE-ARE.md` §3.3, `forge-hub/docs/database-orchestration-framework.md`, `forge-hub/src/python/forge_hub/storage`.
@@ -656,7 +659,7 @@ note:
 
 ---
 
-## Migrations · Fifteen, and the Runner
+## Migrations · Sixteen, and the Runner
 
 | # | Creates |
 |---|---|
@@ -675,6 +678,7 @@ note:
 | 013 | `forge_ts.contextual_records` keeps each record once (its key is the record id and its time) and gains a column for every field of the record the old writer dropped (FB-374) |
 | 014 | why a record's time is not reliable (`time_doubt`, FB-420). It is not applied over a record stored before it that carries the mark, since no reason can be given to that record afterwards (only a development database holds any), and it is not taken back while a record holds a reason; either way it says so and stops |
 | 015 | `forge_ts.clock_judgements`: the hub's judgement of each module's clock, one row per module (the state, held to the gate's three by the table, its cause, the tolerance class and since when), so that a refusal outlives the hub's process (FB-460). A hub whose database is not at this migration says so on its status and health and takes no record until it is |
+| 016 | drops the default quality 006 gave `forge_ts.contextual_records` (FB-428): every writer states a quality, so a row written without one is refused by the table, never stored as GOOD. It changes no row, and its downgrade puts the default back |
 
 ```bash
 forge migrate up | status | down
@@ -1381,8 +1385,8 @@ note:
 | – | ~~**The spec hash's byte form, written down and reproduced in Go**~~, done 2026-12-09: the form has a written definition (`forge-core/docs/fxts/sha256-c14n-v1.md`), one strict reader in Python and one in Go held to the same vectors, and a governed list of 19 refusal causes; every stored hash is unchanged (off the line on the owner's decision of 2026-12-08; the first part of step 8 waited for it) | FB-478; FB-258, FB-475 to FB-477 |
 | – | **Signed approvals**: an approval is a record signed by the owner's hardware key, bound to what it approves and verified the same way in any language (the owner, 2026-12-09). ~~Part 1, the forms and the signature check~~, done 2026-12-10; part 2, the first signed manifest, waits for the owner's devices. Then a register of approved specs and a conformance driver for a module in any language, each its own gate 1 | FB-485, FB-486; FB-258, FB-267 |
 | – | **The hub's API checked against its specs**: each API spec compared with the hub's app built in process, placed here by the owner on 2026-12-07 | FB-269 |
-| – | **The agreement at Register, and admission at every door**; each module checked against its spec's data contract and requirements | ~~FB-263~~, ~~FB-256~~ (admission at every door, done 2026-12-10, closing FB-257, FB-259, FB-427, FB-429 and FB-430), ~~FB-123~~ (the hub's REST register and REST ingest retired, done 2026-12-13), ~~FB-164's first part~~ (the agreement at Register, done 2026-12-13), ~~FB-459~~ (a module that comes back is not refused for its own session, done 2026-12-14), ~~FB-460~~ (a refusal for a module's clock outlives the hub's process, done 2026-12-15), ~~FB-517~~ (a clock reading that is not a number is no measurement, done 2026-12-15), ~~FB-520~~ (a module's last clock reading grows old, done 2026-12-15), FB-495, FB-428, FB-433, FB-271, FB-272 |
-| 4 | **The Go module SDK's first part**: a Go module holds a hub session through the agreed Register; the conformance kit drives a module in another process or language | FB-017, FB-155 |
+| – | **The agreement at Register, and admission at every door**; each module checked against its spec's data contract and requirements | ~~FB-263~~, ~~FB-256~~ (admission at every door, done 2026-12-10, closing FB-257, FB-259, FB-427, FB-429 and FB-430), ~~FB-123~~ (the hub's REST register and REST ingest retired, done 2026-12-13), ~~FB-164's first part~~ (the agreement at Register, done 2026-12-13), ~~FB-459~~ (a module that comes back is not refused for its own session, done 2026-12-14), ~~FB-460~~ (a refusal for a module's clock outlives the hub's process, done 2026-12-15), ~~FB-517~~ (a clock reading that is not a number is no measurement, done 2026-12-15), ~~FB-520~~ (a module's last clock reading grows old, done 2026-12-15), FB-428, FB-433, FB-271, FB-272 |
+| 4 | **The Go module SDK's first part**: a Go module holds a hub session through the agreed Register; the conformance kit drives a module in another process or language; a module the hub refused at admission stays shown on the hub after a restart, built with the first module that runs as its own process | FB-017, FB-155, FB-495 |
 | 5 | **The view service**, read-only | FB-180 |
 | 6 | **forge-display: the server, the client and one screen**: the machine's state, counts and OEE with its measure, live | FB-181, FB-186, FB-433 |
 | 9 | **One management view**: OEE by shift with its losses | FB-377 |
@@ -2538,7 +2542,7 @@ Every value that enters the hub is a **contextual record**:
 | Part | Holds |
 |---|---|
 | the value | the number, text or state, its data type and units |
-| the quality | good, bad or uncertain, carried with the value, never hidden |
+| the quality | good, bad or uncertain, carried with the value, never hidden; a value whose quality is missing or not one Forge knows is refused, never taken as good |
 | the times | when it happened at the source, when the spoke sent it, when the hub received it; always UTC with its zone |
 | the source | which spoke, which system, which tag or table, which version of the contract |
 | the context | site, area, equipment, operating mode, lot, batch, recipe, work order, shift, operator, event |

@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from forge_core.link.serialization import proto_to_pydantic
+from forge_core.link.reader import cause, read_record
 from forge_core.link.session_label import label
 from forge_core.link.spoke_client import ChannelTls  # noqa: TC001 — runtime default factory
 
@@ -106,6 +106,9 @@ class CallbackTarget:
     last_outcome: WriteOutcome | None = None
     #: Shared secret the spoke advertised (``grpc_callback_token``); sent as metadata.
     token: str | None = None
+    #: Writes whose readback the hub could not read: each reported as the module answered it,
+    #: with the cause in its message (FB-428).
+    readbacks_not_taken: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +121,7 @@ class CallbackTarget:
             "writes": self.writes,
             "succeeded": self.succeeded,
             "failed": self.failed,
+            "readbacks_not_taken": self.readbacks_not_taken,
             "last_write_at": self.last_write_at.isoformat() if self.last_write_at else None,
             "last_error": self.last_error,
             "last_outcome": self.last_outcome.to_dict() if self.last_outcome else None,
@@ -181,7 +185,7 @@ class SpokeCallbackClient:
             },
         )
         async for item in stream:
-            yield proto_to_pydantic(item, "ContextualRecord")
+            yield read_record(item)
 
     async def collect(self, *, max_records: int = 0) -> AsyncIterator[ContextualRecord]:
         """``Collect`` RPC (FB-071): the spoke hands over what it has queued for push."""
@@ -194,7 +198,7 @@ class SpokeCallbackClient:
             },
         )
         async for item in stream:
-            yield proto_to_pydantic(item, "ContextualRecord")
+            yield read_record(item)
 
     async def subscribe(
         self, tags: Iterable[str] = ()
@@ -209,7 +213,7 @@ class SpokeCallbackClient:
 
         async def records() -> AsyncIterator[ContextualRecord]:
             async for item in stream:
-                yield proto_to_pydantic(item, "ContextualRecord")
+                yield read_record(item)
 
         return subscription_id, records()
 
@@ -287,10 +291,11 @@ class WriteDispatcher:
         token = (params.get(CALLBACK_TOKEN_PARAM) or "").strip() or None
         target = CallbackTarget(adapter_id=adapter_id, session_id=session_id, url=url, token=token)
         if previous is not None:
-            target.writes, target.succeeded, target.failed = (
+            target.writes, target.succeeded, target.failed, target.readbacks_not_taken = (
                 previous.writes,
                 previous.succeeded,
                 previous.failed,
+                previous.readbacks_not_taken,
             )
         self._targets[adapter_id] = target
         logger.info(
@@ -336,12 +341,31 @@ class WriteDispatcher:
 
         outcome.success = bool(response.get("success"))
         outcome.message = str(response.get("message") or "")
+        # The write is the module's answer. A readback the hub cannot read, for any reason, never
+        # changes it (FB-428, the owner's Q-3): the readback is not set, the message says why
+        # beside the module's, and the target counts it. A readback is taken only when it can
+        # also be shown: the outcome and GET /v1/writes are answered as JSON, and a record that
+        # reads may still not be writable so (a byte value that is not text). A readback that
+        # was given and is empty is not taken either, on both forms.
+        not_taken = response.get("readback_not_taken")
         readback = response.get("readback")
-        if readback:
+        if not_taken is None and readback is not None:
             try:
-                outcome.readback = proto_to_pydantic(readback, "ContextualRecord")
-            except Exception as exc:  # pragma: no cover - defensive
-                outcome.message = f"{outcome.message} (unparseable readback: {exc})".strip()
+                taken = read_record(readback)
+            except Exception as not_read:  # any reason at all: the write stands as answered
+                not_taken = cause(not_read)
+            else:
+                try:
+                    taken.model_dump(mode="json")
+                except Exception as not_shown:  # RecursionError among them: a value too deep
+                    not_taken = f"it cannot be shown: {cause(not_shown)}"
+                else:
+                    outcome.readback = taken
+        if not_taken is not None:
+            target.readbacks_not_taken += 1
+            noted = f"readback not taken: {not_taken}"
+            outcome.message = f"{outcome.message}; {noted}" if outcome.message else noted
+            logger.warning("Write to %s (%s): %s", adapter_id, tag_path, noted)
         outcome.completed_at = datetime.now(UTC)
         if outcome.success:
             target.succeeded += 1

@@ -47,12 +47,16 @@ class FakeSpoke:
     def __init__(self) -> None:
         self.writes: list[dict[str, Any]] = []
         self.down = False
+        self.readback: Any = None
 
     async def write(self, adapter_id, session_id, tag_path, value, confirm):
         if self.down:
             raise ConnectionError("unreachable")
         self.writes.append({"tag_path": tag_path, "value": value, "confirm": confirm})
-        return {"success": value != "bad", "message": "ok" if value != "bad" else "refused"}
+        answer = {"success": value != "bad", "message": "ok" if value != "bad" else "refused"}
+        if self.readback is not None:
+            answer["readback"] = self.readback
+        return answer
 
     async def discover(self, adapter_id, session_id):
         return {"tags": [{"tag_path": "mes.changeover.cooker.request", "data_type": "object"}]}
@@ -155,3 +159,34 @@ async def test_error_mapping(client, app, spoke: FakeSpoke) -> None:
     resp = await client.post("/v1/adapters/forge-mes/write", json={"tag_path": "t", "value": 1})
     assert resp.status_code == 502
     assert "unreachable" in resp.json()["detail"]
+
+
+async def test_a_write_the_module_made_is_answered_as_made_whatever_its_readback(
+    client, app, spoke: FakeSpoke
+) -> None:
+    """The plant write path (FB-428, the owner's Q-3; found by the gate-2 review, and already so
+    before): a readback the hub reads and cannot show as JSON (a byte value that is not text)
+    made the route answer a server error for a write the module had made, and ``GET /v1/writes``
+    with it until the next write. An operator told a write failed may send it again."""
+    from tests.samples import sample_record
+
+    from forge_core.link.serialization import pydantic_to_proto
+
+    await _register_with_callback(app)
+    readback = pydantic_to_proto(sample_record())
+    readback["value"] = {"bytes_value": b"\x00\xff\x10\x80", "quality": 1, "data_type": "bytes"}
+    spoke.readback = readback
+    resp = await client.post(
+        "/v1/adapters/forge-mes/write",
+        json={"tag_path": "Line1/Recipe/Blob", "value": "x", "confirm": True},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["success"] is True and body["readback"] is None
+    assert body["message"].startswith("ok; readback not taken: ")
+    stats = await client.get("/v1/writes")
+    assert stats.status_code == 200, stats.text
+    (target,) = stats.json()["targets"]
+    assert (target["writes"], target["succeeded"], target["failed"]) == (1, 1, 0)
+    assert target["readbacks_not_taken"] == 1
+    assert len(spoke.writes) == 1  # sent once

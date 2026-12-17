@@ -388,25 +388,17 @@ class _Spec:
 
 
 def read_manifest(raw: object) -> AdapterManifest:
-    """A manifest as a Register carries it, decoded: a ``forge.v1.AdapterManifest`` from the
-    wire, or its in-process mapping; a manifest model a door built in this process (the hosted
-    module's) was validated when it was built and is taken as it is. Raises ``ValueError`` (a
-    validation error among them), ``TypeError``, ``LookupError`` or ``AttributeError`` when it
-    does not decode; the decision names that ``manifest-unreadable``."""
-    from google.protobuf.message import Message
+    """A manifest as a Register carries it, decoded by the one reader (``forge_core.link.reader``,
+    FB-428): a ``forge.v1.AdapterManifest`` from the wire, or its in-process mapping; a manifest
+    model a door built in this process (the hosted module's) was validated when it was built and
+    is taken as it is. Raises ``ValueError`` (a validation error, and a coded value that is not
+    defined, such as an unset tier, among them), ``TypeError``, ``LookupError`` or
+    ``AttributeError`` when it does not decode; the decision names that ``manifest-unreadable``."""
+    from forge_core.link import reader
 
-    from forge_core.link.proto_bridge import proto_to_manifest
-    from forge_core.link.serialization import proto_to_pydantic
-
-    if isinstance(raw, Message):
-        return proto_to_manifest(raw)  # type: ignore[arg-type]
     if isinstance(raw, AdapterManifest):
         return raw
-    if not isinstance(raw, dict):
-        msg = f"a manifest is a forge.v1.AdapterManifest, not {type(raw).__name__}"
-        raise TypeError(msg)
-    manifest: AdapterManifest = proto_to_pydantic(raw, "AdapterManifest")
-    return manifest
+    return reader.read_manifest(raw)
 
 
 #: What a manifest that does not decode raises (:func:`read_manifest`).

@@ -19,6 +19,7 @@ from forge_core.link.serialization import pydantic_to_proto
 from forge_core.models.adapter import AdapterManifest
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordContext,
     RecordLineage,
     RecordSource,
@@ -43,7 +44,7 @@ def record(i: int) -> dict[str, Any]:
                 adapter_id="forge-mes", system="forge-mes", tag_path="mes.backend.step"
             ),
             timestamp=RecordTimestamp(source_time=datetime(2026, 6, 1, 12, i, tzinfo=UTC)),
-            value=RecordValue(raw={"id": f"s{i}"}, data_type="object"),
+            value=RecordValue(raw={"id": f"s{i}"}, data_type="object", quality=QualityCode.GOOD),
             context=RecordContext(
                 batch_id="B-1",
                 equipment_id="MASH-TUN-01",

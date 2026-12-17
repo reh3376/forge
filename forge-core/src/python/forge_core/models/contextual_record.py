@@ -115,11 +115,15 @@ class RecordTimestamp(OneClockModel):
 
 
 class RecordValue(BaseModel):
-    """The actual value with its engineering context."""
+    """The actual value with its engineering context.
+
+    The quality has no default: a value built without one is refused, never taken as GOOD
+    (FB-428). Every builder states the quality it read.
+    """
 
     raw: Any
     engineering_units: str | None = None
-    quality: QualityCode = QualityCode.GOOD
+    quality: QualityCode
     data_type: str = "string"
 
 

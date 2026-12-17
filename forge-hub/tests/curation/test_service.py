@@ -232,6 +232,31 @@ class TestCurateEndpoint:
         assert app.state.curation_engine.runs == 0
         assert app.state.curation_engine.curated(pid) == []
 
+    async def test_a_record_without_a_quality_is_refused_before_anything_is_curated(
+        self, client: AsyncClient, app: object
+    ) -> None:
+        """FB-428: the record model has no default quality, so a record the route is given
+        without one is refused with the field named, never curated as GOOD (found by its
+        design review: the route stored the output of such a record as GOOD)."""
+        create = await client.post(
+            "/products",
+            json={
+                "name": "T",
+                "description": "...",
+                "owner": "o",
+                "schema_ref": "forge://schemas/test/v1",
+            },
+        )
+        pid = create.json()["product_id"]
+        record = _make_record_dict()
+        del record["value"]["quality"]
+        response = await client.post("/curate", json={"product_id": pid, "records": [record]})
+        assert response.status_code == 422
+        located = [error["loc"] for error in response.json()["detail"]]
+        assert ["body", "records", 0, "value", "quality"] in located
+        assert app.state.curation_engine.runs == 0
+        assert app.state.curation_engine.curated(pid) == []
+
     async def test_curate_unknown_product(self, client: AsyncClient) -> None:
         response = await client.post(
             "/curate",

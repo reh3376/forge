@@ -33,6 +33,7 @@ import pytest
 
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordLineage,
     RecordSource,
     RecordTimestamp,
@@ -57,7 +58,7 @@ def record(n: int) -> ContextualRecord:
     return ContextualRecord(
         source=RecordSource(adapter_id="forge-ot", system="sample", tag_path=TAG),
         timestamp=RecordTimestamp(source_time=T0 + timedelta(seconds=n)),
-        value=RecordValue(raw=n, data_type="int32"),
+        value=RecordValue(raw=n, data_type="int32", quality=QualityCode.GOOD),
         lineage=RecordLineage(
             schema_ref="forge://schemas/ot/v1", adapter_id="forge-ot", adapter_version="1"
         ),

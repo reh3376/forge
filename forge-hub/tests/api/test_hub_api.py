@@ -42,6 +42,7 @@ from forge_core.models.adapter import (
 )
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordContext,
     RecordLineage,
     RecordSource,
@@ -308,7 +309,7 @@ def _temperature(value: float, minute: int) -> ContextualRecord:
     return ContextualRecord(
         source=RecordSource(adapter_id="forge-wms", system="forge-wms", tag_path="temp"),
         timestamp=RecordTimestamp(source_time=datetime(2026, 6, 1, 12, minute, tzinfo=UTC)),
-        value=RecordValue(raw=value, data_type="float64"),
+        value=RecordValue(raw=value, data_type="float64", quality=QualityCode.GOOD),
         context=RecordContext(equipment_id="FERM-01", extra={"event_type": "reading"}),
         lineage=RecordLineage(
             schema_ref="forge://schemas/forge-wms/v1",

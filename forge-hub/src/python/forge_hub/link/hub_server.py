@@ -27,9 +27,9 @@ from typing import TYPE_CHECKING, Any
 
 from forge_core.clock import utc_now
 from forge_core.coerce import env_positive_int
+from forge_core.link.reader import read_record
 from forge_core.link.serialization import (
     hub_time_to_proto,
-    proto_to_pydantic,
     pydantic_to_proto,
 )
 from forge_core.link.session_label import label
@@ -499,7 +499,7 @@ class AdapterServiceServicer(ABC):
         This is called by the gRPC streaming handler for each record
         in the Collect() or Subscribe() stream.
         """
-        record = proto_to_pydantic(record_dict, "ContextualRecord")
+        record = read_record(record_dict)
         q = self._record_queues.get(session_id)
         if q is None:
             msg = f"No record queue for session {label(session_id)}"

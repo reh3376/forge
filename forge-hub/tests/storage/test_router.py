@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from forge_core.models.contextual_record import (
     ContextualRecord,
+    QualityCode,
     RecordContext,
     RecordLineage,
     RecordSource,
@@ -39,7 +40,7 @@ def _make_record(
             server_time=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
             ingestion_time=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
         ),
-        value=RecordValue(raw="{}", data_type=data_type),
+        value=RecordValue(raw="{}", data_type=data_type, quality=QualityCode.GOOD),
         context=RecordContext(
             equipment_id="EQ-001",
             area="Warehouse-A",

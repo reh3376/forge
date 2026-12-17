@@ -8,11 +8,9 @@ This package provides:
 """
 
 from forge_core.link.serialization import (
-    proto_to_pydantic,
     pydantic_to_proto,
 )
 
 __all__ = [
-    "proto_to_pydantic",
     "pydantic_to_proto",
 ]

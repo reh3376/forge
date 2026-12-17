@@ -148,7 +148,7 @@ class TestRecordValueTypedValues:
 
     def _round_trip_value(self, raw: object, expected_raw: object = None) -> None:
         """Helper: create RecordValue, serialize, deserialize, compare raw."""
-        value = RecordValue(raw=raw, data_type="test")
+        value = RecordValue(raw=raw, data_type="test", quality=QualityCode.GOOD)
         proto_dict = pydantic_to_proto(value)
         restored = proto_to_pydantic(proto_dict, "RecordValue")
         if expected_raw is not None:
@@ -204,14 +204,14 @@ class TestRecordValueTypedValues:
 
     def test_nan_as_string(self) -> None:
         """NaN can't round-trip through proto double, so it becomes a string."""
-        value = RecordValue(raw=float("nan"), data_type="float64")
+        value = RecordValue(raw=float("nan"), data_type="float64", quality=QualityCode.GOOD)
         proto_dict = pydantic_to_proto(value)
         restored = proto_to_pydantic(proto_dict, "RecordValue")
         assert restored.raw == "nan"
 
     def test_inf_as_string(self) -> None:
         """Inf can't round-trip through proto double, so it becomes a string."""
-        value = RecordValue(raw=float("inf"), data_type="float64")
+        value = RecordValue(raw=float("inf"), data_type="float64", quality=QualityCode.GOOD)
         proto_dict = pydantic_to_proto(value)
         restored = proto_to_pydantic(proto_dict, "RecordValue")
         assert restored.raw == "inf"

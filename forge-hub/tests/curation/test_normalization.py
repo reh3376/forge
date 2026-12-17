@@ -182,44 +182,54 @@ class TestTimeBucketer:
 class TestValueNormalizer:
     def test_normalize_f_to_c(self, unit_registry: UnitRegistry) -> None:
         normalizer = ValueNormalizer(unit_registry=unit_registry)
-        value = RecordValue(raw=78.4, engineering_units="°F", data_type="float64")
+        value = RecordValue(
+            raw=78.4, engineering_units="°F", data_type="float64", quality=QualityCode.GOOD
+        )
         result = normalizer.normalize_value(value)
         assert result.raw == pytest.approx(25.7778, rel=1e-3)
         assert result.engineering_units == "°C"
 
     def test_normalize_no_unit(self, unit_registry: UnitRegistry) -> None:
         normalizer = ValueNormalizer(unit_registry=unit_registry)
-        value = RecordValue(raw=42.0, engineering_units=None, data_type="float64")
+        value = RecordValue(
+            raw=42.0, engineering_units=None, data_type="float64", quality=QualityCode.GOOD
+        )
         result = normalizer.normalize_value(value)
         assert result.raw == 42.0  # unchanged
 
     def test_normalize_string_uppercase(self, unit_registry: UnitRegistry) -> None:
         normalizer = ValueNormalizer(unit_registry=unit_registry)
-        value = RecordValue(raw="  production  ", data_type="string")
+        value = RecordValue(raw="  production  ", data_type="string", quality=QualityCode.GOOD)
         result = normalizer.normalize_value(value)
         assert result.raw == "PRODUCTION"
 
     def test_normalize_enum_uppercase(self, unit_registry: UnitRegistry) -> None:
         normalizer = ValueNormalizer(unit_registry=unit_registry)
-        value = RecordValue(raw="running", data_type="enum")
+        value = RecordValue(raw="running", data_type="enum", quality=QualityCode.GOOD)
         result = normalizer.normalize_value(value)
         assert result.raw == "RUNNING"
 
     def test_normalize_nan_preserved(self, unit_registry: UnitRegistry) -> None:
         normalizer = ValueNormalizer(unit_registry=unit_registry)
-        value = RecordValue(raw=float("nan"), engineering_units="°F", data_type="float64")
+        value = RecordValue(
+            raw=float("nan"), engineering_units="°F", data_type="float64", quality=QualityCode.GOOD
+        )
         result = normalizer.normalize_value(value)
         assert math.isnan(result.raw)
 
     def test_normalize_inf_preserved(self, unit_registry: UnitRegistry) -> None:
         normalizer = ValueNormalizer(unit_registry=unit_registry)
-        value = RecordValue(raw=float("inf"), engineering_units="°F", data_type="float64")
+        value = RecordValue(
+            raw=float("inf"), engineering_units="°F", data_type="float64", quality=QualityCode.GOOD
+        )
         result = normalizer.normalize_value(value)
         assert math.isinf(result.raw)
 
     def test_normalize_explicit_target(self, unit_registry: UnitRegistry) -> None:
         normalizer = ValueNormalizer(unit_registry=unit_registry)
-        value = RecordValue(raw=78.4, engineering_units="°F", data_type="float64")
+        value = RecordValue(
+            raw=78.4, engineering_units="°F", data_type="float64", quality=QualityCode.GOOD
+        )
         result = normalizer.normalize_value(value, target_unit="°C")
         assert result.raw == pytest.approx(25.7778, rel=1e-3)
 
@@ -246,7 +256,9 @@ class TestValueNormalizer:
 
     def test_normalize_unknown_unit_unchanged(self, unit_registry: UnitRegistry) -> None:
         normalizer = ValueNormalizer(unit_registry=unit_registry)
-        value = RecordValue(raw=42.0, engineering_units="furlongs", data_type="float64")
+        value = RecordValue(
+            raw=42.0, engineering_units="furlongs", data_type="float64", quality=QualityCode.GOOD
+        )
         result = normalizer.normalize_value(value)
         assert result.raw == 42.0
         assert result.engineering_units == "furlongs"

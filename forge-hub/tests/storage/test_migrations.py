@@ -20,7 +20,7 @@ class TestMigrationStructure:
         assert VERSIONS_DIR.is_dir()
 
     def test_all_versions_present(self):
-        expected = [f"{n:03d}" for n in range(1, 16)]
+        expected = [f"{n:03d}" for n in range(1, 17)]
         files = sorted(f.name for f in VERSIONS_DIR.glob("*.py") if f.name != "__init__.py")
         for version in expected:
             assert any(f.startswith(version) for f in files), f"Missing migration {version}"
@@ -47,6 +47,7 @@ class TestMigrationStructure:
             "013_contextual_records_kept_once_and_whole": "012",
             "014_contextual_records_time_doubt": "013",
             "015_clock_judgements": "014",
+            "016_contextual_records_no_default_quality": "015",
         }
 
         for module_name, expected_down in chain.items():
@@ -440,3 +441,34 @@ class TestMigration015:
         for name in ("module_id", "cause", "tolerance_class"):
             assert f"\"{name} <> ''\"" in upgrade
         assert "op.drop_table(_TABLE, schema=_SCHEMA)" in downgrade
+
+
+class TestMigration016:
+    """016 takes away the default quality migration 006 gave ``forge_ts.contextual_records``
+    (FB-428): no value is read into an unset code, so a row written without a quality is refused
+    by the table, never stored as GOOD. Every writer writes one; no row changes. Taken back, the
+    default of 006 returns."""
+
+    NAME = "016_contextual_records_no_default_quality"
+
+    def test_chain_and_the_column_it_changes(self):
+        from forge_hub.storage import record_store
+
+        mod = importlib.import_module(f"forge_hub.storage.migrations.versions.{self.NAME}")
+        assert mod.revision == "016" and mod.down_revision == "015"
+        assert tuple(record_store.TABLE.split(".")) == (mod._SCHEMA, mod._TABLE)
+        assert ("quality", "text") in record_store.COLUMNS
+        six, _ = _upgrade_and_downgrade("006_forge_ts_contextual_records.py")
+        assert 'sa.Column("quality", sa.Text, nullable=False, server_default="GOOD")' in six
+
+    def test_upgrade_drops_the_default_and_changes_no_row(self):
+        upgrade, _ = _upgrade_and_downgrade(f"{self.NAME}.py")
+        assert "op.alter_column(" in upgrade and '"quality"' in upgrade
+        assert "server_default=None" in upgrade
+        assert "existing_nullable=False" in upgrade  # still refuses a row without a quality
+        assert "op.execute" not in upgrade and "UPDATE" not in upgrade
+
+    def test_downgrade_puts_the_default_of_006_back(self):
+        _, downgrade = _upgrade_and_downgrade(f"{self.NAME}.py")
+        assert "op.alter_column(" in downgrade and '"quality"' in downgrade
+        assert 'server_default="GOOD"' in downgrade

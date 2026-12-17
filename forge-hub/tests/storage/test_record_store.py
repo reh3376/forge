@@ -224,7 +224,7 @@ def test_a_record_with_only_what_it_must_have_comes_back_whole() -> None:
     bare = ContextualRecord(
         source=RecordSource(adapter_id="a", system="s"),
         timestamp=RecordTimestamp(source_time=T0),
-        value=RecordValue(raw=None),
+        value=RecordValue(raw=None, quality=QualityCode.GOOD),
         lineage=RecordLineage(
             schema_ref="forge://schemas/ot/v1", adapter_id="a", adapter_version="1"
         ),
