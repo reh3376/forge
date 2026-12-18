@@ -26,11 +26,14 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Sequence
 
+    from forge_core.releases import Release
+
 import grpc
 import grpc.aio
 
+from forge_core import admission
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError
-from forge_core.link.codes import CodeNotDefined
+from forge_core.link.codes import CodeNotDefined, ValueRefusedError
 from forge_core.link.proto_bridge import (
     contextual_record_to_proto,
     dt_to_timestamp,
@@ -116,11 +119,14 @@ class GrpcChannel(TransportChannel):
         self,
         method: str,
         request: dict[str, Any],
+        *,
+        release: Release | None = None,
     ) -> dict[str, Any]:
         """Send a unary-unary RPC using compiled protobuf messages.
 
         Converts the request dict to a proto message, sends via the
-        compiled stub, and converts the response back to a dict.
+        compiled stub, and converts the response back to a dict. A write's readback is read
+        under ``release``, the release the module agreed (FB-428).
         """
         stub = self._ensure_connected()
 
@@ -135,7 +141,7 @@ class GrpcChannel(TransportChannel):
         if method == "Health":
             return await self._call_health(stub, request)
         if method == "Write":
-            return await self._call_write(stub, request)
+            return await self._call_write(stub, request, release)
         if method == "Discover":
             return await self._call_discover(stub, request)
         if method == "Unsubscribe":
@@ -171,22 +177,26 @@ class GrpcChannel(TransportChannel):
         self,
         method: str,
         request: dict[str, Any],
+        *,
+        release: Release | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Server-streaming pull RPCs on the spoke (FB-061, FB-071).
 
         ``Backfill`` and ``Collect`` yield record dicts; ``Subscribe`` yields
         the control dict ``{"subscription_id": ...}`` (from the initial
-        metadata) and then record dicts until the spoke ends the stream.
+        metadata) and then record dicts until the spoke ends the stream. Each record is read under
+        ``release``, the release the module agreed (FB-428): one it does not define ends the
+        stream with :class:`~forge_core.link.codes.NotInRelease`.
         """
         stub = self._ensure_connected()
         if method == "Backfill":
-            async for item in self._call_backfill(stub, request):
+            async for item in self._call_backfill(stub, request, release):
                 yield item
         elif method == "Subscribe":
-            async for item in self._call_subscribe(stub, request):
+            async for item in self._call_subscribe(stub, request, release):
                 yield item
         elif method == "Collect":
-            async for item in self._call_collect(stub, request):
+            async for item in self._call_collect(stub, request, release):
                 yield item
         else:
             msg = f"Server streaming not implemented for method: {method}"
@@ -360,6 +370,7 @@ class GrpcChannel(TransportChannel):
         self,
         stub: service_grpc.AdapterServiceStub,
         request: dict[str, Any],
+        release: Release | None = None,
     ) -> dict[str, Any]:
         """Write RPC (hub → spoke): dict → WriteRequest → WriteResponse → dict.
 
@@ -390,7 +401,8 @@ class GrpcChannel(TransportChannel):
             from forge_core.link.serialization import pydantic_to_proto
 
             try:
-                result["readback"] = pydantic_to_proto(read_record(response.readback))
+                readback = read_record(response.readback, release=release)
+                result["readback"] = pydantic_to_proto(readback)
             except Exception as not_read:  # any reason at all: the write stands as answered
                 result["readback_not_taken"] = cause(not_read)
         return result
@@ -441,6 +453,7 @@ class GrpcChannel(TransportChannel):
         self,
         stub: service_grpc.AdapterServiceStub,
         request: dict[str, Any],
+        release: Release | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         from forge_core.link.serialization import pydantic_to_proto
 
@@ -454,13 +467,21 @@ class GrpcChannel(TransportChannel):
             ts = dt_to_timestamp(request.get(field_name))
             if ts is not None:
                 getattr(proto_request, field_name).CopyFrom(ts)
-        async for message in stub.Backfill(proto_request, metadata=self.metadata):
-            yield pydantic_to_proto(read_record(message))
+        call = stub.Backfill(proto_request, metadata=self.metadata)
+        try:
+            async for message in call:
+                yield pydantic_to_proto(read_record(message, release=release))
+        finally:
+            # However the reading ends (a record refused, the caller satisfied, an error),
+            # the module's stream ends with it. Left open, the module goes on handing over
+            # records that nobody reads, until the connection's window is full (FB-428).
+            call.cancel()
 
     async def _call_collect(
         self,
         stub: service_grpc.AdapterServiceStub,
         request: dict[str, Any],
+        release: Release | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         from forge_core.link.serialization import pydantic_to_proto
 
@@ -469,13 +490,21 @@ class GrpcChannel(TransportChannel):
             session_id=request.get("session_id", ""),
             max_batch_size=int(request.get("max_batch_size") or 0),
         )
-        async for message in stub.Collect(proto_request, metadata=self.metadata):
-            yield pydantic_to_proto(read_record(message))
+        call = stub.Collect(proto_request, metadata=self.metadata)
+        try:
+            async for message in call:
+                yield pydantic_to_proto(read_record(message, release=release))
+        finally:
+            # However the reading ends (a record refused, the caller satisfied, an error),
+            # the module's stream ends with it. Left open, the module goes on handing over
+            # records that nobody reads, until the connection's window is full (FB-428).
+            call.cancel()
 
     async def _call_subscribe(
         self,
         stub: service_grpc.AdapterServiceStub,
         request: dict[str, Any],
+        release: Release | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         from forge_core.link.serialization import pydantic_to_proto
 
@@ -487,14 +516,20 @@ class GrpcChannel(TransportChannel):
             ),
             metadata=self.metadata,
         )
-        metadata = await call.initial_metadata()
-        subscription_id = ""
-        for key, value in metadata:
-            if key == "subscription-id":
-                subscription_id = value if isinstance(value, str) else value.decode()
-        yield {"subscription_id": subscription_id}
-        async for message in call:
-            yield pydantic_to_proto(read_record(message))
+        try:
+            metadata = await call.initial_metadata()
+            subscription_id = ""
+            for key, value in metadata:
+                if key == "subscription-id":
+                    subscription_id = value if isinstance(value, str) else value.decode()
+            yield {"subscription_id": subscription_id}
+            async for message in call:
+                yield pydantic_to_proto(read_record(message, release=release))
+        finally:
+            # However the reading ends (a record refused, the caller satisfied, an error),
+            # the module's stream ends with it. Left open, the module goes on handing over
+            # records that nobody reads, until the connection's window is full (FB-428).
+            call.cancel()
 
     async def _call_ingest(
         self,
@@ -523,9 +558,14 @@ class GrpcChannel(TransportChannel):
             # refusal the caller acts on, not a transport fault.
             if exc.code() == grpc.StatusCode.FAILED_PRECONDITION:
                 details = exc.details() or ""
-                cause = clock_refusal_cause(self._refusal_cause(exc.trailing_metadata()), details)
+                named = self._refusal_cause(exc.trailing_metadata())
+                cause = clock_refusal_cause(named, details)
                 if cause is not None:
                     raise ClockRefusedError(f"Ingest refused: {details}", cause=cause) from exc
+                if named == admission.VALUE_NOT_IN_RELEASE:
+                    # a record held a value the agreed release does not define (FB-428): the
+                    # same error the in-process door raises, so both ends read one cause
+                    raise ValueRefusedError(f"Ingest refused: {details}", cause=named) from exc
             raise
         logger.info(
             "Ingest RPC completed: %d records acknowledged",

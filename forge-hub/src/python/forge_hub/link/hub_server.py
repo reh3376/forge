@@ -23,7 +23,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from forge_core.clock import utc_now
 from forge_core.coerce import env_positive_int
@@ -46,6 +46,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from forge_core.agreement import Agreement
+    from forge_core.link.codes import NotInRelease
+    from forge_core.releases import Release
 
 logger = logging.getLogger(__name__)
 
@@ -488,6 +490,20 @@ class AdapterServiceServicer(ABC):
         return pydantic_to_proto(health)
 
     # ── Data plane ────────────────────────────────────────────────────────
+
+    def agreed_release(self, session_id: str | None) -> Release | None:
+        """The release the session's module agreed at Register, which every record of its
+        streams is held to (FB-428). This servicer keeps no agreement: None, and its doors read
+        records as before."""
+        del session_id
+        return None
+
+    async def refuse_value(self, session_id: str | None, not_in: NotInRelease) -> NoReturn:
+        """A record of the session's stream holds a value its agreed release does not define.
+        This servicer names no cause it was not agreed: the record is one it cannot read, as
+        before (FB-441)."""
+        del session_id
+        raise not_in
 
     async def receive_record(
         self,

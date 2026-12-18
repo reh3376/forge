@@ -37,7 +37,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
-from tests.contract_releases import approved_copy, derived_release, write_document
+from tests.contract_releases import (
+    FIRST_RELEASE,
+    approved_copy,
+    derived_release,
+    write_document,
+)
 
 from forge_core import c14n, contract, releases
 
@@ -429,8 +434,10 @@ def _reword(value: dict) -> None:
 def test_a_list_that_loses_a_value_or_its_meaning_is_not_an_addition(
     edit: Callable[[dict], None], found: str | None, tmp_path: Path
 ) -> None:
-    approved_copy(tmp_path)
-    derived_release(tmp_path, "1.1.0", change=_list_change("admission-refusals", edit))
+    approved_copy(tmp_path, FIRST_RELEASE)
+    derived_release(
+        tmp_path, "1.1.0", base=FIRST_RELEASE, change=_list_change("admission-refusals", edit)
+    )
     problems = gains.not_an_addition(tmp_path / "1.0.0", tmp_path / "1.1.0")
     assert (problems == []) is (found is None), problems
     assert found is None or any(found in problem for problem in problems), problems
@@ -478,8 +485,8 @@ def _proto_loses_a_field(folder: Path, document: dict) -> None:
 def test_a_release_that_drops_what_the_one_before_held_is_not_an_addition(
     change: Callable[[Path, dict], None], found: str, tmp_path: Path
 ) -> None:
-    approved_copy(tmp_path)
-    derived_release(tmp_path, "1.1.0", change=change)
+    approved_copy(tmp_path, FIRST_RELEASE)
+    derived_release(tmp_path, "1.1.0", base=FIRST_RELEASE, change=change)
     problems = gains.not_an_addition(tmp_path / "1.0.0", tmp_path / "1.1.0")
     assert any(found in problem for problem in problems), problems
 
@@ -487,8 +494,8 @@ def test_a_release_that_drops_what_the_one_before_held_is_not_an_addition(
 def test_a_new_major_is_not_held_to_the_one_before(tmp_path: Path) -> None:
     """A breaking change is a new package served beside the old (Q-2): 2.0.0 is not compared
     with 1.0.0. Here the reader refuses it for its package, which says forge.v1."""
-    approved_copy(tmp_path)
-    derived_release(tmp_path, "2.0.0", change=_uncarried)
+    approved_copy(tmp_path, FIRST_RELEASE)
+    derived_release(tmp_path, "2.0.0", base=FIRST_RELEASE, change=_uncarried)
     holding = releases.hold(tmp_path)
     (fault,) = holding.not_held
     assert fault.fault is releases.Fault.MAJOR_NOT_PACKAGE
@@ -511,24 +518,24 @@ def test_a_new_major_is_not_held_to_the_one_before(tmp_path: Path) -> None:
 def test_a_carried_field_that_is_not_a_string_field_of_the_proto_is_found(
     field: str, found: str, tmp_path: Path
 ) -> None:
-    approved_copy(tmp_path)
+    approved_copy(tmp_path, FIRST_RELEASE)
 
     def change(folder: Path, document: dict) -> None:
         document["carries"][0]["field"] = field
 
-    derived_release(tmp_path, "1.1.0", change=change)
+    derived_release(tmp_path, "1.1.0", base=FIRST_RELEASE, change=change)
     problems = gains.carried_field_problems(tmp_path / "1.1.0")
     assert any(found in problem for problem in problems), problems
     assert gains.carried_field_problems(tmp_path / "1.0.0") == []
 
 
 def test_a_list_no_field_carries_is_found(tmp_path: Path) -> None:
-    approved_copy(tmp_path)
+    approved_copy(tmp_path, FIRST_RELEASE)
 
     def change(folder: Path, document: dict) -> None:
         document["carries"] = [c for c in document["carries"] if c["list"] != "time-doubts"]
 
-    derived_release(tmp_path, "1.1.0", change=change)
+    derived_release(tmp_path, "1.1.0", base=FIRST_RELEASE, change=change)
     assert gains.carried_field_problems(tmp_path / "1.1.0") == [
         "1.1.0: names the list time-doubts, which no field carries"
     ]
@@ -591,8 +598,8 @@ def test_a_file_of_another_package_is_compared_and_is_a_problem(tmp_path: Path) 
     """The review's decoy: a field of a file whose package is not the release's changed its type
     between 1.1.0 and 1.2.0, and a text reading of the package hid it. Every file compiled from
     the release's folder is compared; a file of another package is itself a problem."""
-    approved_copy(tmp_path)
-    derived_release(tmp_path, "1.1.0", change=_with_decoy)
+    approved_copy(tmp_path, FIRST_RELEASE)
+    derived_release(tmp_path, "1.1.0", base=FIRST_RELEASE, change=_with_decoy)
     derived_release(tmp_path, "1.2.0", base="1.1.0", change=_decoy_retyped)
     lost = gains.not_an_addition(tmp_path / "1.1.0", tmp_path / "1.2.0")
     assert any("forgex.v1.Payload.note" in line and "type changed" in line for line in lost), lost

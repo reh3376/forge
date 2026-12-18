@@ -18,6 +18,9 @@ a module builds what it presents here, and a hub reads what was presented here.
   here, where its settings are read), its two specs as it read them at start
   (:func:`read_module_specs`), and the releases its SDK holds, read by the one reader
   (``forge_core.releases``) at each Register. It presents every release of its major it holds.
+  :meth:`Presentation.offer` gives what one Register presents with the releases it offered, from
+  the same one reading (:class:`Offer`): the module resolves the release the hub agrees among
+  them, and holds its records to it (FB-428).
 
 A value is compared as an exact string and never shown as it was spelled beyond a short ASCII
 form; status shows the held release's name.
@@ -300,20 +303,52 @@ def module_spec_paths(fxts: Path, module_id: str) -> tuple[Path, Path]:
     return (fxts / "facts" / f"{module_id}.facts.json", fxts / "fmts" / f"{module_id}.fmts.json")
 
 
-def raw_presentation(
-    *, instance_id: object, specs: ModuleSpecs, releases: ReleaseSource
-) -> dict[str, Any]:
-    """The agreement's fields as a Register carries them (the proto-dict form), with every
-    release of this major the releases source holds now. Not checked here: a hub checks them."""
+def _offered(releases: ReleaseSource) -> tuple[Release, ...]:
+    """The releases a module offers: the highest :data:`MAX_OFFERED` of this major the source
+    holds now, newest first, from one reading of it."""
     held = sorted(releases.hold().of_major(MAJOR), key=lambda r: r.version, reverse=True)
+    return tuple(held[:MAX_OFFERED])
+
+
+def _fields(
+    instance_id: object, specs: ModuleSpecs, offered: tuple[Release, ...]
+) -> dict[str, Any]:
     return {
-        # the highest MAX_OFFERED it holds, newest first
-        "releases": [release.wire() for release in held[:MAX_OFFERED]],
+        "releases": [release.wire() for release in offered],
         "kind": specs.kind,
         "instance_id": instance_id,
         "facts_spec_hash": specs.facts_spec_hash,
         "module_spec_hash": specs.module_spec_hash,
     }
+
+
+def raw_presentation(
+    *, instance_id: object, specs: ModuleSpecs, releases: ReleaseSource
+) -> dict[str, Any]:
+    """The agreement's fields as a Register carries them (the proto-dict form), with every
+    release of this major the releases source holds now. Not checked here: a hub checks them."""
+    return _fields(instance_id, specs, _offered(releases))
+
+
+@dataclass(frozen=True)
+class Offer:
+    """What one Register presents (``fields``, the proto-dict form) and the releases it offered,
+    as the module holds them, from the same one reading (FB-428): the module resolves the
+    release the hub agrees among these, so it holds its records to a release it read itself."""
+
+    fields: dict[str, Any]
+    releases: tuple[Release, ...]
+
+    def find(self, agreed: object) -> Release | None:
+        """The release offered whose name and hash are the agreed release's, compared as exact
+        strings; None for any other answer."""
+        if not isinstance(agreed, Mapping):
+            return None
+        name, release_hash = agreed.get("name"), agreed.get("hash")
+        return next(
+            (r for r in self.releases if r.name == name and r.hash == release_hash),
+            None,
+        )
 
 
 class Presentation:
@@ -339,11 +374,15 @@ class Presentation:
         self.specs = specs
         self.releases = releases if releases is not None else ReleaseSource()
 
+    def offer(self) -> Offer:
+        """What one Register presents, and the releases it offers, from one reading of what the
+        module holds now."""
+        offered = _offered(self.releases)
+        return Offer(fields=_fields(self.instance_id, self.specs, offered), releases=offered)
+
     def wire(self) -> dict[str, Any]:
         """The agreement's fields for one Register: the releases held now."""
-        return raw_presentation(
-            instance_id=self.instance_id, specs=self.specs, releases=self.releases
-        )
+        return self.offer().fields
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -363,6 +402,7 @@ __all__ = [
     "AgreementIncomplete",
     "ModuleSpecs",
     "ModuleSpecsUnreadable",
+    "Offer",
     "Offered",
     "Presentation",
     "Presented",

@@ -88,6 +88,7 @@ if TYPE_CHECKING:
     from datetime import datetime
     from pathlib import Path
 
+    from forge_core.link.codes import NotInRelease
     from forge_core.releases import Holding, Release
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,9 @@ class Door(StrEnum):
     WRITE = "write"
     #: records handed to the curation service, which stores what it curates (FB-256)
     CURATE = "curate"
+    #: a stream of an admitted module's session: no decision here, but a refusal of a value the
+    #: agreed release does not define is noted at it (``value-not-in-release``, FB-428)
+    INGEST = "ingest"
 
 
 def is_module_name(adapter_id: object) -> bool:
@@ -233,6 +237,20 @@ class Admission:
     at: datetime
     agreement: Agreement
     held: tuple[Release, ...] = ()
+
+    @property
+    def release(self) -> Release | None:
+        """The agreed release, as the hub held it when it decided: every door that reads this
+        module's records holds them to it (FB-428). None only for an admission built without the
+        releases it was decided on."""
+        return next(
+            (
+                held
+                for held in self.held
+                if held.name == self.agreement.release and held.hash == self.agreement.release_hash
+            ),
+            None,
+        )
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -387,18 +405,19 @@ class _Spec:
     approval: str
 
 
-def read_manifest(raw: object) -> AdapterManifest:
+def read_manifest(raw: object, *, release: Release | None = None) -> AdapterManifest:
     """A manifest as a Register carries it, decoded by the one reader (``forge_core.link.reader``,
-    FB-428): a ``forge.v1.AdapterManifest`` from the wire, or its in-process mapping; a manifest
-    model a door built in this process (the hosted module's) was validated when it was built and
-    is taken as it is. Raises ``ValueError`` (a validation error, and a coded value that is not
-    defined, such as an unset tier, among them), ``TypeError``, ``LookupError`` or
-    ``AttributeError`` when it does not decode; the decision names that ``manifest-unreadable``."""
+    FB-428) under the agreed release: a ``forge.v1.AdapterManifest`` from the wire, or its
+    in-process mapping; a manifest model a door built in this process (the hosted module's) was
+    validated when it was built and is held to the release as it is. Raises ``ValueError`` (a
+    validation error, and a coded value the release does not define, such as an unset tier,
+    among them), ``TypeError``, ``LookupError`` or ``AttributeError`` when it does not decode;
+    the decision names that ``manifest-unreadable``."""
     from forge_core.link import reader
 
     if isinstance(raw, AdapterManifest):
-        return raw
-    return reader.read_manifest(raw)
+        return reader.held_to(raw, release) if release is not None else raw
+    return reader.read_manifest(raw, release=release)
 
 
 #: What a manifest that does not decode raises (:func:`read_manifest`).
@@ -472,7 +491,7 @@ def decide(
             instance_id=instance,
         )
     try:
-        decoded = read_manifest(manifest)
+        decoded = read_manifest(manifest, release=release)
     except _UNDECODED as error:
         raise AdmissionRefused(
             causes.MANIFEST_UNREADABLE,
@@ -718,6 +737,29 @@ def _first_error(error: ValidationError) -> str:
     first = error.errors()[0]
     where = ".".join(str(part) for part in first.get("loc", ())) or "the section"
     return shown_text(f"{where}: {first.get('msg')}")
+
+
+def value_refused(
+    not_in: NotInRelease,
+    *,
+    adapter_id: str,
+    door: str,
+    instance_id: str | None,
+    release: Release,
+    then: str,
+) -> AdmissionRefused:
+    """A refusal ``value-not-in-release`` (FB-428): a record of an admitted module, at ``door``,
+    holds a value the release it agreed does not define. The detail names the field, the value as
+    shown, why, and what ``then`` happened. Made only where the release carries the cause; the
+    caller notes it."""
+    return AdmissionRefused(
+        causes.VALUE_NOT_IN_RELEASE,
+        f"{not_in.field} holds {not_in.shown}, which the agreed release {release.name} does not "
+        f"define ({not_in.why}); {then}",
+        adapter_id=adapter_id,
+        door=door,
+        instance_id=instance_id or None,
+    )
 
 
 def refusal_health(

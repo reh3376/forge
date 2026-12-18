@@ -239,7 +239,7 @@ class TestGrpcDataPlane:
             for r in records:
                 yield r
 
-        sent = await client.stream_records(record_stream())
+        sent = (await client.stream_records(record_stream())).sent
         assert sent == 5
 
         # Verify records arrived at the hub
@@ -267,7 +267,7 @@ class TestGrpcDataPlane:
             for r in records:
                 yield r
 
-        sent = await client.stream_records(record_stream())
+        sent = (await client.stream_records(record_stream())).sent
         assert sent == batch_size
 
         received = await servicer.drain_records(session_id)
@@ -288,7 +288,7 @@ class TestGrpcDataPlane:
             return
             yield
 
-        sent = await client.stream_records(empty_stream())
+        sent = (await client.stream_records(empty_stream())).sent
         assert sent == 0
 
     async def test_record_value_types(
@@ -332,7 +332,7 @@ class TestGrpcDataPlane:
             for r in records:
                 yield r
 
-        sent = await client.stream_records(record_stream())
+        sent = (await client.stream_records(record_stream())).sent
         assert sent == len(test_cases)
 
         received = await servicer.drain_records(session_id)

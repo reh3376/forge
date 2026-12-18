@@ -123,7 +123,7 @@ class TestSpokeClientStreaming:
             for _ in range(5):
                 yield sample_record
 
-        count = await client.stream_records(_gen())
+        count = (await client.stream_records(_gen())).sent
         assert count == 5
         assert client.records_sent == 5
 
@@ -144,7 +144,7 @@ class TestSpokeClientStreaming:
             return
             yield
 
-        count = await client.stream_records(_gen())
+        count = (await client.stream_records(_gen())).sent
         assert count == 0
 
     async def test_stream_before_register_raises(

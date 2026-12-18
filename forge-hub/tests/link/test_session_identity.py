@@ -542,7 +542,7 @@ async def test_the_in_process_link_answers_a_stream_only_once_it_is_stored() -> 
         for tag in ("mes.a", "mes.b"):
             yield _rec(tag)
 
-    assert await client.stream_records(records()) == 2
+    assert (await client.stream_records(records())).sent == 2
     assert sorted(r.source.tag_path for r in store.records) == ["mes.a", "mes.b"]
 
 

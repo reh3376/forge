@@ -1,0 +1,59 @@
+{
+  "spec_version": "0.2.0",
+  "list": "time-doubts",
+  "title": "Why a value's time is not reliable for sequence",
+  "description": "The reason a record gives when its time is marked not reliable (the proto's TimeQuality.doubt). A record carries one of these exactly when it is so marked, and no other code: a module and its hub agree the list's version when the module registers (the owner, 2026-12-02: \"There should be NO unknown reasons. The reasons should be defined in the FxTS spec version\"; FB-420, docs/decisions/unreliable-data-alerts.md §8). A new reason is a release of this list.",
+  "entries": [
+    {
+      "id": "moved",
+      "description": "The clock that stamped the value moved between the two readings of it either side of the value: it was set, slewed or misread, so its offset at the value's moment is not known."
+    },
+    {
+      "id": "repeated",
+      "description": "The clock was set back and repeated the stamp's time, so the stamp names two moments."
+    },
+    {
+      "id": "too-wide",
+      "description": "The two readings either side of the value agree, but the margin they leave is wider than the clock's declared class allows."
+    },
+    {
+      "id": "after-arrival",
+      "description": "The stamp puts the value after the moment it reached Forge: it was not made by the clock that was read."
+    },
+    {
+      "id": "other-clock",
+      "description": "The value's source stamp and its server's stamp show that another clock stamped it than the one read (a server that relays a device's stamps)."
+    },
+    {
+      "id": "clock-unreadable",
+      "description": "The value was let go because the clock that stamped it could not be read after it."
+    },
+    {
+      "id": "before-readings",
+      "description": "The value was stamped before the first reading of its clock that Forge holds, so nothing brackets it. Every tag's standing value at each start of a module is one."
+    },
+    {
+      "id": "room-full",
+      "description": "The module let the value go before the clock's next reading because its waiting room was full."
+    },
+    {
+      "id": "module-stopped",
+      "description": "The module let the value go before the clock's next reading because the module was stopping."
+    },
+    {
+      "id": "collected-early",
+      "description": "The value was asked for by a collect before the clock's next reading."
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": null,
+    "change_history": [],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "8829ad8ed525ed5d15b1c131b670cbe1932206007fd2e8d29f2d8a1cad50921d",
+    "schema_version": "0.2.0",
+    "schema_hash": "25f1ba6351ab9ce6d18bee66ae560353917e5ee1b9baed8d24c93ba122040f20",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-04T15:59:56Z"
+  }
+}

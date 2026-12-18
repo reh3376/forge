@@ -27,7 +27,7 @@ description: "Check a change to how a contract release is held and how it is mad
 | `forge-hub/src/python/forge_hub/cli/governance.py` | `cut_release` (worked out whole, read in a folder of its own, written only when it would stand; an approved release's frozen list refreshed only from an approved copy of the named hash), `release_goal`, `contract_release`, `release_authoring_problems` (the gate's line, NOT RUN without the compiler), the release in `spec_files`, `schema_dir_of`, `describe`, `schema_rows`, `gate_problems`, `validate_spec`, `visible_approver` and `approve` (the authoring checks on a release) |
 | `forge-core/src/python/forge_core/fxts/locations.py` | the kinds `contract-release`, `frozen-proto`, `frozen-list` and the `releases` schema rules (the closed set is `verify-fxts-kinds`'s) |
 
-**Sync commit:** `dda9d9d6` (2026-12-13, FB-164's first part, PR 247: the release kind, the reader, the authoring checks and release 1.0.0 are new; with the fixes of the review of 468c8ba1). See what changed since:
+**Sync commit:** `dda9d9d6` (2026-12-13, FB-164's first part, PR 247: the release kind, the reader, the authoring checks and release 1.0.0 are new; with the fixes of the review of 468c8ba1). Checked again with FB-428's second part (this change, to be replaced by its commit): the tree holds two releases, 1.0.0 and 1.1.0 (1.1.0 drafted for FB-428: its proto files are 1.0.0's and `admission-refusals` gains `value-not-in-release`; the owner approved it and that list's new hash on 2026-12-17); law 4's check of the real releases runs on the pair, and the working tree is held to 1.1.0, the newest. The tests reach releases through `tests/contract_releases.py`, which now copies every release of the tree (a hub or module that holds 1.0.0 alone is still made, by name); the tests that derived a scratch "1.1.0" from the tree's 1.0.0 now name 1.0.0 as the base, or derive 1.2.0 from the newest. No promise changes (`149 passed`). See what changed since:
 
 ```bash
 git log --oneline <sync>..HEAD -- forge-core/src/python/forge_core/releases.py forge-core/src/python/forge_core/release_authoring.py forge-core/contract/releases forge-core/contract/proto forge-hub/src/python/forge_hub/cli/governance.py forge-core/docs/fxts/forge-contract-release-v1.md
@@ -41,7 +41,7 @@ If that prints commits you did not check, read "When the code changes on purpose
 uv run pytest forge-core/tests/releases forge-hub/tests/cli/test_contract_release.py -q
 ```
 
-About twenty seconds; nothing beyond the locked dependencies (`grpcio-tools` from the dev extra compiles the frozen proto files), and no running service. The expected result at the sync commit is `140 passed, 1 failed`: `test_working_tree.py::test_the_trees_release_is_held` fails until the owner has approved the releases schema, every list release 1.0.0 names and release 1.0.0 itself, and passes afterwards with no change.
+About twenty seconds; nothing beyond the locked dependencies (`grpcio-tools` from the dev extra compiles the frozen proto files), and no running service. The expected result is `149 passed`. `test_working_tree.py::test_the_trees_release_is_held` fails while the tree's newest release, or a list it names with a new hash, is not yet approved by the owner, and passes afterwards with no change.0.0 until 2026-12-13, at `140 passed, 1 failed`).
 
 ## What it does
 
@@ -84,6 +84,6 @@ A finding is reported with its counterexample and written to `BACKLOG.md`. The c
 ## What it does not cover
 
 - **Law 4 at run time.** A hub or module image carries no proto compiler and makes no addition check: it holds a release to the bytes law 4's check saw when the release was made and approved.
-- **Whether a coded value on the wire is one of the agreed release's** (FB-428): a held release says which values each field carries (`Release.carried`); refusing a value outside them where it enters is not built.
+- **Whether a coded value on the wire is one of the agreed release's**: a held release says which values each field carries (`Release.carried`); holding each value to them at every door, on both sides, is `verify-coded-values`' (FB-428).
 - **Go.** No Go reader of a release exists; a Go module will hold releases by the same rule when the Go SDK is built.
 - **Signed approvals**: a release's approval is its integrity block until FB-486.

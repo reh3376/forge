@@ -244,6 +244,7 @@ DISAGREE = [
     (_ends(hub_end={"clock_state": "REFUSED"}), "holds forge-ot's clock as REFUSED"),
     (_ends(hub_end={"last_error": "boom"}), "last error for the session: boom"),
     (_ends(dropped_full=7), "dropped 7 records for want of room"),
+    (_ends(withheld=3), "withheld 3 records its agreement could not carry"),
     (_ends(link={"waiting": 4000}), "4000 records wait on forge-ot's link"),
 ]
 

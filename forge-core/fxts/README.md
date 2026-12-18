@@ -10,7 +10,7 @@ carries a hash, and only the owner approves one.
 
 | List | What it is | Entries | Format | State | Hash | Approved by |
 |---|---|---|---|---|---|---|
-| [`admission-refusals`](../contract/lists/admission-refusals.list.json) | Why a hub refuses to admit a module | 18 | 0.2.0 | approved | `15d877e1d5a5` | reh3376 |
+| [`admission-refusals`](../contract/lists/admission-refusals.list.json) | Why a hub refuses to admit a module | 19 | 0.2.0 | approved | `1021284ee6d9` | reh3376 |
 | [`application-protocols`](../contract/lists/application-protocols.list.json) | Application-side protocols | 7 | 0.2.0 | approved | `290d54d1d329` | reh3376 |
 | [`approval-meanings`](../contract/lists/approval-meanings.list.json) | What a signed approval means | 4 | 0.2.0 | approved | `6100eaafac22` | reh3376 |
 | [`approval-refusals`](../contract/lists/approval-refusals.list.json) | Why a signed approval does not count | 42 | 0.2.0 | approved | `f130d1ff832d` | reh3376 |

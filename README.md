@@ -151,7 +151,7 @@ cd forge
 # Install from the lock file (dev and ot extras); the same command CI and the image run
 uv sync --locked --extra dev --extra ot
 
-# The whole Python suite: tests/, forge-core/tests and forge-hub/tests, about six and a half minutes
+# The whole Python suite: tests/, forge-core/tests and forge-hub/tests, about nine and a half minutes
 uv run pytest -q -rsx
 
 # Lint and format checks; both block CI

@@ -10,9 +10,12 @@ anything else is refused with :class:`CodeNotDefined`, which names the field and
 came. The proto form gives a number; the dict form may give anything, and only an ``int`` that is
 not a ``bool`` is a code's number (the value checked is the value acted on).
 
-The members are read from the generated descriptors, which equal the newest contract release
-(``test_working_tree.py``); a release that adds a member is caught by ``test_coded_fields.py``
-until the members are read by release (FB-428's second part).
+The members are read from the generated descriptors, which every contract release in the tree
+equals (``test_coded_fields.py``); a release that adds a member is caught there, and enum values
+are then read by release before it is cut. A value a release carries by a governed list is held to
+that list by the reader (``forge_core.link.reader.held_to``); both kinds of refusal are a
+:class:`NotInRelease`, and a hub names one ``value-not-in-release`` to a module whose agreed
+release carries that cause (FB-428's second part).
 
 This module imports nothing of the link, so both converters and the reader take it in without a
 cycle.
@@ -31,6 +34,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from google.protobuf.descriptor import EnumDescriptor
+
+    from forge_core.releases import Release
 
 #: How long a value may be shown in a refusal: a longer one is cut, and its length is said.
 SHOWN = 120
@@ -53,20 +58,70 @@ def shown(value: object) -> str:
     return text if len(text) <= SHOWN else f"{text[:SHOWN]}... ({len(text)} characters)"
 
 
-class CodeNotDefined(ValueError):  # noqa: N818  (it names what is wrong: a code not defined)
-    """A coded value that is not one of its enum's defined members: unset (the zero member), a
-    number no member names, an absent key, or not a number at all.
+class NotInRelease(ValueError):  # noqa: N818  (it names what is wrong: a value not in the release)
+    """A coded value the contract release does not define (FB-428): a code no member of its enum
+    names (:class:`CodeNotDefined`), or a value of a field the release carries by a governed list
+    that is not in that list. It names the field as ``forge.v1.<Message>.<field>``, the value as
+    it came (cut short, in ASCII) and why.
 
-    A ``ValueError``, so every door that cannot read a record or a manifest takes it as it takes
-    any other value it cannot read: the hub's admission names it ``manifest-unreadable``, the
-    in-process door skips the record and counts it, and the gRPC door ends the stream (FB-441).
+    A ``ValueError``, so a door that cannot read a record or a manifest takes it as it takes any
+    other value it cannot read; a door whose session's agreed release carries the cause
+    ``value-not-in-release`` refuses the stream under it (the hub's Ingest door).
     """
 
-    def __init__(self, field: str, value: str, why: str) -> None:
+    def __init__(self, field: str, value: str, why: str, *, message: str | None = None) -> None:
         self.field = field  #: the field, as ``forge.v1.<Message>.<field>``
         self.shown = value  #: the value as it came, cut short, in ASCII
         self.why = why
-        super().__init__(f"{field} is not a defined code: {value} ({why})")
+        super().__init__(
+            message or f"{field} holds a value the release does not define: {value} ({why})"
+        )
+
+
+class CodeNotDefined(NotInRelease):
+    """A coded value that is not one of its enum's defined members: unset (the zero member), a
+    number no member names, an absent key, or not a number at all. A code no member names is a
+    value no release defines, so it is a :class:`NotInRelease`.
+
+    A ``ValueError``, so every door that cannot read a record or a manifest takes it as it takes
+    any other value it cannot read: the hub's admission names it ``manifest-unreadable``, the
+    in-process door skips the record and counts it, and the gRPC door ends the stream (FB-441),
+    unless the session's agreed release carries ``value-not-in-release``.
+    """
+
+    def __init__(self, field: str, value: str, why: str) -> None:
+        super().__init__(
+            field, value, why, message=f"{field} is not a defined code: {value} ({why})"
+        )
+
+
+#: The coded field whose values are the causes a hub names when it refuses (the Register answer's
+#: ``cause``): a cause is told to a module only when its agreed release carries it here.
+CAUSE_FIELD = "forge.v1.RegisterResponse.cause"
+
+
+def carries_cause(release: Release | None, cause: str) -> bool:
+    """Whether a session agreed on ``release`` may be told ``cause``: the release carries it
+    among the values of :data:`CAUSE_FIELD`. Read from the release, never named in code; no
+    release, no cause."""
+    return release is not None and cause in (release.carried(CAUSE_FIELD) or ())
+
+
+class ValueRefusedError(RuntimeError):
+    """The hub refused a stream because a record of it holds a coded value the agreed release
+    does not define (FB-428): ``cause`` is ``value-not-in-release``, as the governed list
+    ``admission-refusals`` names it, and ``field`` and ``shown`` say which value. Both ends know
+    it: the hub raises it at the in-process door, and the module's gRPC channel raises it for the
+    trailer that names the cause. A module that meets it did not keep its agreement: it says
+    goodbye and stops (the cause's reaction, ``stop``)."""
+
+    def __init__(
+        self, message: str, *, cause: str, field: str | None = None, shown: str | None = None
+    ) -> None:
+        super().__init__(message)
+        self.cause = cause
+        self.field = field
+        self.shown = shown
 
 
 def _prefix(enum: EnumDescriptor) -> str:

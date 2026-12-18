@@ -311,6 +311,13 @@ def link_differences(get: Get) -> Look:
         found.append(f"the hub's last error for the session: {session['last_error']}")
     if after.get("dropped_full"):
         found.append(f"forge-ot's link dropped {after['dropped_full']} records for want of room")
+    if after.get("withheld"):
+        # an honest module holds no value outside its agreement: a record its link withheld is a
+        # fault of the module or of the release it agreed (FB-428), never part of a good run
+        found.append(
+            f"forge-ot's link withheld {after['withheld']} records its agreement could not "
+            f"carry: {after.get('last_withheld')}"
+        )
     if after["waiting"] > LINK_BATCH:
         found.append(
             f"{after['waiting']} records wait on forge-ot's link: a link that keeps up holds "

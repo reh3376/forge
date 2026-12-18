@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from tests.contract_releases import (
+    FIRST_RELEASE,
     approve_in_place,
     approved_copy,
     derived_release,
@@ -186,8 +187,8 @@ def test_approving_a_release_runs_the_checks_of_making_one(
 ) -> None:
     pytest.importorskip("grpc_tools", reason="grpcio-tools is in the dev extra")
     where = tmp_path / "releases"
-    approved_copy(where)
-    derived_release(where, "1.1.0", change=change, approved=False)
+    approved_copy(where, FIRST_RELEASE)
+    derived_release(where, "1.1.0", base=FIRST_RELEASE, change=change, approved=False)
     document = where / "1.1.0" / releases.DOCUMENT
     result = CliRunner().invoke(app, ["governance", "approve", str(document), "--by", "owner"])
     assert result.exit_code == 1, result.output
@@ -202,8 +203,8 @@ def test_approving_a_release_is_refused_where_its_checks_cannot_run(
     import importlib.util
 
     where = tmp_path / "releases"
-    approved_copy(where)
-    derived_release(where, "1.1.0", approved=False)
+    approved_copy(where, FIRST_RELEASE)
+    derived_release(where, "1.1.0", base=FIRST_RELEASE, approved=False)
     real = importlib.util.find_spec
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name, *a: None if name == "grpc_tools" else real(name)
@@ -218,8 +219,8 @@ def test_approving_a_release_is_refused_where_its_checks_cannot_run(
 def test_a_release_that_passes_its_checks_is_approved(tmp_path: Path) -> None:
     pytest.importorskip("grpc_tools", reason="grpcio-tools is in the dev extra")
     where = tmp_path / "releases"
-    approved_copy(where)
-    derived_release(where, "1.1.0", approved=False)
+    approved_copy(where, FIRST_RELEASE)
+    derived_release(where, "1.1.0", base=FIRST_RELEASE, approved=False)
     document = where / "1.1.0" / releases.DOCUMENT
     result = CliRunner().invoke(app, ["governance", "approve", str(document), "--by", "owner"])
     assert result.exit_code == 0, result.output
@@ -340,9 +341,7 @@ def test_the_gate_runs_the_authoring_checks_and_says_when_they_did_not_run(
     def change(folder: Path, document: dict) -> None:
         document["carries"] = document["carries"][:1]  # admission-refusals no longer carried
 
-    from tests.contract_releases import derived_release
-
-    derived_release(where, "1.1.0", change=change, approved=False)
+    derived_release(where, "1.1.0", base="1.0.0", change=change, approved=False)
     found = governance.release_authoring_problems(where)
     assert any("no longer carries forge.v1.RegisterResponse.cause" in p for p in found), found
     assert any("which no field carries" in p for p in found), found

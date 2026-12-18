@@ -70,7 +70,7 @@ from tests.admission_specs import (
     real_spec,
     running,
 )
-from tests.contract_releases import releases_for_tests, tree_release, write_document
+from tests.contract_releases import offer_of, releases_for_tests, tree_release, write_document
 from tests.samples import REPO_ROOT
 
 from forge_core import admission as causes
@@ -108,6 +108,7 @@ if TYPE_CHECKING:
 
     from fastapi import FastAPI
 
+    from forge_core.agreement import Offer
     from forge_hub.api.registry import AdapterRegistry
 
 FACTS, FMTS = "facts", "fmts"
@@ -552,6 +553,9 @@ class Raw:
 
     def wire(self) -> dict[str, Any]:
         return copy.deepcopy(self.fields)
+
+    def offer(self) -> Offer:
+        return offer_of(self.wire())
 
 
 def presented_for(name: str, folder: Path) -> dict[str, Any]:
@@ -1049,6 +1053,82 @@ async def run_kit(folder: Path) -> dict[str, Seen]:
     return seen
 
 
+async def run_ingest(restored: bool, folder: Path, monkeypatch) -> dict[str, Seen]:
+    """The Ingest door (FB-428): each state's module registers at the app's own link server, as
+    its SDK presents it; an admitted one then streams, past its link, a good record and one whose
+    quality is not set, which the release it agreed does not define. What the door named in the
+    trailer, what it stored and what it kept are judged with the rest."""
+    import grpc
+
+    from forge_core.clock import utc_now
+    from forge_core.link.proto_bridge import contextual_record_to_proto
+    from forge_core.link.serialization import spoke_time_to_headers
+    from forge_core.models.adapter import SpokeTime
+    from forge_core.proto_gen.forge.v1 import adapter_service_pb2_grpc as service_grpc
+
+    _env(monkeypatch, FORGE_GRPC_ENABLED="true", FORGE_GRPC_PORT="0")
+    sink = InMemoryRecordSink()
+    store = restored_store(NAMES) if restored else InMemoryAdapterRegistryStore()
+    app = create_app(
+        storage_config=StorageConfig(),
+        ingest_pipeline=IngestPipeline(fallback_sink=sink),
+        adapter_registry_store=store,
+        spec_source=SpecSource(folder),
+        release_source=releases_for_tests(),
+    )
+    registry: AdapterRegistry = app.state.adapter_registry
+    seen: dict[str, Seen] = {}
+    async with running(app):
+        port = app.state.grpc_server.port
+        for name in NAMES:
+            manifest = manifest_for(name)
+            channel = GrpcChannel(f"localhost:{port}")
+            await channel.connect()
+            client = SpokeClient(channel=channel, presenting=Raw(presented_for(name, folder)))  # type: ignore[arg-type]
+            cause = None
+            try:
+                session = await client.register(manifest)
+                await client.configure({})
+                await client.start()
+            except RegistrationRefusedError as refused:
+                cause = refused.cause
+            else:
+                good = contextual_record_to_proto(a_record(manifest, 1))
+                unset = contextual_record_to_proto(a_record(manifest, 2))
+                unset.value.quality = 0
+                now = utc_now()
+                reading = SpokeTime(
+                    transmit_time=now,
+                    offset_seconds=0.001,
+                    round_trip_seconds=0.001,
+                    measured_at=now,
+                )
+                headers = [
+                    ("x-forge-adapter-id", manifest.adapter_id),
+                    ("x-forge-session-id", session),
+                    *spoke_time_to_headers(reading),
+                ]
+
+                async def stream(records=(good, unset)):  # type: ignore[no-untyped-def]
+                    for record in records:
+                        yield record
+
+                async with grpc.aio.insecure_channel(f"localhost:{port}") as raw:
+                    try:
+                        await service_grpc.AdapterServiceStub(raw).Ingest(
+                            stream(), metadata=headers, timeout=10
+                        )
+                    except grpc.aio.AioRpcError as ended:
+                        trailer = dict(ended.trailing_metadata() or ())
+                        cause = str(trailer.get("x-forge-refusal-cause", ended.code().name))
+            finally:
+                await channel.close()
+            result = _seen_on(registry, manifest.adapter_id, sink)
+            result.cause = cause
+            seen[name] = result
+    return seen
+
+
 # ---------------------------------------------------------------------------
 # The laws, door by door
 # ---------------------------------------------------------------------------
@@ -1061,6 +1141,8 @@ DOOR_RUNS = [
     *((Door.GRPC_REGISTER, False, restored) for restored in (False, True)),
     *((Door.HOSTED_MOUNT, False, restored) for restored in (False, True)),
     ("kit", False, False),
+    # the Ingest door, after the module's own gRPC Register (FB-428)
+    *((Door.INGEST, True, restored) for restored in (False, True)),
     *(
         (door, first, restored)
         for door in ASKING
@@ -1087,6 +1169,9 @@ def judge(
             want_cause = decided[0] if decided else None
         del want
         where = f"{door} first={registers_first} restored={restored} {name}"
+        if door == Door.INGEST:
+            wrong += _judge_ingest(where, got, decided, admitted)
+            continue
         # L1: in the registry, and records of it taken, only with an admission in this process
         if got.in_registry != admitted:
             wrong.append(f"{where}: in the registry {got.in_registry}, admitted {admitted}")
@@ -1155,6 +1240,35 @@ def judge(
     return wrong
 
 
+def _judge_ingest(
+    where: str, got: Seen, decided: tuple[str, str | None] | None, admitted: bool
+) -> list[str]:
+    """The Ingest door (FB-428): an admitted module's stream that holds a value its agreed
+    release does not define is refused ``value-not-in-release`` in the trailer, nothing of it is
+    stored, and the refusal is counted, kept at the door ``ingest`` and on the module's health; a
+    module refused at its Register has no session to stream on, and nothing of it is taken."""
+    wrong: list[str] = []
+    value = causes.VALUE_NOT_IN_RELEASE
+    want = value if admitted else (decided[0] if decided else None)
+    door = "ingest" if admitted else "grpc-register"
+    if got.in_registry != admitted:
+        wrong.append(f"{where}: in the registry {got.in_registry}, admitted {admitted}")
+    if got.records:
+        wrong.append(f"{where}: {got.records} record(s) of a refused stream stored")
+    if got.cause != want:
+        wrong.append(f"{where}: refused {got.cause!r}, the door says {want!r}")
+    if got.refusals != {want: 1}:
+        wrong.append(f"{where}: counted {got.refusals}, refused {{{want!r}: 1}}")
+    if got.last is None or (got.last.cause, got.last.door) != (want, door):
+        wrong.append(f"{where}: kept {got.last}, refused {want} at {door}")
+    health = got.health
+    if health is None or health.refusals.get(want) != 1:
+        wrong.append(f"{where}: its health shows {health and health.refusals}")
+    elif not str(health.last_refusal).startswith(f"{want}:"):
+        wrong.append(f"{where}: its health's last refusal is {health.last_refusal!r}")
+    return wrong
+
+
 def _module_of(name: str) -> Module:
     _, faults, variant = next(row for row in STATES if row[0] == name)
     return state(ident(name), faults, variant)
@@ -1176,6 +1290,8 @@ async def test_every_door(
         seen = {name: await run_mount(name, restored, folder, monkeypatch) for name in NAMES}
     elif door == "kit":
         seen = await run_kit(folder)
+    elif door == Door.INGEST:
+        seen = await run_ingest(restored, folder, monkeypatch)
     else:
         seen = await run_rest(door, registers_first, restored, folder, monkeypatch)
     wrong = judge(door, registers_first, restored, seen, folder)
@@ -1184,13 +1300,17 @@ async def test_every_door(
 
 
 def test_the_bounds() -> None:
-    """What the check covers, counted: every cause of the list but not-admitted is reached by a
-    fault, every door of the hub by a run, every field of the agreement by a fault that leaves it
-    out and one that spells it wrong, and the one fault a module's SDK cannot send (a manifest
-    that does not decode) by law 5's raw sender and by the decision."""
+    """What the check covers, counted: every cause of the decision is reached by a fault; the two
+    causes named at a request and not by the decision (value-not-in-release at the Ingest door,
+    FB-428, and not-admitted at the asking doors) by the door runs; every door of the hub by a
+    run; every field of the agreement by a fault that leaves it out and one that spells it wrong;
+    and the one fault a module's SDK cannot send (a manifest that does not decode) by law 5's raw
+    sender and by the decision."""
     reached = {fault.cause for fault in FAULTS}
-    assert reached == set(causes.CAUSES[:-1])
+    assert causes.CAUSES[-2:] == (causes.VALUE_NOT_IN_RELEASE, causes.NOT_ADMITTED)
+    assert reached == set(causes.CAUSES[:-2])
     assert {door for door, _, _ in DOOR_RUNS} == {*Door, "kit"}
+    assert {door for door, _, _ in DOOR_RUNS if door == Door.INGEST} == {Door.INGEST}
     raw = [fault for fault in FAULTS if fault.raw]
     assert [fault.cause for fault in raw] == [causes.MANIFEST_UNREADABLE]
     assert len(STATES) == 3 + len(FAULTS) - len(raw)
@@ -1213,11 +1333,12 @@ LAW_1_NAMES = ("1.0.0", "1.1.0", "1.2.0")
 @pytest.fixture(scope="module")
 def law_1_releases(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """Every subset of three approved releases, each a folder a hub holds; the offers."""
-    from tests.contract_releases import approved_copy, derived_release
+    from tests.contract_releases import TREE_RELEASES, approved_releases, derived_release
 
     base = tmp_path_factory.mktemp("law1-all")
-    approved_copy(base)
-    derived_release(base, "1.1.0")
+    # the tree's two releases, and a third derived from the newest
+    assert LAW_1_NAMES[:2] == TREE_RELEASES
+    approved_releases(base)
     derived_release(base, "1.2.0")
     hashes = {r.name: r.hash for r in releases.hold(base).held}
     assert sorted(hashes) == list(LAW_1_NAMES)
@@ -1463,11 +1584,11 @@ def test_law_2_a_new_kind_is_admitted_by_a_release_that_carries_it_and_no_code(
 
     gains = tmp_path / "gains" / "releases"
     approved_copy(gains)
-    derived_release(gains, "1.1.0", change=_gains_a_kind("robot-cell"))
+    derived_release(gains, "1.2.0", change=_gains_a_kind("robot-cell"))
     source = releases.ReleaseSource(gains)
-    assert [r.name for r in source.hold().held] == ["1.0.0", "1.1.0"]
+    assert [r.name for r in source.hold().held] == ["1.1.0", "1.2.0"]
     admission = admit_presenting(Admissions(specs, releases=source), manifest)
-    assert admission.agreement.release == "1.1.0"
+    assert admission.agreement.release == "1.2.0"
     assert admission.agreement.kind == "robot-cell"
 
 

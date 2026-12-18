@@ -14,9 +14,10 @@ import pytest
 
 from forge_core import admission
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError
+from forge_core.link.codes import ValueRefusedError
 from forge_core.link.module_link import LinkState, LinkTimeoutError, ModuleLink, refusal_cause
 from forge_core.link.session_label import label
-from forge_core.link.spoke_client import RegistrationRefusedError
+from forge_core.link.spoke_client import RegistrationRefusedError, Streamed
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -85,14 +86,15 @@ class Client:
 
     async def stop(self, graceful: bool = True) -> int:
         self.hub.calls.append("stop")
+        await self.hub.next("stop")
         return 0
 
-    async def stream_records(self, records: AsyncIterator[Any]) -> int:
+    async def stream_records(self, records: AsyncIterator[Any]) -> Streamed:
         batch = [record async for record in records]
         self.hub.calls.append(f"stream {batch}")
         await self.hub.next("stream")
         self.hub.delivered += batch
-        return len(batch)
+        return Streamed(sent=len(batch))
 
 
 async def _at_once(_: float) -> None:
@@ -578,3 +580,102 @@ def test_the_hubs_cause_is_read_from_whatever_carried_the_refusal() -> None:
     assert refusal_cause(refused) == "CLOCK_UNMEASURED"
     assert refusal_cause(ConnectionError("no route")) is None
     assert LinkState.LINKED.value == "linked"
+
+
+# -- a stop met while a session is open (FB-428) ------------------------------------------------
+
+VALUE_NOT_IN_RELEASE = "value-not-in-release"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("carried", ["in process", "over gRPC"])
+async def test_a_stream_refused_for_a_value_says_goodbye_and_stops(carried: str) -> None:
+    """D-15 T-8: a module that stops says goodbye. The hub refused a stream under
+    ``value-not-in-release``, whose reaction is ``stop``, while the session is open: the link
+    says goodbye, so the hub ends the session and the admission; it holds no session and shows
+    no agreement while it waits for an operator; the refused batch is back in the outbox; and
+    ``close`` afterwards sends no second goodbye."""
+    hub = Hub()
+    refused: Exception = (
+        ValueRefusedError(f"{VALUE_NOT_IN_RELEASE}: why", cause=VALUE_NOT_IN_RELEASE)
+        if carried == "in process"
+        else HubRefusedError(VALUE_NOT_IN_RELEASE)
+    )
+    hub.answers["stream"] = [refused]
+    link = _link(hub, batch_size=2)
+    for record in (1, 2, 3):
+        link.offer(record)
+    await asyncio.wait_for(link.run(), 2)  # it ends by itself
+    status = link.status()
+    assert hub.calls == ["register", "configure", "start", "stream [1, 2]", "stop"]
+    assert (status["state"], status["refusal_cause"], status["waits_for_operator"]) == (
+        "refused",
+        VALUE_NOT_IN_RELEASE,
+        True,
+    )
+    assert status["reaction"] == admission.STOP
+    assert status["session"] is None and status["agreed"] is None and status["held_to"] is None
+    assert (status["waiting"], status["sent"], status["withheld"], status["failures"]) == (
+        3,
+        0,
+        0,
+        1,
+    )
+    await link.close(drain_seconds=0)
+    assert hub.calls.count("stop") == 1  # no second goodbye
+    assert link.status()["state"] == "closed" and link.status()["waiting"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_goodbye_that_cannot_be_delivered_changes_nothing_else() -> None:
+    hub = Hub()
+    hub.answers["stream"] = [ValueRefusedError("refused", cause=VALUE_NOT_IN_RELEASE)]
+    client = None
+
+    def failing_client() -> Client:
+        nonlocal client
+        client = Client(hub)
+
+        async def stop(graceful: bool = True) -> int:
+            hub.calls.append("stop")
+            raise ConnectionError("the hub cannot be reached")
+
+        client.stop = stop  # type: ignore[method-assign]
+        return client
+
+    link = ModuleLink(MANIFEST, None, client=failing_client, pause=_at_once, keepalive_seconds=3600)
+    link.offer(1)
+    await asyncio.wait_for(link.run(), 2)
+    status = link.status()
+    assert hub.calls[-1] == "stop" and status["waits_for_operator"] is True
+    assert status["session"] is None and status["waiting"] == 1
+    await link.close(drain_seconds=0)
+    assert hub.calls.count("stop") == 1
+
+
+def test_the_value_refusal_is_read_the_same_in_process_and_over_grpc() -> None:
+    in_process = ValueRefusedError("refused", cause=VALUE_NOT_IN_RELEASE)
+    assert refusal_cause(in_process) == refusal_cause(HubRefusedError(VALUE_NOT_IN_RELEASE))
+    assert refusal_cause(in_process) == VALUE_NOT_IN_RELEASE
+    assert admission.stops(VALUE_NOT_IN_RELEASE)
+
+
+@pytest.mark.asyncio
+async def test_a_close_while_the_goodbye_is_out_sends_no_second_goodbye() -> None:
+    """Found by the gate-2 review: the link kept its session until the hub had answered the
+    goodbye, so a module its operator stopped in that moment said goodbye a second time. The
+    link holds no session from the moment it says goodbye."""
+    hub = Hub()
+    answered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    hub.answers["stream"] = [HubRefusedError(VALUE_NOT_IN_RELEASE)]
+    hub.answers["stop"] = [answered]  # the hub answers the goodbye when the test says
+    link = _link(hub, batch_size=2)
+    link.offer(1)
+    ended = asyncio.create_task(link.run())
+    await _until(lambda: hub.calls[-1:] == ["stop"])  # the goodbye is out, not answered
+    closing = asyncio.create_task(link.close(drain_seconds=0))
+    await asyncio.sleep(0.05)
+    answered.set_result(None)
+    await asyncio.wait_for(asyncio.gather(ended, closing), 2)
+    assert hub.calls.count("stop") == 1
+    assert link.status()["state"] == "closed" and link.status()["waiting"] == 1

@@ -149,7 +149,7 @@ async def _a_module_with_a_batch(app: FastAPI) -> tuple[SpokeClient, GrpcChannel
         for record in make_record_batch(count=2, adapter="forge-mes", base_time=base):
             yield record
 
-    assert await client.stream_records(batch()) == 2
+    assert (await client.stream_records(batch())).sent == 2
     return client, channel
 
 

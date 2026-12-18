@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from forge_core.link.codes import NotInRelease
+from forge_core.link.reader import held_to
 from forge_core.models.contextual_record import ContextualRecord
 from forge_core.models.data_product import CurationSpec, DataProduct, DataProductStatus
 from forge_hub.curation.engine import CurationEngine, validate_spec
@@ -147,7 +149,8 @@ def create_curation_app(
     quality_monitor: QualityMonitor | None = None,
     engine: CurationEngine | None = None,
     *,
-    admitted: Callable[[str], Awaitable[None]],
+    admitted: Callable[[str], Awaitable[Any]],
+    refused: Callable[[Any, NotInRelease], Awaitable[None]],
 ) -> FastAPI:
     """Create the forge-curation FastAPI application.
 
@@ -159,9 +162,12 @@ def create_curation_app(
 
     ``admitted`` is the hub's admission (D-18, FB-256): every module a record names, as its
     source and as its lineage, is asked about before anything is curated or stored. It returns
-    for a module admitted in this process and raises the refusal (an ``HTTPException`` naming
-    the cause) for any other. There is no app without
-    it: the hub mounts this app with its own check.
+    the module's admission in this process and raises the refusal (an ``HTTPException`` naming
+    the cause) for any other. Each record is then held to the release each module it names
+    agreed (the admission's ``release``, FB-428); ``refused`` answers the first record that
+    holds a value that release does not define, with the admission and the refusal, and raises
+    the answer (409 naming ``value-not-in-release``): nothing of the request is curated. There
+    is no app without them: the hub mounts this app with its own.
     """
     app = FastAPI(
         title="Forge Curation Service",
@@ -201,8 +207,18 @@ def create_curation_app(
         """
         named = {r.source.adapter_id for r in request.records}
         named |= {r.lineage.adapter_id for r in request.records}
-        for adapter_id in sorted(named):
-            await admitted(adapter_id)
+        admissions = {adapter_id: await admitted(adapter_id) for adapter_id in sorted(named)}
+        for record in request.records:
+            for adapter_id in sorted({record.source.adapter_id, record.lineage.adapter_id}):
+                admission = admissions[adapter_id]
+                release = getattr(admission, "release", None)
+                if release is None:
+                    continue
+                try:
+                    held_to(record, release)
+                except NotInRelease as not_in:
+                    await refused(admission, not_in)
+                    raise  # ``refused`` raises its answer; a refusal is never passed over
         try:
             result = await curation.curate(request.product_id, request.records)
         except KeyError:

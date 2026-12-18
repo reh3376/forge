@@ -1,0 +1,83 @@
+{
+  "spec_version": "0.1.0",
+  "release": "1.1.0",
+  "package": "forge.v1",
+  "description": "The second contract release of forge.v1 (FB-428): the four proto files as release 1.0.0 has them, unchanged, and the three governed lists whose values cross the wire, of which admission-refusals gains one cause, value-not-in-release (reaction stop): a hub names it when a record of a stream holds a coded value the agreed release does not define, and only to a module whose agreed release carries it. A module and a hub that both hold this release hold each record to it, the module before it sends and the hub where the record enters (docs/decisions/coded-values-held-to-the-agreement.md). It carries only what stands behind it: no optional features and no limits yet (the owner, 2026-12-12).",
+  "files": {
+    "proto": [
+      {
+        "path": "forge/v1/adapter.proto",
+        "hash": "bcb77cb0592c6ee780e210b764c1854008341ab8f5aba2bd40dd29b3e2e7d9f3"
+      },
+      {
+        "path": "forge/v1/adapter_service.proto",
+        "hash": "95a3cd57de292c128fc065223e14b83cdef9905bac15a93cc0986527cf9b7cf6"
+      },
+      {
+        "path": "forge/v1/contextual_record.proto",
+        "hash": "985aa3cb02dd7047f726c3420562aad34f03389d4c1f23306628e69b7eafe54c"
+      },
+      {
+        "path": "forge/v1/enums.proto",
+        "hash": "a504a6153cef2960b8dbe8faa3bed380ec77efd56fbdfe295aceb7d791edca38"
+      }
+    ],
+    "lists": [
+      {
+        "list": "admission-refusals",
+        "spec_hash": "1021284ee6d949bca580411b52ca4b087f6947f1e6cae8445bcf79a9720d6342"
+      },
+      {
+        "list": "participant-kinds",
+        "spec_hash": "215982290a67273eeb527788789bb7013a1f35e7785d248f00c7550e3ade4b0f"
+      },
+      {
+        "list": "time-doubts",
+        "spec_hash": "8829ad8ed525ed5d15b1c131b670cbe1932206007fd2e8d29f2d8a1cad50921d"
+      }
+    ]
+  },
+  "carries": [
+    {
+      "field": "forge.v1.RegisterRequest.kind",
+      "list": "participant-kinds",
+      "member": "id"
+    },
+    {
+      "field": "forge.v1.RegisterResponse.cause",
+      "list": "admission-refusals",
+      "member": "id"
+    },
+    {
+      "field": "forge.v1.RegisterResponse.reaction",
+      "list": "admission-refusals",
+      "member": "reaction"
+    },
+    {
+      "field": "forge.v1.TimeQuality.doubt",
+      "list": "time-doubts",
+      "member": "id"
+    }
+  ],
+  "integrity": {
+    "hash_state": "approved",
+    "previous_hash": "f76b25f7c0f5ca0467e01d22251d62a788c27f49b8b6815d927d82597528b015",
+    "change_history": [
+      {
+        "previous_hash": "f76b25f7c0f5ca0467e01d22251d62a788c27f49b8b6815d927d82597528b015",
+        "new_hash": "a4eefe8acb451fbbfbec594e94f54dcb3867aae8f3ac8cddd1dc9fc80acf366d",
+        "changed_at": "2026-12-17T19:22:14Z",
+        "source": "agent",
+        "changed_by": "claude-mythos-5-2",
+        "change_type": "content",
+        "reason": "FB-428: cut again after the gate-2 review, with the reworded entry value-not-in-release"
+      }
+    ],
+    "hash_method": "sha256-c14n-v1",
+    "spec_hash": "a4eefe8acb451fbbfbec594e94f54dcb3867aae8f3ac8cddd1dc9fc80acf366d",
+    "schema_version": "0.1.0",
+    "schema_hash": "3aafeaef37b7d05c9573c42852707e9f399ced21bd289d86dae2adcddce03a03",
+    "approved_by": "reh3376",
+    "approved_at": "2026-12-17T20:30:25Z"
+  }
+}

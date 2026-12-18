@@ -34,6 +34,7 @@ import grpc.aio
 
 from forge_core.clock import REFUSAL_CAUSE_HEADER, ClockRefusedError
 from forge_core.coerce import boolean
+from forge_core.link.codes import NotInRelease, ValueRefusedError
 from forge_core.link.proto_bridge import (
     health_to_proto,
     hub_time_to_proto,
@@ -354,6 +355,9 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
             return service_msg.IngestResponse(records_received=0, success=False, message=str(exc))
 
         count = 0
+        # Each record is read under the release the session's module agreed (FB-428): fixed for
+        # the stream as it opens. The servicer says what a value outside it is.
+        release = self._servicer.agreed_release(session_id)
         try:
             begin = getattr(self._servicer, "begin_ingest", None)
             if callable(begin):
@@ -361,7 +365,12 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
                 await begin(session_id, spoke_time=spoke_time)
             async for proto_record in request_iterator:
                 # Convert proto message to dict for the existing servicer
-                pydantic_record = read_record(proto_record)
+                try:
+                    pydantic_record = read_record(proto_record, release=release)
+                except NotInRelease as not_in:
+                    # refused by its cause where the release carries it; raised as it is (a
+                    # record this door cannot read, INTERNAL, FB-441) where it does not
+                    await self._servicer.refuse_value(session_id, not_in)
                 from forge_core.link.serialization import pydantic_to_proto
 
                 record_dict = pydantic_to_proto(pydantic_record)
@@ -389,11 +398,12 @@ class ForgeAdapterServiceServicer(service_grpc.AdapterServiceServicer):
             # (FB-459): nothing of the stream is taken, and the cause is named, never INTERNAL.
             self._refuse_session(context, exc)
             return service_msg.IngestResponse(records_received=0, success=False, message=str(exc))
-        except ClockRefusedError as exc:
+        except (ClockRefusedError, ValueRefusedError) as exc:
             # A refusal, not a fault (one-clock record P-5): FAILED_PRECONDITION, so no
             # client can take it for delivery, with the cause by name in the trailer.
             # The spoke's Health and Register still return the hub's time, so it goes on
-            # measuring and is readmitted after three good probes.
+            # measuring and is readmitted after three good probes. A value the agreed release
+            # does not define is answered the same way, with its own cause (FB-428).
             logger.warning("Ingest from session %s refused: %s", label(session_id or ""), exc)
             context.set_trailing_metadata(((REFUSAL_CAUSE_HEADER, exc.cause),))
             context.set_code(grpc.StatusCode.FAILED_PRECONDITION)

@@ -20,6 +20,13 @@ Replaces ``InMemoryServicer`` in the hub API. Differences:
 * Registration and health callbacks may be coroutines (the durable
   registry persists them, FB-060) and every flushed batch is reported to
   ``ingest_log`` for ``forge_core.records_log``.
+* Each record of a stream is read under the release the session's module agreed at Register
+  (FB-428). A module holds its own records to it before it sends them; a record that holds a
+  value the release does not define and still arrives is from a module that did not keep its
+  agreement. Where the release carries the cause ``value-not-in-release`` the stream is refused
+  under it (noted in the admission record at the door ``ingest``, put on the module's health,
+  and nothing of what the stream had buffered stored); in a session on a release that does not
+  carry it the record is one the door cannot read, as before.
 * The hub fails closed on a spoke's clock (FB-093, hub half): every Register,
   Health and Ingest request, and every batch of a stream (FB-520), is a probe of it,
   and a spoke whose clock was not good for three probes in a row (unreadable,
@@ -40,12 +47,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from forge_core import admission as causes
 from forge_core import telemetry
 from forge_core.clock import (
     ClockGateTransition,
     ClockRefusedError,
     tolerance_for_class,
 )
+from forge_core.link.codes import NotInRelease, ValueRefusedError, carries_cause
 from forge_core.link.reader import read_record
 from forge_core.link.serialization import pydantic_to_proto
 from forge_core.link.session_label import label
@@ -56,7 +65,14 @@ from forge_core.models.adapter import (
     SpokeTime,
     TimeGovernance,
 )
-from forge_hub.admission import Admission, AdmissionRefused, Admissions, Door, refusal_health
+from forge_hub.admission import (
+    Admission,
+    AdmissionRefused,
+    Admissions,
+    Door,
+    refusal_health,
+    value_refused,
+)
 from forge_hub.ingest.pipeline import IngestOutcome, IngestPipeline, IngestStats
 from forge_hub.link.hub_server import (
     SESSION_REPLACED,
@@ -69,9 +85,11 @@ from forge_hub.storage.record_store import FirstRecords, StoreUnavailableError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from typing import NoReturn
 
     from forge_core.link.spoke_callback import WriteDispatcher
     from forge_core.models.contextual_record import ContextualRecord
+    from forge_core.releases import Release
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +117,9 @@ class SessionIngestState:
     admission: Admission | None = None
     registered_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_error: str | None = None
+    #: The last refusal of this session's streams that is not the clock's: a value its agreed
+    #: release does not define (FB-428). Shown on the module's health beside the clock's.
+    last_refusal: str | None = None
     callback_url: str | None = None
     #: What this session has sent first for each tag: a module that starts reports every
     #: tag once as it stands, and a value it reads again is not stored again (FB-419).
@@ -438,14 +459,21 @@ class HubIngestServicer(AdapterServiceServicer):
         failed = stats.rejected + stats.failed + (state.parse_rejected if state else 0)
         refusal = self.gates.refusal(adapter_id)
         session_state = session.state if session is not None else AdapterState.REGISTERED
-        healthy = refusal is None and session_state == AdapterState.HEALTHY
+        # A stream refused for a value outside the agreement is in force until a stream of the
+        # session is taken again (or the module says goodbye, as its reaction asks): the module
+        # is shown degraded meanwhile, as it is for its clock, never healthy.
+        refused_value = state.last_refusal if state is not None else None
+        degraded = refusal is not None or refused_value is not None
+        healthy = not degraded and session_state == AdapterState.HEALTHY
         return AdapterHealth(
             adapter_id=adapter_id,
-            state=AdapterState.DEGRADED if refusal is not None else session_state,
+            state=AdapterState.DEGRADED if degraded else session_state,
             last_check=at,
             last_healthy=at if healthy else None,
             error_message=(
-                str(refusal) if refusal is not None else (state.last_error if state else None)
+                str(refusal)
+                if refusal is not None
+                else refused_value or (state.last_error if state else None)
             ),
             records_collected=stats.persisted,
             records_failed=failed,
@@ -457,7 +485,7 @@ class HubIngestServicer(AdapterServiceServicer):
                 adapter_id,
                 (session.instance_id or "") if session is not None else None,
             ),
-            last_refusal=str(refusal) if refusal is not None else None,
+            last_refusal=str(refusal) if refusal is not None else refused_value,
             clock_state=self.gates.state(adapter_id),
             clock_gate=self.gates.describe_gate(adapter_id),
         )
@@ -511,6 +539,68 @@ class HubIngestServicer(AdapterServiceServicer):
 
     # -- data plane -----------------------------------------------------------
 
+    def agreed_release(self, session_id: str | None) -> Release | None:
+        """The release the session's module agreed at Register, as the hub held it when it
+        decided: each record of the session's streams is read under it, at the gRPC door and
+        here (FB-428). None for a session it does not know."""
+        state = self._state.get(session_id) if session_id is not None else None
+        return state.admission.release if state is not None and state.admission else None
+
+    async def refuse_value(self, session_id: str | None, not_in: NotInRelease) -> NoReturn:
+        """A record of the session's stream holds a value its agreed release does not define.
+
+        Told only to a session whose agreed release carries the cause (read from the release,
+        never named here): the stream is refused ``value-not-in-release``. The refusal is noted
+        in the admission record at the door ``ingest``, for the session's module and instance,
+        with the field and the value as shown; what the stream had buffered, and its count, are
+        cleared, as a clock refusal clears them; the cause is on the module's health and
+        announced; and :class:`~forge_core.link.codes.ValueRefusedError` is raised, which the
+        gRPC door answers with the cause in the trailer and FAILED_PRECONDITION. In a session on
+        a release that does not carry the cause, ``not_in`` is raised as it is: a record the door
+        cannot read, as before (FB-441)."""
+        release = self.agreed_release(session_id)
+        session = self._sessions.get(session_id) if session_id is not None else None
+        state = self._state.get(session_id) if session_id is not None else None
+        if (
+            session is None
+            or state is None
+            or not carries_cause(release, causes.VALUE_NOT_IN_RELEASE)
+        ):
+            raise not_in
+        assert release is not None  # carries_cause holds only for a release
+        # What the hub says of the stream is true of it. A stream no longer than a batch (the
+        # module link's) has nothing stored. A longer one had its earlier batches stored before
+        # this record was read (FB-510), and the refusal says how many: read before the reset.
+        before = state.stream.persisted
+        refused = value_refused(
+            not_in,
+            adapter_id=session.adapter_id,
+            door=Door.INGEST,
+            instance_id=session.instance_id,
+            release=release,
+            then=(
+                "the stream is refused and nothing of it is stored"
+                if not before
+                else (
+                    f"the stream is refused: {before} of its records were stored before this "
+                    "one, and nothing more of it is"
+                )
+            ),
+        )
+        refused.held = state.admission.held if state.admission is not None else ()
+        self.admissions.note(refused)
+        state.stream_received = 0
+        state.buffer.clear()
+        state.reset_stream()
+        state.last_error = state.last_refusal = str(refused)
+        await self._announce(session.adapter_id, self.clock())
+        raise ValueRefusedError(
+            str(refused),
+            cause=causes.VALUE_NOT_IN_RELEASE,
+            field=not_in.field,
+            shown=not_in.shown,
+        )
+
     async def receive_record(self, session_id: str, record_dict: dict[str, Any]) -> None:
         session = self._sessions.get(session_id)
         state = self._state.get(session_id)
@@ -527,22 +617,39 @@ class HubIngestServicer(AdapterServiceServicer):
             await self._refuse_request(session.adapter_id, refusal, "Ingest", self.clock())
             raise refusal
 
+        # Read under the session's agreed release (FB-428). A value outside it is refused by the
+        # stream's cause where the release carries that cause, outside the catch-all below: a
+        # record the door cannot read is skipped and counted, a value outside the agreement is not.
+        release = self.agreed_release(session_id)
+        not_agreed: NotInRelease | None = None
         try:
-            record = read_record(record_dict)
+            record = read_record(record_dict, release=release)
+        except NotInRelease as not_in:
+            if not carries_cause(release, causes.VALUE_NOT_IN_RELEASE):
+                self._not_read(session_id, state, not_in)
+                return
+            not_agreed = not_in
         except Exception as exc:
-            state.parse_rejected += 1
-            state.stream.received += 1
-            state.stream.rejected += 1
-            state.last_error = f"unparseable record: {exc}"
-            state.stream.errors.append(state.last_error)
-            logger.warning("Session %s: %s", label(session_id), state.last_error)
+            self._not_read(session_id, state, exc)
             return
+        if not_agreed is not None:
+            await self.refuse_value(session_id, not_agreed)
 
         state.stream_received += 1
         state.buffer.append(record)
         await self.on_record_received(record)
         if len(state.buffer) >= self._batch_size:
             await self._flush(session_id, on_its_stream=True)
+
+    @staticmethod
+    def _not_read(session_id: str, state: SessionIngestState, error: Exception) -> None:
+        """A record the door cannot read: skipped, counted and said."""
+        state.parse_rejected += 1
+        state.stream.received += 1
+        state.stream.rejected += 1
+        state.last_error = f"unparseable record: {error}"
+        state.stream.errors.append(state.last_error)
+        logger.warning("Session %s: %s", label(session_id), state.last_error)
 
     async def end_of_stream(self, session_id: str) -> str:
         """Store what the stream left in the buffer, then answer it: a stream is answered as
@@ -566,6 +673,13 @@ class HubIngestServicer(AdapterServiceServicer):
             await self._flush_one(session, session_id, state, on_its_stream=True)
         session.records_received += state.stream_received  # taken: now it counts
         state.stream_received = 0
+        if state.last_refusal is not None:
+            # a stream is taken again: the refusal of an earlier one is no longer in force, and
+            # the registry is told, so the status does not go on showing it
+            if state.last_error == state.last_refusal:
+                state.last_error = None
+            state.last_refusal = None
+            await self._announce(session.adapter_id, self.clock())
         summary = state.stream.summary()
         state.reset_stream()
         return summary
